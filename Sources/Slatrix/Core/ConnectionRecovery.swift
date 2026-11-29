@@ -145,8 +145,14 @@ final class ConnectionRecovery {
                         return
                     }
                     self.revision = revision
+                    let previousState = self.sdkState
                     if state != .running, state != .idle || self.sdkState != nil { self.syncResponded = false }
                     self.sdkState = state
+                    // A fresh transition into .running gets a full watchdog deadline instead of inheriting an old .offline timer.
+                    if previousState != .running, state == .running {
+                        self.stalledWatchdog?.cancel()
+                        self.stalledWatchdog = nil
+                    }
                     if state == .running, !self.sleeping, self.networkAvailable != false,
                         self.responseHandle == nil, self.attempt == nil, let activeService = self.service
                     {
@@ -428,12 +434,12 @@ final class ConnectionRecovery {
             repeat {
                 guard self.generation == account, !self.sleeping else { throw CancellationError() }
                 let shouldStop = self.restartRequested
-                self.restartRequested = false
                 if shouldStop {
                     self.stopObservingResponses()
                     self.publish()
                     await service.stop()
                 }
+                self.restartRequested = false
                 guard self.generation == account, !self.sleeping else { return }
                 guard self.networkAvailable != false else { return }
                 if self.responseHandle == nil { self.observeRoomSync(service, acceptSnapshot: false) }
@@ -575,7 +581,8 @@ final class ConnectionRecovery {
             stalledAttempts = 0
             return
         }
-        if attempt != nil || sdkState == nil || sdkState == .error || sdkState == .terminated || feedback.state == .idle
+        if attempt != nil || restartRequested || sdkState == nil || sdkState == .error || sdkState == .terminated
+            || feedback.state == .idle
         {
             stalledWatchdog?.cancel()
             stalledWatchdog = nil
