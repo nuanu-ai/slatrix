@@ -651,6 +651,32 @@ class MatrixRoomsTest {
     }
 
     // capability: app.offline-banner
+    @Test fun aStalledReconnectingSyncRecyclesAutomaticallyAndBacksOffBetweenAttempts() = runTest {
+        val client = RoomsClient(emptyList())
+        val sync = RoomsSync()
+        client.services.trySend(sync)
+        val rooms = MatrixRooms(backgroundScope, client, stalledSyncTimeoutMillis = 120L)
+        try {
+            rooms.connection.first { it == ConnectionState.Connected }
+            var stops = 0
+            // Simulate a silent proxy/VPN drop: first stalled restart still gets no response, second recovers.
+            sync.confirmsSync = false
+            sync.beforeStop = {
+                stops++
+                if (stops >= 2) sync.confirmsSync = true
+            }
+            sync.end(SyncServiceState.OFFLINE)
+            rooms.connection.first { it == ConnectionState.Reconnecting }
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000) { rooms.connection.first { it == ConnectionState.Connected } }
+            }
+            assertEquals(2, stops)
+        } finally {
+            rooms.close()
+        }
+    }
+
+    // capability: app.offline-banner
     @Test fun aNetworkThatComesBackEndsOfflineAtOnce() = runTest {
         val client = RoomsClient(emptyList())
         val sync = RoomsSync()

@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -129,7 +131,8 @@ data class ReadRoom(val roomId: String, val throughTimestamp: Long?)
 
 class MatrixRooms(scope: CoroutineScope, internal val client: Client, private val foreground: StateFlow<Boolean> = MutableStateFlow(true),
     private val network: Flow<NetworkStatus> = emptyFlow(),
-    private val presenceOf: suspend (String) -> String? = { serverPresence(client, it) }) {
+    private val presenceOf: suspend (String) -> String? = { serverPresence(client, it) },
+    private val stalledSyncTimeoutMillis: Long = 20_000L) {
     private val syncLock = Mutex()
     private val activeSync = MutableStateFlow<SyncService?>(null)
     private val mutableState = MutableStateFlow(RoomListState())
@@ -536,6 +539,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         while (currentCoroutineContext().isActive) {
             val generation = syncGeneration.incrementAndGet()
             val ended = Channel<Unit>(Channel.CONFLATED)
+            val syncSettledAfterStart = AtomicBoolean(true)
             val failureStreak = AtomicInteger()
             var service: SyncService? = null
             var list: RoomList? = null
@@ -551,6 +555,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                 stateHandle = current.state(object : SyncServiceStateObserver {
                     override fun onUpdate(state: SyncServiceState) {
                         connectionLog.info("event=sync_state state=$state")
+                        if (state != SyncServiceState.IDLE) syncSettledAfterStart.set(true)
                         val error = when (state) {
                             SyncServiceState.ERROR, SyncServiceState.TERMINATED -> "Couldn’t sync conversations.".also { ended.trySend(Unit) }
                             else -> null
@@ -588,18 +593,52 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                 failures = 0
                 coroutineScope {
                     val networkAvailableNow = AtomicReference<Boolean?>(null)
+                    val attemptEpoch = MutableStateFlow(0L)
                     // Called under syncLock. A route change and a background transition can overlap.
                     suspend fun stop(epoch: Long) {
                         if (epoch <= stoppedThrough) return
+                        // Give a freshly-spawned SDK sync task a brief beat to subscribe to the stop channel so stop() cannot wedge.
+                        if (!syncSettledAfterStart.get()) delay(150L)
                         withContext(NonCancellable) { current.stop() }
+                        syncSettledAfterStart.set(true)
                         responseHandle?.release()
                         responseHandle = null
                         stoppedThrough = epoch
                     }
                     suspend fun startIfReady() {
-                        if (!foreground.value || networkAvailableNow.get() == false || stoppedThrough != responseGeneration.get()) return
+                        if (!foreground.value || networkAvailableNow.get() == false) return
+                        val target = responseGeneration.get()
+                        if (stoppedThrough < target) stop(target)
                         if (responseHandle == null) responseHandle = observeResponses(stoppedThrough, afterStop = true)
+                        syncSettledAfterStart.set(false)
                         current.start()
+                        attemptEpoch.value++
+                    }
+                    // A silent proxy/VPN drop can blackhole a socket without any OS callback; recycle sync if Connecting/Reconnecting
+                    // stalls, backing off past the SDK's 60s request timeout so legitimately slow initial syncs still complete.
+                    val watchdog = launch {
+                        var stalls = 0
+                        combine(mutableConnection, attemptEpoch) { state, epoch -> state to epoch }.collectLatest { (state, _) ->
+                            if (state == ConnectionState.Connected || state == ConnectionState.Offline) {
+                                stalls = 0
+                                return@collectLatest
+                            }
+                            if (state != ConnectionState.Connecting && state != ConnectionState.Reconnecting) return@collectLatest
+                            while (currentCoroutineContext().isActive) {
+                                val wait = minOf(stalledSyncTimeoutMillis shl minOf(stalls, 2), 65_000L)
+                                delay(wait)
+                                if (!foreground.value || networkAvailableNow.get() == false) return@collectLatest
+                                syncLock.withLock {
+                                    if (!foreground.value || networkAvailableNow.get() == false ||
+                                        mutableConnection.value == ConnectionState.Connected) return@withLock
+                                    stalls++
+                                    connectionLog.info("event=sync_stalled_restart attempt=$stalls")
+                                    val retired = responseGeneration.incrementAndGet()
+                                    stop(retired)
+                                    startIfReady()
+                                }
+                            }
+                        }
                     }
                     // While the app is hidden, a push lookup runs its own short encryption sync through this service.
                     // Offline mode covers a lost network; a sync that ended otherwise starts again while the app is open,
@@ -631,6 +670,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                         }
                     } }
                     retries.receive()
+                    watchdog.cancel()
                     networkJob.cancel()
                     visibility.cancel()
                 }

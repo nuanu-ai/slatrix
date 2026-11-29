@@ -10,16 +10,33 @@ import kotlinx.coroutines.flow.callbackFlow
 
 data class NetworkStatus(val available: Boolean, val routeChanged: Boolean = false)
 
+private fun routeSignature(capabilities: NetworkCapabilities): Int {
+    var mask = 0
+    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) mask = mask or 1
+    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) mask = mask or 2
+    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) mask = mask or 4
+    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) mask = mask or 8
+    return mask
+}
+
 internal fun networkAvailability(context: Context): Flow<NetworkStatus> = callbackFlow {
     val connectivity = context.getSystemService(ConnectivityManager::class.java)
     val lock = Any()
     var current: Network? = null
+    var currentTransports: Int? = null
+    var currentValidated: Boolean? = null
+    var everValidated = false
     var heardCallback = false
     val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = synchronized(lock) {
             heardCallback = true
             val changed = current != null && current != network
             current = network
+            // Let the ordered onCapabilitiesChanged callback establish transports and validation; querying
+            // getNetworkCapabilities() synchronously here can observe a newer state than queued callbacks.
+            currentTransports = null
+            currentValidated = null
+            everValidated = false
             trySend(NetworkStatus(true, routeChanged = changed))
             Unit
         }
@@ -27,12 +44,29 @@ internal fun networkAvailability(context: Context): Flow<NetworkStatus> = callba
             heardCallback = true
             if (current == network) {
                 current = null
+                currentTransports = null
+                currentValidated = null
+                everValidated = false
                 trySend(NetworkStatus(false))
             }
         }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             synchronized(lock) {
-                if (current == network && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) trySend(NetworkStatus(true))
+                if (current != network) return
+                val transports = routeSignature(capabilities)
+                val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                // A VPN keeps the same Network object while its underlying transport switches (e.g. Wi-Fi to LTE) or
+                // its tunnel loses and regains validation; treat both as route changes so dead sockets restart at once.
+                val transportChanged = currentTransports != null && currentTransports != transports
+                val becameValidated = validated && currentValidated != true
+                val regainedAfterLoss = becameValidated && everValidated
+                currentTransports = transports
+                currentValidated = validated
+                if (validated) everValidated = true
+                when {
+                    transportChanged || regainedAfterLoss -> trySend(NetworkStatus(true, routeChanged = true))
+                    becameValidated -> trySend(NetworkStatus(true))
+                }
             }
         }
     }
