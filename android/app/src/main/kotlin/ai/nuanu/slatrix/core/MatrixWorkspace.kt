@@ -2,6 +2,7 @@ package ai.nuanu.slatrix.core
 
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,9 +61,10 @@ private const val SNAPSHOT_LIMIT = 24
 private const val SNAPSHOT_ROWS = 30
 private const val THREAD_ROOT_KEY = "thread-root"
 
-class MatrixWorkspace(private val scope: CoroutineScope, private val client: Client) {
+class MatrixWorkspace(private val scope: CoroutineScope, private val client: Client,
+    private val work: CoroutineDispatcher = Dispatchers.Default) {
     /** Read once a conversation needs it; the thread workspace shares the main one's. */
-    val emojiHistory by lazy { EmojiHistory(scope, client) }
+    val emojiHistory by lazy { EmojiHistory(scope, client, work) }
     private val mutableSelected = MutableStateFlow<OpenChannel?>(null)
     val selected: StateFlow<OpenChannel?> = mutableSelected.asStateFlow()
     private val requests = Channel<Pair<Long, OpenChannel?>>(Channel.CONFLATED)
@@ -124,19 +126,19 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                     }
                     // Held at once, so a failure below closes a kept timeline along with the rest.
                     conversation = kept?.first
-                    conversationRoom = kept?.second ?: checkNotNull(client.getRoom(requested.room.id))
-                    composerRoom = checkNotNull(client.getRoom(requested.room.id))
+                    conversationRoom = kept?.second ?: checkNotNull(acquireRoom(requested.room.id))
+                    composerRoom = checkNotNull(acquireRoom(requested.room.id))
                     currentCoroutineContext().ensureActive()
                     val timeline = kept?.first?.also { it.revisit(requested.root, requested.openedWith, requested.listedRoot) }
                         ?: MatrixConversation(session, checkNotNull(conversationRoom),
                             requested.threadRoot, requested.at, requested.root, requested.resume, openedWith = requested.openedWith,
-                            listedRoot = requested.listedRoot, cachedRows = seeded.cachedRows)
+                            listedRoot = requested.listedRoot, cachedRows = seeded.cachedRows, work = work)
                     conversation = timeline
-                    composer = MatrixComposer(scope, checkNotNull(composerRoom), requested.threadRoot, timeline::send)
+                    composer = MatrixComposer(scope, checkNotNull(composerRoom), requested.threadRoot, work, timeline::send)
                     if (generation.get() == token) {
                         current = requested.copy(conversation = timeline, composer = composer,
                             // Matrix typing is room-wide, so a thread keeps out of it, as on the Mac.
-                            typing = MatrixTyping(scope, client, requested.room.id).takeIf { requested.threadRoot == null })
+                            typing = MatrixTyping(scope, client, requested.room.id, work).takeIf { requested.threadRoot == null })
                         mutableSelected.value = current
                     } else release()
                 } catch (cancelled: CancellationException) {
@@ -237,12 +239,12 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                 currentCoroutineContext().ensureActive()
                 if (mutableSelected.value != null || recent.size >= RECENT) break
                 if (roomId in recent || current?.room?.id == roomId) continue
-                val room = runCatching { client.getRoom(roomId) }.getOrNull() ?: continue
+                val room = try { acquireRoom(roomId) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null } ?: continue
                 if (mutableSelected.value != null || roomId in recent || current?.room?.id == roomId || recent.size >= RECENT) {
                     runCatching { room.close() }
                     continue
                 }
-                val timeline = MatrixConversation(session, room)
+                val timeline = MatrixConversation(session, room, work = work)
                 val entry = roomId to (timeline to room)
                 warming = entry
                 var promoted = false
@@ -384,6 +386,17 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                 }
             }
         } else closeKept(left)
+    }
+
+    /** Fetches a room off Main, closing the native handle if cancellation arrives before the caller takes ownership. */
+    private suspend fun acquireRoom(roomId: String): Room? {
+        var acquired: Room? = null
+        return try {
+            withContext(work) { client.getRoom(roomId).also { acquired = it } }
+        } catch (cancelled: CancellationException) {
+            acquired?.let { runCatching { it.close() } }
+            throw cancelled
+        }
     }
 
     /** The conversation closes its room, once a thread reply's copy to the channel no longer needs it. */

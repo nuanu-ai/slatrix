@@ -238,12 +238,14 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         roomIds.map { id -> async { id.takeUnless { setUnread(id, false) } } }.awaitAll().filterNotNull()
     }
 
-    suspend fun notification(roomId: String, eventId: String): NotificationStatus? = withTimeoutOrNull(15_000) {
-        val service = activeSync.filterNotNull().first()
-        syncLock.withLock {
-            if (activeSync.value !== service) return@withLock null
-            client.notificationClient(NotificationProcessSetup.SingleProcess(service)).use {
-                it.getNotification(roomId, eventId)
+    suspend fun notification(roomId: String, eventId: String): NotificationStatus? = withContext(Dispatchers.Default) {
+        withTimeoutOrNull(15_000) {
+            val service = activeSync.filterNotNull().first()
+            syncLock.withLock {
+                if (activeSync.value !== service) return@withLock null
+                client.notificationClient(NotificationProcessSetup.SingleProcess(service)).use {
+                    it.getNotification(roomId, eventId)
+                }
             }
         }
     }

@@ -208,7 +208,7 @@ internal fun SlatrixApp(
                 val userAvatarUrl by remember(client) { MatrixProfile(client).photo() }.collectAsState(null)
                 // Kept across visits and asked again on each, so You opens on your name rather than swapping it in.
                 val ownName by produceState<String?>(null, client, you) {
-                    value = try { client.displayName().takeIf { it.isNotBlank() } } catch (cancelled: CancellationException) { throw cancelled }
+                    value = try { MatrixProfile(client).displayName() } catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { value }
                 }
                 // Read inside derivedStateOf, so room list updates recompose the app only when the workspace changes.

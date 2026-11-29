@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -26,7 +27,7 @@ class MatrixWorkspaceTest {
             allowSave.await()
         }
         val owner = Job(backgroundScope.coroutineContext[Job])
-        val workspace = MatrixWorkspace(CoroutineScope(backgroundScope.coroutineContext + owner), client)
+        val workspace = MatrixWorkspace(CoroutineScope(backgroundScope.coroutineContext + owner), client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
         workspace.open(alpha)
         runCurrent()
@@ -46,7 +47,7 @@ class MatrixWorkspaceTest {
         assertEquals(true, client.handles.all { it.uniffiIsDestroyed })
         assertEquals(setOf(alpha.id), client.handles.map { it.id() }.toSet())
 
-        val reopened = MatrixWorkspace(backgroundScope, client)
+        val reopened = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         reopened.open(alpha)
         runCurrent()
         val restored = requireNotNull(reopened.selected.value?.composer)
@@ -61,7 +62,7 @@ class MatrixWorkspaceTest {
             saveStarted.complete(Unit)
             allowSave.await()
         }.also { it.failSaves = true }
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
         workspace.open(alpha)
         runCurrent()
@@ -95,7 +96,7 @@ class MatrixWorkspaceTest {
     }
 
     @Test fun queuedBackAndRepeatedOpenKeepTheLatestChannelLive() = runTest {
-        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient())
+        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient(), StandardTestDispatcher(testScheduler))
         workspace.open(workspaceRoom("!alpha:example.org", "Alpha"))
         workspace.back()
         val beta = workspaceRoom("!beta:example.org", "Beta")
@@ -116,7 +117,7 @@ class MatrixWorkspaceTest {
             saveStarted.complete(Unit)
             allowSave.await()
         }
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         workspace.open(workspaceRoom("!alpha:example.org", "Alpha"))
         runCurrent()
         val composer = requireNotNull(workspace.selected.value?.composer)
@@ -139,7 +140,7 @@ class MatrixWorkspaceTest {
     // capability: composer.drafts
     @Test fun navigationRestoresEachRoomsDraftAndReleasesAllButTheKeptTimelines() = runTest {
         val client = WorkspaceClient()
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
         val beta = workspaceRoom("!beta:example.org", "Beta")
 
@@ -182,7 +183,7 @@ class MatrixWorkspaceTest {
 
     // capability: thread.open
     @Test fun aThreadShowsItsRootWhileItOpensInTheRowItThenKeeps() = runTest {
-        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient())
+        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient(), StandardTestDispatcher(testScheduler))
         val root = ConversationMessage("channel-row", "\$root", "@mira:example.org", "Mira Chen", "Plan?", null,
             1_700_000_000_000L, MessageKind.Text, MessageSendState.Sent, false, "MC", 0)
 
@@ -197,7 +198,7 @@ class MatrixWorkspaceTest {
     // capability: threads.feed
     @Test fun aThreadOpenedFromThreadsSaysTheCountThreadsShowedThoughItsFirstPageHasOneReply() = runTest {
         val client = WorkspaceClient()
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val item = ThreadFeedItem("!alpha:example.org", "Alpha", false, "\$root", ThreadFeedMessage("Sam", "S", 0, "Ship?", 1_000),
             ThreadFeedMessage("Mira", "M", 1, "Friday", 2_000), replies = 5, unread = false)
 
@@ -212,7 +213,7 @@ class MatrixWorkspaceTest {
     // capability: thread.open
     @Test fun aRootFromThreadsGivesWayToTheThreadsOwnOnceItLoads() = runTest {
         val client = WorkspaceClient()
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val waiting = ConversationMessage("\$root", "\$root", "@mira:example.org", "Mira Chen", "Waiting for this message", null,
             1_700_000_000_000L, MessageKind.Encrypted, MessageSendState.Sent, false, "MC", 0)
         val item = ThreadFeedItem("!alpha:example.org", "Alpha", false, "\$root", ThreadFeedMessage("Mira Chen", "MC", 0, "", 1_000),
@@ -228,7 +229,7 @@ class MatrixWorkspaceTest {
     }
 
     @Test fun retryingAThreadThatFailedToOpenKeepsTheRootAndCountItOpenedWith() = runTest {
-        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient())
+        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient(), StandardTestDispatcher(testScheduler))
         val root = ConversationMessage("channel-row", "\$root", "@sam:example.org", "Sam", "Ship?", null, 1_000, MessageKind.Text,
             MessageSendState.Sent, false, "S", 0, thread = MessageThread(3, null, null))
         val failed = OpenChannel(workspaceRoom("!alpha:example.org", "Alpha"), threadRoot = "\$root", root = root, openedWith = 3,
@@ -244,7 +245,7 @@ class MatrixWorkspaceTest {
 
     @Test fun aThreadOpensOnItsRootWithADraftApartFromItsChannel() = runTest {
         val client = WorkspaceClient()
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
         // Leaving a timeline waits for its rows, which map off the test's dispatcher, so this waits for the composer.
         suspend fun opened() = requireNotNull(workspace.selected.first { it?.composer != null }).also { runCurrent() }
@@ -271,7 +272,7 @@ class MatrixWorkspaceTest {
     @Test fun aThreadReplysCopyToTheChannelGoesAfterTheThreadClosesButNotAfterTheSessionEnds() = runTest {
         for (signedOut in listOf(false, true)) {
             val client = WorkspaceClient()
-            val workspace = MatrixWorkspace(backgroundScope, client)
+            val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
             workspace.open(workspaceRoom("!alpha:example.org", "Alpha"), threadRoot = "\$root")
             runCurrent()
             val thread = requireNotNull(workspace.selected.value?.conversation)
@@ -299,7 +300,7 @@ class MatrixWorkspaceTest {
     // capability: activity.open-item
     @Test fun aJumpOpensTheChannelAtTheMessageAndAThreadReplyAtItsRoot() = runTest {
         val client = WorkspaceClient(threadRoots = mapOf("\$reply" to "\$root"))
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
 
         workspace.jumpTo(alpha, "\$plain", threadRoot = null)
@@ -318,7 +319,7 @@ class MatrixWorkspaceTest {
     // capability: conversation.jump-to-message
     @Test fun aJumpToAMessageTheOpenConversationShowsHighlightsItThereWithoutReloading() = runTest {
         val client = WorkspaceClient()
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
         workspace.open(alpha)
         val conversation = requireNotNull(workspace.selected.first { it?.conversation != null }?.conversation)
@@ -338,7 +339,7 @@ class MatrixWorkspaceTest {
 
     // capability: conversation.unread-line
     @Test fun anUnreadConversationOpensWhereItsUnreadMessagesStartUnlessAJumpOrThreadSaysWhere() = runTest {
-        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient())
+        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient(), StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha").copy(resumeAt = "\$read")
 
         workspace.open(alpha)
@@ -357,7 +358,7 @@ class MatrixWorkspaceTest {
 
     // capability: composer.typing
     @Test fun aChannelSaysWhoIsTypingButAThreadDoesNotSinceTypingIsRoomWide() = runTest {
-        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient())
+        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient(), StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
         workspace.open(alpha)
         assertNotNull(workspace.selected.first { it?.conversation != null }?.typing)
@@ -367,7 +368,7 @@ class MatrixWorkspaceTest {
     }
 
     @Test fun aConversationLeftStaysOpenForComingBackToUntilNewerOnesPushItOutOrItHasSomethingNew() = runTest {
-        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient())
+        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient(), StandardTestDispatcher(testScheduler))
         val rooms = (1..12).map { workspaceRoom("!r$it:example.org", "R$it") }
         suspend fun visit(room: RoomSummary): MatrixConversation? {
             workspace.open(room)
@@ -395,7 +396,7 @@ class MatrixWorkspaceTest {
     @Test fun reopeningAnEvictedOrUnreadRoomShowsItsCachedSnapshotOnFrameZeroUntilLiveTimelineEmits() = runTest {
         var gate: CompletableDeferred<Unit>? = null
         val client = WorkspaceClient(beforeTimeline = { gate?.await() })
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
 
         workspace.open(alpha)
@@ -458,7 +459,7 @@ class MatrixWorkspaceTest {
             gate?.await()
             if (failOpen) error("Timeline unavailable")
         })
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
 
         workspace.open(alpha)
@@ -499,7 +500,7 @@ class MatrixWorkspaceTest {
 
     @Test fun leavingBeforeDraftLoadsNeverFlashesPreviousChannelOverTheNextOne() = runTest {
         val client = WorkspaceClient().also { it.failLoads = true }
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
         val beta = workspaceRoom("!beta:example.org", "Beta")
 
@@ -522,7 +523,7 @@ class MatrixWorkspaceTest {
     }
 
     @Test fun reopeningRecentChannelOrThreadShowsItsKeptTimelineOnTheFirstFrame() = runTest {
-        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient())
+        val workspace = MatrixWorkspace(backgroundScope, WorkspaceClient(), StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
 
         workspace.open(alpha)
@@ -550,7 +551,7 @@ class MatrixWorkspaceTest {
 
     @Test fun warmThreadReopenClearsOldJumpTargetUpdatesRootAndPreservesFourRecentTimelines() = runTest {
         val client = WorkspaceClient()
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val room = workspaceRoom("!review:example.org", "Review")
         val initialRoot = ConversationMessage("ch-root", "\$root", "@mira:example.org", "Mira Chen", "Plan?", null,
             1_700_000_000_000L, MessageKind.Text, MessageSendState.Sent, false, "MC", 0)
@@ -605,7 +606,7 @@ class MatrixWorkspaceTest {
                 gate.await()
             }
         })
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
         val beta = workspaceRoom("!beta:example.org", "Beta")
         val gamma = workspaceRoom("!gamma:example.org", "Gamma")
@@ -649,7 +650,7 @@ class MatrixWorkspaceTest {
             beforeTimeline = { id -> if (id == "!beta:example.org") betaStarted.complete(Unit) },
             onPaginate = { id -> paged += id },
         )
-        val workspace = MatrixWorkspace(backgroundScope, client)
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
         val beta = workspaceRoom("!beta:example.org", "Beta")
 

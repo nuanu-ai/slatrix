@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -297,7 +298,7 @@ class MatrixConversationTest {
     @Test fun retryLoadsFailedHistoryAgainWithoutLosingMessages() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         timeline.pageFailure = IllegalStateException("Offline")
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = StandardTestDispatcher(testScheduler))
         conversation.state.first { !it.loading }
         repeat(20) { conversation.loadOlder(); runCurrent() }
         assertNotNull(conversation.state.first { !it.loadingHistory && it.error != null }.error)
@@ -429,7 +430,7 @@ class MatrixConversationTest {
     @Test fun historyStopsAfterPagesOfHiddenEventsUntilAnOlderMessageShows() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         timeline.page.complete(false)
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = StandardTestDispatcher(testScheduler))
         conversation.state.first { it.rows.isNotEmpty() }
         repeat(20) { conversation.loadOlder(); runCurrent() }
         val stopped = timeline.pages
@@ -471,7 +472,7 @@ class MatrixConversationTest {
     // capability: composer.send
     @Test fun sendPreservesComposerFieldsAndAcceptsOnlyTheSdkQueueResult() = runTest {
         val timeline = ConversationTimeline(emptyList())
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = StandardTestDispatcher(testScheduler))
         runCurrent()
         val message = ComposerMessage(
             body = "Hello Mira", html = "Hello <strong>Mira</strong>",
@@ -735,7 +736,7 @@ class MatrixConversationTest {
     @Test fun aReplyWhoseSendIsCancelledIsNotCopiedAndItsClosedThreadLetsGoOfTheRoom() = runTest {
         val timeline = ConversationTimeline(emptyList())
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root")
+        val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root", work = StandardTestDispatcher(testScheduler))
         runCurrent()
         val sending = async { conversation.send(ComposerMessage("On it", null, emptyList(), false, alsoToChannel = true)) }
         timeline.submissions.receive()

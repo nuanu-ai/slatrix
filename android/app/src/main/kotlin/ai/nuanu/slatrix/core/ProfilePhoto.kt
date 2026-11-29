@@ -11,10 +11,12 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.Client
 
@@ -94,7 +96,7 @@ sealed interface PhotoChange {
 }
 
 /** Your own profile, which every client shows: a display name and a photo. */
-class MatrixProfile(private val client: Client) {
+class MatrixProfile(private val client: Client, private val work: CoroutineDispatcher = Dispatchers.Default) {
     /**
      * The address of your photo, or null without one: the one saved last time at once, then the server's. At launch the
      * connection can fail for a few seconds, so it asks again until the server answers.
@@ -113,13 +115,21 @@ class MatrixProfile(private val client: Client) {
                 delay(1_000L shl minOf(failures++, 5))
             }
         }
+    }.flowOn(work)
+
+    suspend fun displayName(): String? = withContext(work) {
+        client.displayName().takeIf { it.isNotBlank() }
+    }
+
+    suspend fun current(): Pair<String, String?> = withContext(work) {
+        client.displayName() to client.avatarUrl()
     }
 
     /**
      * Saves a new [name], if any, then the [photo] change, if any; null once both are saved, else what failed. A name already
      * saved matches the account afterwards, so trying again sends only the photo.
      */
-    suspend fun save(name: String?, photo: PhotoChange?): String? = withContext(Dispatchers.Default) {
+    suspend fun save(name: String?, photo: PhotoChange?): String? = withContext(work) {
         try {
             if (name != null) client.setDisplayName(name)
         } catch (cancelled: CancellationException) {

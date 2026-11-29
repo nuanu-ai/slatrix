@@ -206,7 +206,7 @@ fun LiveEditProfile(client: Client?, userId: String, known: Person? = null, onBa
     var error by remember { mutableStateOf<String?>(null) }
     val current by produceState(known?.let { it.name to it.avatarUrl }, client) {
         value = try {
-            client?.let { it.displayName() to it.avatarUrl() } ?: value ?: ("" to null)
+            client?.let { MatrixProfile(it).current() } ?: value ?: ("" to null)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

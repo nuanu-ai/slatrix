@@ -1,6 +1,8 @@
 package ai.nuanu.slatrix.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.Client
 import org.matrix.rustcomponents.sdk.ProfileDetails
 import org.matrix.rustcomponents.sdk.RoomMember
@@ -42,11 +44,13 @@ fun RoomMember.nameOf() = DisplayNames.name(userId, displayName, ambiguous = isN
 /** The names [roomId] knows its members [ids] by; anyone it can't find is left out. */
 suspend fun Client.memberNames(roomId: String, ids: Set<String>): Map<String, String> {
     if (ids.isEmpty()) return emptyMap()
-    val room = try { getRoom(roomId) } catch (_: Exception) { null } ?: return emptyMap()
-    return room.use {
-        ids.mapNotNull { id ->
-            try { id to room.member(id).nameOf() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
-        }.toMap()
+    return withContext(Dispatchers.Default) {
+        val room = try { getRoom(roomId) } catch (_: Exception) { null } ?: return@withContext emptyMap()
+        room.use {
+            ids.mapNotNull { id ->
+                try { id to room.member(id).nameOf() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+            }.toMap()
+        }
     }
 }
 

@@ -3,6 +3,7 @@ package ai.nuanu.slatrix.core
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -18,7 +19,7 @@ class MatrixTypingTest {
     // capability: composer.typing
     @Test fun typingTellsTheRoomUntilItPausesForThreeSecondsOrSendsOrClears() = runTest {
         val room = TypingRoom()
-        val typing = MatrixTyping(backgroundScope, TypingClient(room), room.id())
+        val typing = MatrixTyping(backgroundScope, TypingClient(room), room.id(), StandardTestDispatcher(testScheduler))
 
         typing.changed("H")
         runCurrent()

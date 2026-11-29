@@ -1,7 +1,9 @@
 package ai.nuanu.slatrix.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +41,7 @@ private const val SAVE_DELAY_MILLIS = 500L
 
 /** Borrows [room]; the caller closes it after [close] flushes the draft. A thread's draft is kept apart under its [threadRoot]. */
 class MatrixComposer(scope: CoroutineScope, private val room: Room, private val threadRoot: String? = null,
+    private val work: CoroutineDispatcher = Dispatchers.Default,
     private val sendMessage: suspend (ComposerMessage) -> Boolean) {
     private val lifetime = SupervisorJob(scope.coroutineContext[Job])
     private val operations = CoroutineScope(scope.coroutineContext + lifetime)
@@ -110,21 +113,23 @@ class MatrixComposer(scope: CoroutineScope, private val room: Room, private val 
     fun loadPeople() {
         if (peopleLoading != null || !lifetime.isActive) return
         peopleLoading = operations.launch {
-            mutablePeople.value = quietly {
-                val members = mutableListOf<MentionPerson>()
-                room.members().use { iterator ->
-                    while (true) {
-                        val chunk = iterator.nextChunk(500u) ?: break
-                        chunk.mapTo(members) { member ->
-                            MentionPerson(member.userId, member.nameOf(), when (member.membership) {
-                                MembershipState.Join -> "join"
-                                MembershipState.Invite -> "invite"
-                                else -> "other"
-                            }, member.avatarUrl)
+            mutablePeople.value = withContext(work) {
+                quietly {
+                    val members = mutableListOf<MentionPerson>()
+                    room.members().use { iterator ->
+                        while (true) {
+                            val chunk = iterator.nextChunk(500u) ?: break
+                            chunk.mapTo(members) { member ->
+                                MentionPerson(member.userId, member.nameOf(), when (member.membership) {
+                                    MembershipState.Join -> "join"
+                                    MembershipState.Invite -> "invite"
+                                    else -> "other"
+                                }, member.avatarUrl)
+                            }
                         }
                     }
+                    MentionPeople(members, room.getPowerLevels().use { it.canUserTriggerRoomNotification(room.ownUserId()) })
                 }
-                MentionPeople(members, room.getPowerLevels().use { it.canUserTriggerRoomNotification(room.ownUserId()) })
             }
             // A failed load is asked for again by the next @.
             if (mutablePeople.value == null) peopleLoading = null
@@ -227,7 +232,7 @@ class MatrixComposer(scope: CoroutineScope, private val room: Room, private val 
 
     private suspend fun restore() = draftLock.withLock {
         try {
-            val draft = room.loadComposerDraft(threadRoot)
+            val draft = withContext(work) { room.loadComposerDraft(threadRoot) }
             currentCoroutineContext().ensureActive()
             loaded = true
             failure = null
@@ -250,9 +255,11 @@ class MatrixComposer(scope: CoroutineScope, private val room: Room, private val 
         val draft = setAside ?: mutableState.value
         val text = draft.text
         try {
-            if (text.isEmpty()) room.clearComposerDraft(threadRoot)
-            else room.saveComposerDraft(ComposerDraft(text, ComposerFormat.draft(text, draft.mentions, draft.styles)
-                .takeIf { draft.mentions.isNotEmpty() || draft.styles.isNotEmpty() }, ComposerDraftType.NewMessage, emptyList()), threadRoot)
+            withContext(work) {
+                if (text.isEmpty()) room.clearComposerDraft(threadRoot)
+                else room.saveComposerDraft(ComposerDraft(text, ComposerFormat.draft(text, draft.mentions, draft.styles)
+                    .takeIf { draft.mentions.isNotEmpty() || draft.styles.isNotEmpty() }, ComposerDraftType.NewMessage, emptyList()), threadRoot)
+            }
             savedRevision = savingRevision
             if (failure == Failure.Save) {
                 failure = null

@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -257,7 +258,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** [root] is Threads' row rather than the channel's, so it shows only until the thread's own loads. */
     listedRoot: Boolean = false,
     /** Cached snapshot rows from a prior visit, held while the live timeline emits its first batch. */
-    cachedRows: List<ConversationRow> = emptyList()) {
+    cachedRows: List<ConversationRow> = emptyList(),
+    private val work: CoroutineDispatcher = Dispatchers.Default) {
     @Volatile private var target = at
     @Volatile private var openedCount = openedWith
     @Volatile private var root = root?.asThreadRoot()
@@ -271,10 +273,10 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     @Volatile private var holdsRoot = false
     private val lifetime = SupervisorJob(scope.coroutineContext[Job])
-    private val operations = CoroutineScope(scope.coroutineContext + lifetime)
+    private val operations = CoroutineScope(work.limitedParallelism(1) + lifetime)
     /** Thread replies waiting to be copied to the channel: they outlast the thread, and end with the session's [scope]. */
     private val copies = SupervisorJob(scope.coroutineContext[Job])
-    private val copying = CoroutineScope(scope.coroutineContext + copies)
+    private val copying = CoroutineScope(work + copies)
     private val ownUserId = room.ownUserId()
     private val mutableState = MutableStateFlow(
         opening(this.root, openedWith = openedWith, cachedRows = cachedRows, ownUserId = ownUserId, listedRoot = listedRoot)
@@ -302,7 +304,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * Pages asked for since an older message last showed. Joins, topic changes and other hidden events can fill page
      * after page, so history stops loading on its own after a few of those, as on the Mac.
      */
-    private var retryPage: () -> Unit = { loadOlder() }
+    @Volatile private var retryPage: () -> Unit = { loadOlder() }
+    @Volatile private var stopped = false
     @Volatile private var blankPages = 0
     /**
      * The server's count for each recent thread, by its root, for the channel to show on a root whose own summary counts
@@ -413,11 +416,11 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     (mutableState.value.hasMore || reset || swapped) && seekTarget == null &&
                     rows.none { it is ConversationMessage && it.eventId != threadRoot }
                 mutableState.update {
-                    val foundHighlight = it.highlight ?: jumpTarget?.takeIf { id -> !resume && source.holds(id) }
+                    val foundHighlight = it.highlight ?: target?.takeIf { id -> id == jumpTarget && !resume && source.holds(id) }
                     it.copy(rows = nextRows, loading = false, preview = willAutoPageThread, hasMore = it.hasMore || reset || swapped,
                         focused = source.focused, highlight = foundHighlight, firstUnread = unread,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
-                        seekingTarget = if (foundHighlight != null) false else it.seekingTarget || seekTarget != null).counted()
+                        seekingTarget = if (foundHighlight != null || target == null) false else it.seekingTarget || seekTarget != null).counted()
                 }
                 if (threadRoot != null && view == ConversationView.Timeline && !initialThreadPaged && mutableState.value.hasMore) {
                     if (seekTarget != null) {
@@ -433,12 +436,14 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             throw cancelled
         } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
+            stopped = true
             ready.completeExceptionally(failure)
             mutableState.update {
                 it.copy(rows = if (it.preview) listOfNotNull(this@MatrixConversation.root) else it.rows,
                     loading = false, preview = false, error = "Couldn’t load this conversation.")
             }
         } finally {
+            stopped = true
             ready.completeExceptionally(CancellationException())
             updates.close()
             // A reply waiting for its copy keeps the thread's timeline and room open until the copy goes.
@@ -703,7 +708,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** False once the timeline failed to open or stopped updating, so only reopening the room can help. */
     fun retry(): Boolean {
-        if (!updating.isActive) return false
+        if (stopped || !updating.isActive) return false
         retryPage()
         return true
     }
@@ -885,17 +890,21 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * or a file, as on the Mac; null for anything else or a message that can't be read.
      */
     suspend fun forwardable(message: ConversationMessage): MessageType? {
+        if (!lifetime.isActive) return null
         val id = message.eventId ?: return null
-        val event = quietly { timeline().getEventTimelineItemByEventId(id) } ?: return null
-        // A pending edit or delete could change what goes, so it waits for it, as on the Mac.
-        if (!event.isRemote || event.editSendState?.let { it is EventSendState.Sent } == false || event.redactionSendState != null) {
-            return null
+        val task = operations.async {
+            val event = quietly { timeline().getEventTimelineItemByEventId(id) } ?: return@async null
+            // A pending edit or delete could change what goes, so it waits for it, as on the Mac.
+            if (!event.isRemote || event.editSendState?.let { it is EventSendState.Sent } == false || event.redactionSendState != null) {
+                return@async null
+            }
+            val type = ((event.content as? TimelineItemContent.MsgLike)?.content?.kind as? MsgLikeKind.Message)?.content?.msgType
+            type?.takeIf {
+                it is MessageType.Text || it is MessageType.Notice || it is MessageType.Emote || it is MessageType.Image ||
+                    it is MessageType.File || it is MessageType.Video || it is MessageType.Audio
+            }
         }
-        val type = ((event.content as? TimelineItemContent.MsgLike)?.content?.kind as? MsgLikeKind.Message)?.content?.msgType
-        return type?.takeIf {
-            it is MessageType.Text || it is MessageType.Notice || it is MessageType.Emote || it is MessageType.Image ||
-                it is MessageType.File || it is MessageType.Video || it is MessageType.Audio
-        }
+        return try { task.await() } finally { task.cancel() }
     }
 
     /** By reply event ID, so a copy scrolled back into view names its thread at once. */
@@ -905,7 +914,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * The thread [replyId] is in, by its first message, which a channel's copy of that reply names; null when the reply
      * isn't in a thread or can't be read.
      */
-    suspend fun threadOrigin(replyId: String): ThreadOrigin? = origins[replyId] ?: withContext(Dispatchers.Default) {
+    suspend fun threadOrigin(replyId: String): ThreadOrigin? = origins[replyId] ?: withContext(work) {
         quietly {
             val rootId = room.loadOrFetchEvent(replyId).use { it.threadRootEventId() } ?: return@quietly null
             val loaded = mutableState.value.rows.firstOrNull { (it as? ConversationMessage)?.eventId == rootId } as? ConversationMessage
@@ -923,7 +932,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     suspend fun link(message: ConversationMessage): String? {
         val id = message.eventId ?: return null
-        return quietly { room.matrixToEventPermalink(id) }
+        return withContext(work) { quietly { room.matrixToEventPermalink(id) } }
     }
 
     /**

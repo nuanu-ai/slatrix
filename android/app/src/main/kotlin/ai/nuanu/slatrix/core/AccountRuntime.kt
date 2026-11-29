@@ -83,7 +83,7 @@ class AccountRuntime private constructor(application: Application) {
                     mutableActivity.value = next?.let { client ->
                         MatrixActivity((state as AccountState.Connected).userId, scope, { roomId, ids -> client.memberNames(roomId, ids) },
                             { roomId, eventId -> reactedEvent(client, roomId, eventId) }).also {
-                            scope.launch {
+                            scope.launch(Dispatchers.Default) {
                                 try {
                                     client.registerNotificationHandler(it.listener)
                                 } catch (cancelled: CancellationException) {
