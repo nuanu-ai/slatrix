@@ -68,9 +68,15 @@ class NetworkConnectivityTest {
             }
         try {
             val vpn = ShadowNetwork.newInstance(692)
+            // Even if synchronous capabilities already reflect LTE while a queued Wi-Fi callback arrives first,
+            // onAvailable must not query capabilities synchronously and manufacture a bogus routeChanged.
+            connectivity.setNetworkCapabilities(vpn, caps(true, NetworkCapabilities.TRANSPORT_CELLULAR, NetworkCapabilities.TRANSPORT_VPN))
             callback.onAvailable(vpn)
+            runCurrent()
+            events.clear()
             callback.onCapabilitiesChanged(vpn, caps(true, NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_VPN))
             runCurrent()
+            assertEquals(listOf(NetworkStatus(true, routeChanged = false)), events)
             events.clear()
 
             // Duplicate capability updates (e.g. RSSI / bandwidth ticks) must not emit noise.

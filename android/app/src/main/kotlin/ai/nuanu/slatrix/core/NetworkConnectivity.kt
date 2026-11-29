@@ -31,11 +31,12 @@ internal fun networkAvailability(context: Context): Flow<NetworkStatus> = callba
         override fun onAvailable(network: Network) = synchronized(lock) {
             heardCallback = true
             val changed = current != null && current != network
-            val caps = connectivity.getNetworkCapabilities(network)
             current = network
-            currentTransports = caps?.let(::routeSignature)
-            currentValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            everValidated = currentValidated == true
+            // Let the ordered onCapabilitiesChanged callback establish transports and validation; querying
+            // getNetworkCapabilities() synchronously here can observe a newer state than queued callbacks.
+            currentTransports = null
+            currentValidated = null
+            everValidated = false
             trySend(NetworkStatus(true, routeChanged = changed))
             Unit
         }
@@ -74,10 +75,6 @@ internal fun networkAvailability(context: Context): Flow<NetworkStatus> = callba
     synchronized(lock) {
         if (!heardCallback) {
             current = connectivity.activeNetwork
-            val caps = current?.let(connectivity::getNetworkCapabilities)
-            currentTransports = caps?.let(::routeSignature)
-            currentValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            everValidated = currentValidated == true
             trySend(NetworkStatus(current != null))
         }
     }

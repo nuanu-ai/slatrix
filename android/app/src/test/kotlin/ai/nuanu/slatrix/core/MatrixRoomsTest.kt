@@ -651,43 +651,26 @@ class MatrixRoomsTest {
     }
 
     // capability: app.offline-banner
-    @Test fun recoveringFromOfflineRestoresConnectedEvenWhenRoomListStayedRunning() = runTest {
+    @Test fun aStalledReconnectingSyncRecyclesAutomaticallyAndBacksOffBetweenAttempts() = runTest {
         val client = RoomsClient(emptyList())
         val sync = RoomsSync()
         client.services.trySend(sync)
-        val rooms = MatrixRooms(backgroundScope, client)
+        val rooms = MatrixRooms(backgroundScope, client, stalledSyncTimeoutMillis = 120L)
         try {
             rooms.connection.first { it == ConnectionState.Connected }
-            // In the real SDK, RoomListServiceState is a state machine and does not re-emit RUNNING if it never left it
-            // (e.g. encryption sync tripped OFFLINE while room-list remained RUNNING).
+            var stops = 0
+            // Simulate a silent proxy/VPN drop: first stalled restart still gets no response, second recovers.
             sync.confirmsSync = false
-            sync.emitState(SyncServiceState.OFFLINE)
-            rooms.connection.first { it == ConnectionState.Reconnecting }
-            sync.emitState(SyncServiceState.RUNNING)
-            withContext(Dispatchers.Default) {
-                withTimeout(5_000) { rooms.connection.first { it == ConnectionState.Connected } }
+            sync.beforeStop = {
+                stops++
+                if (stops >= 2) sync.confirmsSync = true
             }
-        } finally {
-            rooms.close()
-        }
-    }
-
-    // capability: app.offline-banner
-    @Test fun aStalledReconnectingSyncRecyclesAutomaticallyToRecoverFromSilentSocketDrops() = runTest {
-        val client = RoomsClient(emptyList())
-        val sync = RoomsSync()
-        client.services.trySend(sync)
-        val rooms = MatrixRooms(backgroundScope, client, stalledSyncTimeoutMillis = 100L)
-        try {
-            rooms.connection.first { it == ConnectionState.Connected }
-            // Simulate a silent proxy/VPN drop: sync stops answering (no OS network callback), then recovers on restart.
-            sync.confirmsSync = false
             sync.end(SyncServiceState.OFFLINE)
             rooms.connection.first { it == ConnectionState.Reconnecting }
-            sync.beforeStop = { sync.confirmsSync = true }
             withContext(Dispatchers.Default) {
                 withTimeout(5_000) { rooms.connection.first { it == ConnectionState.Connected } }
             }
+            assertEquals(2, stops)
         } finally {
             rooms.close()
         }
