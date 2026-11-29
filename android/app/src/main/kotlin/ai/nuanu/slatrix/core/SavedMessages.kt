@@ -242,9 +242,9 @@ class MatrixLater(scope: CoroutineScope, private val client: Client, private val
     private val mutableList = MutableStateFlow(store.list)
     val list: StateFlow<SavedList> = mutableList.asStateFlow()
     /** The account's list as last read, heard or written; null until read, so nothing is written over a list unseen. */
-    private var published: SavedList? = null
+    @Volatile private var published: SavedList? = null
     /** Lists heard from the account, so a write knows whether one landed while it was out. */
-    private var heard = 0
+    @Volatile private var heard = 0
     private val changes = Channel<Unit>(Channel.CONFLATED)
     private val handle = client.observeRawAccountDataEvent(SAVED_MESSAGES_TYPE, object : RawAccountDataListener {
         override fun onChange(content: String) {
@@ -273,9 +273,13 @@ class MatrixLater(scope: CoroutineScope, private val client: Client, private val
                 // A reconnection or a list heard while encoding means the account's list is no longer `account`.
                 if (published == null || heard != before) continue
                 try {
-                    withContext(work) { client.setAccountData(SAVED_MESSAGES_TYPE, content) }
+                    val written = withContext(work) {
+                        if (published == null || heard != before) return@withContext false
+                        client.setAccountData(SAVED_MESSAGES_TYPE, content)
+                        true
+                    }
                     // A list heard meanwhile may have landed after this write, so it stands for the account's.
-                    if (heard == before) published = next
+                    if (written && heard == before) published = next
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {

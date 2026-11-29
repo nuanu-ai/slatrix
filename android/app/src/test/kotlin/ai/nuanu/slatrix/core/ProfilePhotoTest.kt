@@ -11,6 +11,7 @@ import com.google.gson.JsonParser
 import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -98,7 +99,7 @@ class ProfilePhotoTest {
     // At launch the first requests can fail before the connection is ready, as on a real phone, and the photo stayed blank.
     @Test fun aPhotoTheServerCouldntSendAtLaunchShowsOnceItAnswers() = runTest {
         val client = ProfileClient().apply { photoFailures = 3 }
-        assertEquals(PHOTO, MatrixProfile(client).photo().last())
+        assertEquals(PHOTO, MatrixProfile(client, StandardTestDispatcher(testScheduler)).photo().last())
     }
 
     @Test fun theSavedPhotoShowsBeforeTheServerAnswers() = runTest {

@@ -126,8 +126,8 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                     }
                     // Held at once, so a failure below closes a kept timeline along with the rest.
                     conversation = kept?.first
-                    conversationRoom = kept?.second ?: checkNotNull(withContext(work) { client.getRoom(requested.room.id) })
-                    composerRoom = checkNotNull(withContext(work) { client.getRoom(requested.room.id) })
+                    conversationRoom = kept?.second ?: checkNotNull(acquireRoom(requested.room.id))
+                    composerRoom = checkNotNull(acquireRoom(requested.room.id))
                     currentCoroutineContext().ensureActive()
                     val timeline = kept?.first?.also { it.revisit(requested.root, requested.openedWith, requested.listedRoot) }
                         ?: MatrixConversation(session, checkNotNull(conversationRoom),
@@ -239,7 +239,7 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                 currentCoroutineContext().ensureActive()
                 if (mutableSelected.value != null || recent.size >= RECENT) break
                 if (roomId in recent || current?.room?.id == roomId) continue
-                val room = runCatching { withContext(work) { client.getRoom(roomId) } }.getOrNull() ?: continue
+                val room = try { acquireRoom(roomId) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null } ?: continue
                 if (mutableSelected.value != null || roomId in recent || current?.room?.id == roomId || recent.size >= RECENT) {
                     runCatching { room.close() }
                     continue
@@ -386,6 +386,17 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                 }
             }
         } else closeKept(left)
+    }
+
+    /** Fetches a room off Main, closing the native handle if cancellation arrives before the caller takes ownership. */
+    private suspend fun acquireRoom(roomId: String): Room? {
+        var acquired: Room? = null
+        return try {
+            withContext(work) { client.getRoom(roomId).also { acquired = it } }
+        } catch (cancelled: CancellationException) {
+            acquired?.let { runCatching { it.close() } }
+            throw cancelled
+        }
     }
 
     /** The conversation closes its room, once a thread reply's copy to the channel no longer needs it. */

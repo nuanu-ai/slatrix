@@ -416,11 +416,11 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     (mutableState.value.hasMore || reset || swapped) && seekTarget == null &&
                     rows.none { it is ConversationMessage && it.eventId != threadRoot }
                 mutableState.update {
-                    val foundHighlight = it.highlight ?: jumpTarget?.takeIf { id -> !resume && source.holds(id) }
+                    val foundHighlight = it.highlight ?: target?.takeIf { id -> id == jumpTarget && !resume && source.holds(id) }
                     it.copy(rows = nextRows, loading = false, preview = willAutoPageThread, hasMore = it.hasMore || reset || swapped,
                         focused = source.focused, highlight = foundHighlight, firstUnread = unread,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
-                        seekingTarget = if (foundHighlight != null) false else it.seekingTarget || seekTarget != null).counted()
+                        seekingTarget = if (foundHighlight != null || target == null) false else it.seekingTarget || seekTarget != null).counted()
                 }
                 if (threadRoot != null && view == ConversationView.Timeline && !initialThreadPaged && mutableState.value.hasMore) {
                     if (seekTarget != null) {
@@ -890,17 +890,21 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * or a file, as on the Mac; null for anything else or a message that can't be read.
      */
     suspend fun forwardable(message: ConversationMessage): MessageType? {
+        if (!lifetime.isActive) return null
         val id = message.eventId ?: return null
-        val event = withContext(work) { quietly { timeline().getEventTimelineItemByEventId(id) } } ?: return null
-        // A pending edit or delete could change what goes, so it waits for it, as on the Mac.
-        if (!event.isRemote || event.editSendState?.let { it is EventSendState.Sent } == false || event.redactionSendState != null) {
-            return null
+        val task = operations.async {
+            val event = quietly { timeline().getEventTimelineItemByEventId(id) } ?: return@async null
+            // A pending edit or delete could change what goes, so it waits for it, as on the Mac.
+            if (!event.isRemote || event.editSendState?.let { it is EventSendState.Sent } == false || event.redactionSendState != null) {
+                return@async null
+            }
+            val type = ((event.content as? TimelineItemContent.MsgLike)?.content?.kind as? MsgLikeKind.Message)?.content?.msgType
+            type?.takeIf {
+                it is MessageType.Text || it is MessageType.Notice || it is MessageType.Emote || it is MessageType.Image ||
+                    it is MessageType.File || it is MessageType.Video || it is MessageType.Audio
+            }
         }
-        val type = ((event.content as? TimelineItemContent.MsgLike)?.content?.kind as? MsgLikeKind.Message)?.content?.msgType
-        return type?.takeIf {
-            it is MessageType.Text || it is MessageType.Notice || it is MessageType.Emote || it is MessageType.Image ||
-                it is MessageType.File || it is MessageType.Video || it is MessageType.Audio
-        }
+        return try { task.await() } finally { task.cancel() }
     }
 
     /** By reply event ID, so a copy scrolled back into view names its thread at once. */

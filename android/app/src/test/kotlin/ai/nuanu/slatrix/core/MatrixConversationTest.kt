@@ -298,7 +298,7 @@ class MatrixConversationTest {
     @Test fun retryLoadsFailedHistoryAgainWithoutLosingMessages() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         timeline.pageFailure = IllegalStateException("Offline")
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = StandardTestDispatcher(testScheduler))
         conversation.state.first { !it.loading }
         repeat(20) { conversation.loadOlder(); runCurrent() }
         assertNotNull(conversation.state.first { !it.loadingHistory && it.error != null }.error)
@@ -430,7 +430,7 @@ class MatrixConversationTest {
     @Test fun historyStopsAfterPagesOfHiddenEventsUntilAnOlderMessageShows() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         timeline.page.complete(false)
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = StandardTestDispatcher(testScheduler))
         conversation.state.first { it.rows.isNotEmpty() }
         repeat(20) { conversation.loadOlder(); runCurrent() }
         val stopped = timeline.pages

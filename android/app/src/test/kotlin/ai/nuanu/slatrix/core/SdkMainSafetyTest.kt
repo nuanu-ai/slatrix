@@ -3,6 +3,7 @@ package ai.nuanu.slatrix.core
 import android.app.Application
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,14 +21,20 @@ import org.junit.runner.RunWith
 import org.matrix.rustcomponents.sdk.Client
 import org.matrix.rustcomponents.sdk.ComposerDraft
 import org.matrix.rustcomponents.sdk.Encryption
+import org.matrix.rustcomponents.sdk.MediaFileHandle
+import org.matrix.rustcomponents.sdk.MediaSource
+import org.matrix.rustcomponents.sdk.MembershipState
 import org.matrix.rustcomponents.sdk.NoHandle
 import org.matrix.rustcomponents.sdk.NotificationSettings
+import org.matrix.rustcomponents.sdk.PowerLevel
 import org.matrix.rustcomponents.sdk.RawAccountDataListener
 import org.matrix.rustcomponents.sdk.RecentEmoji
 import org.matrix.rustcomponents.sdk.RecoveryState
 import org.matrix.rustcomponents.sdk.RecoveryStateListener
 import org.matrix.rustcomponents.sdk.Room
+import org.matrix.rustcomponents.sdk.RoomMember
 import org.matrix.rustcomponents.sdk.RoomMembersIterator
+import uniffi.matrix_sdk.RoomMemberRole
 import org.matrix.rustcomponents.sdk.RoomNotificationMode
 import org.matrix.rustcomponents.sdk.TaskHandle
 import org.matrix.rustcomponents.sdk.ThreadListEntriesListener
@@ -77,8 +84,16 @@ class SdkMainSafetyTest {
         awaitWithMainLooper(done)
     }
 
-    @Test fun profilePhotoNeverCallsSdkOnMainThread() {
+    @Test fun profileMediaAndMemberLookupsNeverCallSdkOnMainThread() {
         val sawMain = AtomicBoolean(false)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val downloaded = File.createTempFile("slatrix-media-test", ".txt", app.cacheDir).apply { writeText("hi") }
+        val room = object : Room(NoHandle) {
+            override suspend fun member(userId: String): RoomMember {
+                if (onMainLooper()) sawMain.set(true)
+                return RoomMember(userId, "Alex", null, null, null, MembershipState.Join, false, PowerLevel.Value(0), false, RoomMemberRole.USER, null, false)
+            }
+        }
         val client = object : Client(NoHandle) {
             override suspend fun cachedAvatarUrl(): String? {
                 if (onMainLooper()) sawMain.set(true)
@@ -92,21 +107,49 @@ class SdkMainSafetyTest {
                 if (onMainLooper()) sawMain.set(true)
                 return "Alex"
             }
+            override suspend fun getMediaContent(mediaSource: MediaSource): ByteArray {
+                if (onMainLooper()) sawMain.set(true)
+                return byteArrayOf(1)
+            }
+            override suspend fun getMediaThumbnail(mediaSource: MediaSource, width: ULong, height: ULong): ByteArray {
+                if (onMainLooper()) sawMain.set(true)
+                return byteArrayOf(1)
+            }
+            override suspend fun getMediaFile(mediaSource: MediaSource, filename: String?, mimeType: String, useCache: Boolean, tempDir: String?): MediaFileHandle {
+                if (onMainLooper()) sawMain.set(true)
+                return object : MediaFileHandle(NoHandle) {
+                    override fun path(): String = downloaded.absolutePath
+                }
+            }
+            override fun getRoom(roomId: String): Room = room
         }
+        val source = object : MediaSource(NoHandle) {
+            override fun toJson(): String = """{"url":"mxc://example.org/file"}"""
+        }
+        val attachment = MessageAttachment(MessageAttachment.Kind.Image, "photo.png", "image/png", 10L, 64, 64, source = source, own = true)
+        val media = MatrixMedia(client, "@alex:example.org", File(app.cacheDir, "sdk-main-safety-${System.nanoTime()}"))
         val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         try {
             runOnMainAndAwait(mainScope) {
-                MatrixProfile(client).photo().first()
+                val profile = MatrixProfile(client)
+                profile.photo().first()
+                profile.displayName()
+                profile.current()
+                media.picture(attachment, 64, 64)
+                media.file(attachment)
+                client.memberNames("!room:example.org", setOf("@alex:example.org"))
             }
         } finally {
+            downloaded.delete()
             mainScope.cancel()
         }
-        assertFalse("MatrixProfile.photo must run SDK calls off Main", sawMain.get())
+        assertFalse("MatrixProfile, MatrixMedia, and Client.memberNames must run SDK calls off Main", sawMain.get())
     }
 
     @Test fun matrixLaterNeverCallsSdkAccountDataOnMainThread() {
         val sawMain = AtomicBoolean(false)
         val fetched = CompletableDeferred<Unit>()
+        val saved = CompletableDeferred<Unit>()
         val client = object : Client(NoHandle) {
             override fun observeRawAccountDataEvent(eventType: String, listener: RawAccountDataListener): TaskHandle =
                 object : TaskHandle(NoHandle) { override fun cancel() = Unit }
@@ -117,6 +160,7 @@ class SdkMainSafetyTest {
             }
             override suspend fun setAccountData(eventType: String, content: String) {
                 if (onMainLooper()) sawMain.set(true)
+                saved.complete(Unit)
             }
         }
         val app = ApplicationProvider.getApplicationContext<Application>()
@@ -124,6 +168,8 @@ class SdkMainSafetyTest {
         val later = MatrixLater(mainScope, client, SavedMessageStore(app, "@alex:example.org"), MutableStateFlow(true))
         try {
             awaitWithMainLooper(fetched)
+            later.set("!room:example.org", "\$event", true)
+            awaitWithMainLooper(saved)
         } finally {
             later.close()
             mainScope.cancel()
@@ -159,6 +205,7 @@ class SdkMainSafetyTest {
     @Test fun emojiHistoryAndTypingNeverCallSdkOnMainThread() {
         val sawMain = AtomicBoolean(false)
         val fetched = CompletableDeferred<Unit>()
+        val added = CompletableDeferred<Unit>()
         val typed = CompletableDeferred<Unit>()
         val room = object : Room(NoHandle) {
             override suspend fun typingNotice(isTyping: Boolean) {
@@ -174,14 +221,17 @@ class SdkMainSafetyTest {
             }
             override suspend fun addRecentEmoji(emoji: String) {
                 if (onMainLooper()) sawMain.set(true)
+                added.complete(Unit)
             }
             override fun getRoom(roomId: String): Room = room
         }
         val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         try {
-            EmojiHistory(mainScope, client)
+            val emojis = EmojiHistory(mainScope, client)
+            emojis.use("🔥")
             MatrixTyping(mainScope, client, "!room:example.org").stopped()
             awaitWithMainLooper(fetched)
+            awaitWithMainLooper(added)
             awaitWithMainLooper(typed)
         } finally {
             mainScope.cancel()
@@ -193,11 +243,16 @@ class SdkMainSafetyTest {
         val sawMain = AtomicBoolean(false)
         val draftLoaded = CompletableDeferred<Unit>()
         val timelineOpened = CompletableDeferred<Unit>()
+        val listenerAdded = CompletableDeferred<Unit>()
         val threadsListed = CompletableDeferred<Unit>()
         val identityChecked = CompletableDeferred<Unit>()
+        val userIdentityChecked = CompletableDeferred<Unit>()
         val fakeTimeline = object : Timeline(NoHandle) {
-            override suspend fun addListener(listener: TimelineListener): TaskHandle =
-                object : TaskHandle(NoHandle) { override fun cancel() = Unit }
+            override suspend fun addListener(listener: TimelineListener): TaskHandle {
+                if (onMainLooper()) sawMain.set(true)
+                listenerAdded.complete(Unit)
+                return object : TaskHandle(NoHandle) { override fun cancel() = Unit }
+            }
         }
         val fakeThreads = object : ThreadListService(NoHandle) {
             override suspend fun paginate() {
@@ -241,7 +296,11 @@ class SdkMainSafetyTest {
             }
             override fun verificationState(): VerificationState = VerificationState.VERIFIED
             override fun recoveryState(): RecoveryState = RecoveryState.ENABLED
-            override suspend fun userIdentity(userId: String, fallbackToServer: Boolean): UserIdentity? = null
+            override suspend fun userIdentity(userId: String, fallbackToServer: Boolean): UserIdentity? {
+                if (onMainLooper()) sawMain.set(true)
+                userIdentityChecked.complete(Unit)
+                return null
+            }
         }
         val client = object : Client(NoHandle) {
             override fun userId(): String = "@alex:example.org"
@@ -254,8 +313,10 @@ class SdkMainSafetyTest {
         try {
             awaitWithMainLooper(draftLoaded)
             awaitWithMainLooper(timelineOpened)
+            awaitWithMainLooper(listenerAdded)
             awaitWithMainLooper(threadsListed)
             awaitWithMainLooper(identityChecked)
+            awaitWithMainLooper(userIdentityChecked)
         } finally {
             identity.close()
             mainScope.cancel()

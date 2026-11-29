@@ -29,21 +29,23 @@ class MatrixMedia(private val client: Client, userId: String, folder: File) {
         } ?: return null
         val preferOriginalContent = source == attachment.source && (attachment.own || attachment.animated || source == viewerOriginal && smallOriginal == null)
         val limit = if (full && source == viewerOriginal && smallOriginal == null) MAX_VIEWER_BYTES else MAX_PREVIEW_BYTES
-        val bytes = try {
-            if (preferOriginalContent) client.getMediaContent(source)
-            else client.getMediaThumbnail(source, width.toULong(), height.toULong())
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Fall back to the other endpoint: sending photos & SVGs have no server thumbnail; test fakes may stub only one.
-            if (preferOriginalContent) client.getMediaThumbnail(source, width.toULong(), height.toULong())
-            else client.getMediaContent(source)
+        val bytes = withContext(Dispatchers.IO) {
+            try {
+                if (preferOriginalContent) client.getMediaContent(source)
+                else client.getMediaThumbnail(source, width.toULong(), height.toULong())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Fall back to the other endpoint: sending photos & SVGs have no server thumbnail; test fakes may stub only one.
+                if (preferOriginalContent) client.getMediaThumbnail(source, width.toULong(), height.toULong())
+                else client.getMediaContent(source)
+            }
         }
         return bytes.takeIf { it.size.toLong() <= limit }
     }
 
     /** The whole file, downloaded once into a folder of its own and named as sent, for another app to open. */
-    suspend fun file(attachment: MessageAttachment): File {
+    suspend fun file(attachment: MessageAttachment): File = withContext(Dispatchers.IO) {
         // The name comes from the sender: any folders in it are dropped, and a long one is cut, keeping its extension.
         val sent = attachment.name.substringAfterLast('/').substringAfterLast('\\').trim()
             .takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "file"
@@ -54,21 +56,19 @@ class MatrixMedia(private val client: Client, userId: String, folder: File) {
             else -> sent.take(MAX_NAME - extension.length - 1) + "." + extension
         }
         val target = File(File(folder, digest(attachment.source.toJson())), name)
-        if (target.isFile) return target
+        if (target.isFile) return@withContext target
         client.getMediaFile(attachment.source, name, attachment.mimeType ?: "application/octet-stream", true, null).use { handle ->
-            withContext(Dispatchers.IO) {
-                val directory = checkNotNull(target.parentFile).apply { mkdirs() }
-                // Copied under a name of its own first, so a download cut short, or two at once, never look complete.
-                val partial = File.createTempFile("download", ".part", directory)
-                try {
-                    File(handle.path()).copyTo(partial, overwrite = true)
-                    check(partial.renameTo(target) || target.isFile)
-                } finally {
-                    partial.delete()
-                }
+            val directory = checkNotNull(target.parentFile).apply { mkdirs() }
+            // Copied under a name of its own first, so a download cut short, or two at once, never look complete.
+            val partial = File.createTempFile("download", ".part", directory)
+            try {
+                File(handle.path()).copyTo(partial, overwrite = true)
+                check(partial.renameTo(target) || target.isFile)
+            } finally {
+                partial.delete()
             }
         }
-        return target
+        target
     }
 
     private fun small(size: Long?) = size != null && size <= MAX_PREVIEW_BYTES
