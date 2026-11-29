@@ -53,6 +53,7 @@ final class ConnectionRecovery {
     private let networkChanges: @Sendable () -> AsyncStream<NetworkRoute>
     private let wakeNotifications: NotificationCenter
     private let waitToResumeSending: @MainActor (Int) async throws -> Void
+    private let waitForStalledSync: @MainActor (Int) async throws -> Void
     private let checkHealth: (@MainActor () async -> Bool)?
     private let healthCheckInterval: Duration
     init(
@@ -61,12 +62,16 @@ final class ConnectionRecovery {
         waitToResumeSending: @escaping @MainActor (Int) async throws -> Void = { failures in
             try await Task.sleep(for: .seconds(min(300, 5 << min(failures, 6))))
         },
+        waitForStalledSync: @escaping @MainActor (Int) async throws -> Void = { attempt in
+            try await Task.sleep(for: .seconds(min(65, 20 << min(attempt, 2))))
+        },
         checkHealth: (@MainActor () async -> Bool)? = nil,
         healthCheckInterval: Duration = .seconds(15)
     ) {
         self.networkChanges = networkChanges
         self.wakeNotifications = wakeNotifications ?? NSWorkspace.shared.notificationCenter
         self.waitToResumeSending = waitToResumeSending
+        self.waitForStalledSync = waitForStalledSync
         self.checkHealth = checkHealth
         self.healthCheckInterval = healthCheckInterval
     }
@@ -97,6 +102,8 @@ final class ConnectionRecovery {
     private var onSendQueueUpdate: ((String, RoomSendQueueUpdate) -> Void)?
     private var automaticRetry: Task<Void, Never>?
     private var failures = 0
+    private var stalledWatchdog: Task<Void, Never>?
+    private var stalledAttempts = 0
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var sleeping = false
@@ -138,8 +145,14 @@ final class ConnectionRecovery {
                         return
                     }
                     self.revision = revision
+                    let previousState = self.sdkState
                     if state != .running, state != .idle || self.sdkState != nil { self.syncResponded = false }
                     self.sdkState = state
+                    // A fresh transition into .running gets a full watchdog deadline instead of inheriting an old .offline timer.
+                    if previousState != .running, state == .running {
+                        self.stalledWatchdog?.cancel()
+                        self.stalledWatchdog = nil
+                    }
                     if state == .running, !self.sleeping, self.networkAvailable != false,
                         self.responseHandle == nil, self.attempt == nil, let activeService = self.service
                     {
@@ -179,6 +192,7 @@ final class ConnectionRecovery {
                 guard let self, self.generation == account else { return }
                 self.sleeping = false
                 self.failures = 0
+                self.stalledAttempts = 0
                 // From offline the SDK skips its server polling and syncs at once.
                 try? await self.retry(restart: true)
             }
@@ -195,6 +209,7 @@ final class ConnectionRecovery {
                 self.publish()
                 if reconnect && !self.sleeping {
                     self.failures = 0
+                    self.stalledAttempts = 0
                     Task { @MainActor [weak self] in
                         guard let self, self.generation == account, !self.sleeping else { return }
                         try? await self.retry(restart: true)
@@ -209,6 +224,9 @@ final class ConnectionRecovery {
         sleeping = true
         automaticRetry?.cancel()
         automaticRetry = nil
+        stalledWatchdog?.cancel()
+        stalledWatchdog = nil
+        stalledAttempts = 0
         healthCheckTask?.cancel()
         healthCheckTask = nil
         for resume in sendQueueResumes.values { resume.cancel() }
@@ -416,12 +434,12 @@ final class ConnectionRecovery {
             repeat {
                 guard self.generation == account, !self.sleeping else { throw CancellationError() }
                 let shouldStop = self.restartRequested
-                self.restartRequested = false
                 if shouldStop {
                     self.stopObservingResponses()
                     self.publish()
                     await service.stop()
                 }
+                self.restartRequested = false
                 guard self.generation == account, !self.sleeping else { return }
                 guard self.networkAvailable != false else { return }
                 if self.responseHandle == nil { self.observeRoomSync(service, acceptSnapshot: false) }
@@ -456,6 +474,9 @@ final class ConnectionRecovery {
         stopObservingResponses()
         automaticRetry?.cancel()
         automaticRetry = nil
+        stalledWatchdog?.cancel()
+        stalledWatchdog = nil
+        stalledAttempts = 0
         healthCheckTask?.cancel()
         healthCheckTask = nil
         lastHealthCheck = nil
@@ -546,6 +567,45 @@ final class ConnectionRecovery {
             )
         }
         feedback = next
+        updateStalledWatchdog()
         onUpdate?(feedback)
+    }
+
+    // A silent VPN/proxy drop can blackhole a socket without any OS route callback; recycle Connecting/Reconnecting
+    // with backoff past the SDK's 60s request budget so legitimately slow initial syncs still finish.
+    private func updateStalledWatchdog() {
+        let canWatch = service != nil && !sleeping && networkAvailable != false
+        if !canWatch || feedback.state == .running {
+            stalledWatchdog?.cancel()
+            stalledWatchdog = nil
+            stalledAttempts = 0
+            return
+        }
+        if attempt != nil || restartRequested || sdkState == nil || sdkState == .error || sdkState == .terminated
+            || feedback.state == .idle
+        {
+            stalledWatchdog?.cancel()
+            stalledWatchdog = nil
+            return
+        }
+        guard stalledWatchdog == nil else { return }
+        let account = generation
+        let attemptNumber = stalledAttempts
+        stalledWatchdog = Task { @MainActor [weak self, waitForStalledSync] in
+            do {
+                try await waitForStalledSync(attemptNumber)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.generation == account else { return }
+            self.stalledWatchdog = nil
+            guard self.service != nil, !self.sleeping, self.networkAvailable != false,
+                self.attempt == nil, self.feedback.state != .running,
+                self.sdkState != .error, self.sdkState != .terminated
+            else { return }
+            self.stalledAttempts += 1
+            Self.logger.log("event=sync_stalled_restart attempt=\(self.stalledAttempts)")
+            try? await self.retry(restart: true)
+        }
     }
 }

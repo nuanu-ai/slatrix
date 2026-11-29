@@ -606,6 +606,112 @@ struct ConnectionRecoveryTests {
         #expect(probes == 1 && service.stopCount == 1)
         await recovery.stop()
     }
+
+    @Test(
+        "Switching the underlying interface beneath a persistent TUN VPN restarts sync while duplicate entries do not")
+    func underlyingInterfaceSwapUnderVpnRestartsSync() async throws {
+        let vpnWifi = NetworkConnectivity.route(satisfied: true, activeInterfaceIndices: [24, 24, 14], gateways: [])
+        let vpnWifiDedup = NetworkConnectivity.route(satisfied: true, activeInterfaceIndices: [24, 14], gateways: [])
+        let vpnEthernet = NetworkConnectivity.route(
+            satisfied: true, activeInterfaceIndices: [24, 24, 18], gateways: [])
+        #expect(vpnWifi == vpnWifiDedup)
+        #expect(vpnWifi != vpnEthernet)
+
+        let network = AsyncStream<NetworkRoute>.makeStream()
+        network.continuation.yield(vpnWifi)
+        let recovery = ConnectionRecovery(networkChanges: { network.stream })
+        let service = FakeSyncService(state: .running)
+        try await recovery.attach(service) { _ in }
+        try #require(await eventually { recovery.feedback.state == .running })
+
+        network.continuation.yield(vpnWifiDedup)
+        await drainMainActor()
+        #expect(service.stopCount == 0)
+
+        network.continuation.yield(vpnEthernet)
+        #expect(
+            await eventually {
+                service.stopCount == 1 && service.startCount == 1 && recovery.feedback.state == .running
+            })
+        await recovery.stop()
+        network.continuation.finish()
+    }
+
+    @Test("A stalled reconnecting sync recycles automatically with backoff until the server answers")
+    func stalledReconnectingSyncRecyclesWithBackoff() async throws {
+        var watching = false
+        var phase = 0
+        var firedAttempts: [Int] = []
+        let cancelledStall = Gate()
+        let firstStall = Gate()
+        let secondStall = Gate()
+        cancelledStall.arm()
+        firstStall.arm()
+        secondStall.arm()
+        defer {
+            cancelledStall.release()
+            firstStall.release()
+            secondStall.release()
+        }
+        let network = AsyncStream<NetworkRoute>.makeStream()
+        network.continuation.yield(wifiRoute)
+        let recovery = ConnectionRecovery(
+            networkChanges: { network.stream },
+            wakeNotifications: NotificationCenter(),
+            waitForStalledSync: { attempt in
+                guard watching else {
+                    try await Task.sleep(for: .seconds(60))
+                    return
+                }
+                if phase == 0 {
+                    await cancelledStall.wait()
+                } else if attempt == 0 {
+                    await firstStall.wait()
+                } else {
+                    await secondStall.wait()
+                }
+                try Task.checkCancellation()
+                firedAttempts.append(attempt)
+            })
+        let service = FakeSyncService(state: .running)
+        try await recovery.attach(service) { _ in }
+        try #require(await eventually { recovery.feedback.state == .running })
+
+        // Losing network while a watchdog timer is armed cancels it so releasing it later cannot restart sync.
+        watching = true
+        service.confirmsSync = false
+        service.emit(.offline)
+        try #require(await eventually { cancelledStall.isWaiting })
+        network.continuation.yield(.offline)
+        try #require(await eventually { recovery.feedback.state == .offline })
+        cancelledStall.release()
+        await drainMainActor()
+        #expect(service.stopCount == 0 && service.startCount == 0 && firedAttempts.isEmpty)
+
+        // Back online with a stalled sync: first restart still stalls (attempt 0), second backs off (attempt 1) and recovers.
+        phase = 1
+        network.continuation.yield(wifiRoute)
+        try #require(
+            await eventually {
+                service.stopCount == 1 && service.startCount == 1 && recovery.feedback.state == .connecting
+                    && firstStall.isWaiting
+            })
+        firstStall.release()
+        try #require(
+            await eventually {
+                service.stopCount == 2 && service.startCount == 2 && firedAttempts == [0] && secondStall.isWaiting
+            })
+
+        service.confirmsSync = true
+        secondStall.release()
+        #expect(
+            await eventually {
+                service.stopCount == 3 && service.startCount == 3 && firedAttempts == [0, 1]
+                    && recovery.feedback.state == .running
+            })
+        await recovery.stop()
+        network.continuation.finish()
+    }
 }
 
 @MainActor
