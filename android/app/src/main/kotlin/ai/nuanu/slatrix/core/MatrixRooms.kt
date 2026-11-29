@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
@@ -129,7 +130,8 @@ data class ReadRoom(val roomId: String, val throughTimestamp: Long?)
 
 class MatrixRooms(scope: CoroutineScope, internal val client: Client, private val foreground: StateFlow<Boolean> = MutableStateFlow(true),
     private val network: Flow<NetworkStatus> = emptyFlow(),
-    private val presenceOf: suspend (String) -> String? = { serverPresence(client, it) }) {
+    private val presenceOf: suspend (String) -> String? = { serverPresence(client, it) },
+    private val stalledSyncTimeoutMillis: Long = 15_000L) {
     private val syncLock = Mutex()
     private val activeSync = MutableStateFlow<SyncService?>(null)
     private val mutableState = MutableStateFlow(RoomListState())
@@ -536,6 +538,8 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         while (currentCoroutineContext().isActive) {
             val generation = syncGeneration.incrementAndGet()
             val ended = Channel<Unit>(Channel.CONFLATED)
+            val recheckResponses = Channel<Unit>(Channel.CONFLATED)
+            val wasOffline = AtomicBoolean(false)
             val failureStreak = AtomicInteger()
             var service: SyncService? = null
             var list: RoomList? = null
@@ -551,6 +555,12 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                 stateHandle = current.state(object : SyncServiceStateObserver {
                     override fun onUpdate(state: SyncServiceState) {
                         connectionLog.info("event=sync_state state=$state")
+                        if (state == SyncServiceState.OFFLINE) {
+                            wasOffline.set(true)
+                        } else if (state == SyncServiceState.RUNNING && wasOffline.getAndSet(false)) {
+                            // RoomListServiceState only fires on transitions; re-read its live state if only encryption tripped OFFLINE.
+                            recheckResponses.trySend(Unit)
+                        }
                         val error = when (state) {
                             SyncServiceState.ERROR, SyncServiceState.TERMINATED -> "Couldn’t sync conversations.".also { ended.trySend(Unit) }
                             else -> null
@@ -591,15 +601,52 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                     // Called under syncLock. A route change and a background transition can overlap.
                     suspend fun stop(epoch: Long) {
                         if (epoch <= stoppedThrough) return
+                        wasOffline.set(false)
                         withContext(NonCancellable) { current.stop() }
                         responseHandle?.release()
                         responseHandle = null
                         stoppedThrough = epoch
                     }
                     suspend fun startIfReady() {
-                        if (!foreground.value || networkAvailableNow.get() == false || stoppedThrough != responseGeneration.get()) return
+                        if (!foreground.value || networkAvailableNow.get() == false) return
+                        val target = responseGeneration.get()
+                        if (stoppedThrough < target) stop(target)
                         if (responseHandle == null) responseHandle = observeResponses(stoppedThrough, afterStop = true)
                         current.start()
+                    }
+                    // Re-reads RoomListService's current state after an OFFLINE -> RUNNING recovery without stop().
+                    val offlineRecovery = launch {
+                        for (tick in recheckResponses) {
+                            syncLock.withLock {
+                                if (!foreground.value || networkAvailableNow.get() == false ||
+                                    stoppedThrough != responseGeneration.get()) return@withLock
+                                responseHandle?.release()
+                                responseHandle = observeResponses(stoppedThrough, afterStop = false)
+                            }
+                        }
+                    }
+                    // A silent proxy/VPN drop can blackhole a socket without any OS callback; recycle sync if Connecting/Reconnecting stalls.
+                    val watchdog = launch {
+                        var stalls = 0
+                        mutableConnection.collectLatest { state ->
+                            if (state == ConnectionState.Connected) {
+                                stalls = 0
+                                return@collectLatest
+                            }
+                            if (state != ConnectionState.Connecting && state != ConnectionState.Reconnecting) return@collectLatest
+                            while (currentCoroutineContext().isActive) {
+                                val wait = if (stalls == 0) stalledSyncTimeoutMillis else minOf(stalledSyncTimeoutMillis * 2, 30_000L)
+                                delay(wait)
+                                if (!foreground.value || networkAvailableNow.get() == false) return@collectLatest
+                                stalls++
+                                connectionLog.info("event=sync_stalled_restart attempt=$stalls")
+                                val retired = responseGeneration.incrementAndGet()
+                                syncLock.withLock {
+                                    stop(retired)
+                                    startIfReady()
+                                }
+                            }
+                        }
                     }
                     // While the app is hidden, a push lookup runs its own short encryption sync through this service.
                     // Offline mode covers a lost network; a sync that ended otherwise starts again while the app is open,
@@ -631,6 +678,8 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                         }
                     } }
                     retries.receive()
+                    watchdog.cancel()
+                    offlineRecovery.cancel()
                     networkJob.cancel()
                     visibility.cancel()
                 }

@@ -651,6 +651,49 @@ class MatrixRoomsTest {
     }
 
     // capability: app.offline-banner
+    @Test fun recoveringFromOfflineRestoresConnectedEvenWhenRoomListStayedRunning() = runTest {
+        val client = RoomsClient(emptyList())
+        val sync = RoomsSync()
+        client.services.trySend(sync)
+        val rooms = MatrixRooms(backgroundScope, client)
+        try {
+            rooms.connection.first { it == ConnectionState.Connected }
+            // In the real SDK, RoomListServiceState is a state machine and does not re-emit RUNNING if it never left it
+            // (e.g. encryption sync tripped OFFLINE while room-list remained RUNNING).
+            sync.confirmsSync = false
+            sync.emitState(SyncServiceState.OFFLINE)
+            rooms.connection.first { it == ConnectionState.Reconnecting }
+            sync.emitState(SyncServiceState.RUNNING)
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000) { rooms.connection.first { it == ConnectionState.Connected } }
+            }
+        } finally {
+            rooms.close()
+        }
+    }
+
+    // capability: app.offline-banner
+    @Test fun aStalledReconnectingSyncRecyclesAutomaticallyToRecoverFromSilentSocketDrops() = runTest {
+        val client = RoomsClient(emptyList())
+        val sync = RoomsSync()
+        client.services.trySend(sync)
+        val rooms = MatrixRooms(backgroundScope, client, stalledSyncTimeoutMillis = 100L)
+        try {
+            rooms.connection.first { it == ConnectionState.Connected }
+            // Simulate a silent proxy/VPN drop: sync stops answering (no OS network callback), then recovers on restart.
+            sync.confirmsSync = false
+            sync.end(SyncServiceState.OFFLINE)
+            rooms.connection.first { it == ConnectionState.Reconnecting }
+            sync.beforeStop = { sync.confirmsSync = true }
+            withContext(Dispatchers.Default) {
+                withTimeout(5_000) { rooms.connection.first { it == ConnectionState.Connected } }
+            }
+        } finally {
+            rooms.close()
+        }
+    }
+
+    // capability: app.offline-banner
     @Test fun aNetworkThatComesBackEndsOfflineAtOnce() = runTest {
         val client = RoomsClient(emptyList())
         val sync = RoomsSync()
