@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.Client
 
@@ -113,6 +114,14 @@ class MatrixProfile(private val client: Client) {
                 delay(1_000L shl minOf(failures++, 5))
             }
         }
+    }.flowOn(Dispatchers.Default)
+
+    suspend fun displayName(): String? = withContext(Dispatchers.Default) {
+        client.displayName().takeIf { it.isNotBlank() }
+    }
+
+    suspend fun current(): Pair<String, String?> = withContext(Dispatchers.Default) {
+        client.displayName() to client.avatarUrl()
     }
 
     /**

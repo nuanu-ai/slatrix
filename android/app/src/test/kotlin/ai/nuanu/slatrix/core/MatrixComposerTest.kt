@@ -2,6 +2,7 @@ package ai.nuanu.slatrix.core
 
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -37,7 +38,7 @@ class MatrixComposerTest {
 
     @Test fun typingIsSavedAfterAPauseAndSendingClearsTheStoredDraftAtOnce() = runTest {
         val room = ComposerRoom()
-        val composer = MatrixComposer(backgroundScope, room) { true }
+        val composer = MatrixComposer(backgroundScope, room, work = StandardTestDispatcher(testScheduler)) { true }
         composer.state.first { !it.loading }
         for (typed in listOf("H", "He", "Hel", "Hell")) {
             composer.edit(typed)
@@ -96,7 +97,7 @@ class MatrixComposerTest {
     // capability: message.reply
     @Test fun aReplyGoesWithTheNextSendAndTheBarCanBeClosed() = runTest {
         val sent = Channel<ComposerMessage>(Channel.UNLIMITED)
-        val composer = MatrixComposer(backgroundScope, ComposerRoom()) { sent.send(it); true }
+        val composer = MatrixComposer(backgroundScope, ComposerRoom(), work = StandardTestDispatcher(testScheduler)) { sent.send(it); true }
         composer.state.first { !it.loading }
         val target = ComposerTarget.Reply("\$one", "Mira Chen", "Ship it?")
         composer.reply(target)
@@ -104,6 +105,7 @@ class MatrixComposerTest {
         composer.edit("Not a reply")
         composer.send()
         assertNull(sent.receive().target)
+        composer.state.first { !it.sending }
 
         composer.reply(target)
         composer.edit("Yes")
@@ -235,7 +237,7 @@ class MatrixComposerTest {
     @Test fun storageFailuresRetryWithoutReplacingTheUnrestoredDraftOrSendingIt() = runTest {
         val room = ComposerRoom(ComposerDraft("Stored safely", null, ComposerDraftType.NewMessage, emptyList()))
         room.loadFailure = IllegalStateException("Store unavailable")
-        val composer = MatrixComposer(backgroundScope, room) { error("A storage retry must not send") }
+        val composer = MatrixComposer(backgroundScope, room, work = StandardTestDispatcher(testScheduler)) { error("A storage retry must not send") }
         composer.state.first { !it.loading }
         assertNotNull(composer.state.value.error)
         composer.edit("A placeholder must not replace the stored draft")

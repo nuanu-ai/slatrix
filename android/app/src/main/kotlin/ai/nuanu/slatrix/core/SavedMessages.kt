@@ -273,7 +273,7 @@ class MatrixLater(scope: CoroutineScope, private val client: Client, private val
                 // A reconnection or a list heard while encoding means the account's list is no longer `account`.
                 if (published == null || heard != before) continue
                 try {
-                    client.setAccountData(SAVED_MESSAGES_TYPE, content)
+                    withContext(work) { client.setAccountData(SAVED_MESSAGES_TYPE, content) }
                     // A list heard meanwhile may have landed after this write, so it stands for the account's.
                     if (heard == before) published = next
                 } catch (cancelled: CancellationException) {
@@ -302,7 +302,7 @@ class MatrixLater(scope: CoroutineScope, private val client: Client, private val
     private fun read() {
         own.launch {
             val remote = try {
-                client.fetchAccountData(SAVED_MESSAGES_TYPE).let { withContext(work) { SavedList.read(it) } }
+                withContext(work) { SavedList.read(client.fetchAccountData(SAVED_MESSAGES_TYPE)) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

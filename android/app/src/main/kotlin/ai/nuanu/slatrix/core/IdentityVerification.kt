@@ -1,7 +1,9 @@
 package ai.nuanu.slatrix.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
@@ -13,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.Client
 import org.matrix.rustcomponents.sdk.ClientException
 import org.matrix.rustcomponents.sdk.RecoveryState
@@ -48,7 +51,8 @@ data class IdentityState(
         (status == IdentityStatus.Unverified || status == IdentityStatus.Unknown && phase == IdentityPhase.Failed)
 }
 
-class IdentityVerification(private val scope: CoroutineScope, private val client: Client) : AutoCloseable {
+class IdentityVerification(private val scope: CoroutineScope, private val client: Client,
+    private val work: CoroutineDispatcher = Dispatchers.Default) : AutoCloseable {
     private val serviceScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val encryption = client.encryption()
     private val mutableState = MutableStateFlow(IdentityState())
@@ -81,13 +85,13 @@ class IdentityVerification(private val scope: CoroutineScope, private val client
                         serviceScope.launch { if (!closed) updateRecovery(status) }
                     }
                 })
-                encryption.waitForE2eeInitializationTasks()
+                withContext(work) { encryption.waitForE2eeInitializationTasks() }
                 updateStatus(encryption.verificationState())
                 updateRecovery(encryption.recoveryState())
-                val hasIdentity = encryption.userIdentity(client.userId(), true).use { it != null }
+                val hasIdentity = withContext(work) { encryption.userIdentity(client.userId(), true).use { it != null } }
                 coroutineContext.ensureActive()
                 mutableState.update { it.copy(hasIdentity = hasIdentity) }
-                val hasOtherDevice = if (hasIdentity) encryption.hasDevicesToVerifyAgainst() else false
+                val hasOtherDevice = if (hasIdentity) withContext(work) { encryption.hasDevicesToVerifyAgainst() } else false
                 try {
                     if (hasIdentity) sdk.withLock { ensureController() }
                 } catch (error: CancellationException) {
@@ -117,7 +121,7 @@ class IdentityVerification(private val scope: CoroutineScope, private val client
         }
         beginFlow(IdentityPhase.Recovering)
         perform("Couldn’t use that recovery key. Check the key and your connection, then try again.") {
-            encryption.recover(recoveryKey)
+            withContext(work) { encryption.recover(recoveryKey) }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             updateStatus(encryption.verificationState())
             updateRecovery(encryption.recoveryState())
@@ -139,7 +143,8 @@ class IdentityVerification(private val scope: CoroutineScope, private val client
         beginFlow(IdentityPhase.Requesting)
         acceptedByUser = true
         perform {
-            ensureController().requestDeviceVerification()
+            val controller = ensureController()
+            withContext(work) { controller.requestDeviceVerification() }
             if (state.value.phase == IdentityPhase.Requesting) {
                 mutableState.update { it.copy(phase = IdentityPhase.WaitingForDevice) }
             }
@@ -153,11 +158,13 @@ class IdentityVerification(private val scope: CoroutineScope, private val client
         mutableState.update { it.copy(phase = IdentityPhase.Requesting, error = null) }
         perform {
             val controller = ensureController()
-            controller.acknowledgeVerificationRequest(request.senderProfile.userId, request.flowId)
-            controller.acceptVerificationRequest()
+            withContext(work) {
+                controller.acknowledgeVerificationRequest(request.senderProfile.userId, request.flowId)
+                controller.acceptVerificationRequest()
+            }
             if (state.value.phase == IdentityPhase.Requesting) {
                 mutableState.update { it.copy(phase = IdentityPhase.Exchanging) }
-                controller.startSasVerification()
+                withContext(work) { controller.startSasVerification() }
             }
         }
     }
@@ -166,14 +173,18 @@ class IdentityVerification(private val scope: CoroutineScope, private val client
         if (closed || state.value.phase != IdentityPhase.Comparing || !acceptedByUser) return
         confirmedByUser = true
         mutableState.update { it.copy(phase = IdentityPhase.AwaitingConfirmation) }
-        perform { ensureController().approveVerification() }
+        perform {
+            val controller = ensureController()
+            withContext(work) { controller.approveVerification() }
+        }
     }
 
     fun rejectMismatch() {
         if (closed || state.value.phase != IdentityPhase.Comparing) return
         mutableState.update { it.copy(phase = IdentityPhase.Cancelling) }
         perform {
-            ensureController().declineVerification()
+            val controller = ensureController()
+            withContext(work) { controller.declineVerification() }
             stopFlow("The codes didn’t match. Try again.")
         }
     }
@@ -218,7 +229,7 @@ class IdentityVerification(private val scope: CoroutineScope, private val client
 
     private suspend fun ensureController(): SessionVerificationController {
         controller?.let { return it }
-        val result = client.getSessionVerificationController()
+        val result = withContext(work) { client.getSessionVerificationController() }
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         controller = result
         result.setDelegate(observer(flow))
@@ -277,7 +288,7 @@ class IdentityVerification(private val scope: CoroutineScope, private val client
         }
     }
 
-    private suspend fun cancelController(controller: SessionVerificationController, request: SessionVerificationRequestDetails?) {
+    private suspend fun cancelController(controller: SessionVerificationController, request: SessionVerificationRequestDetails?) = withContext(work) {
         if (request != null) {
             try {
                 controller.acknowledgeVerificationRequest(request.senderProfile.userId, request.flowId)
@@ -306,7 +317,10 @@ class IdentityVerification(private val scope: CoroutineScope, private val client
         override fun didAcceptVerificationRequest() = receive {
             if (!acceptedByUser || state.value.phase !in listOf(IdentityPhase.Requesting, IdentityPhase.WaitingForDevice)) return@receive
             mutableState.update { it.copy(phase = IdentityPhase.Exchanging) }
-            perform { ensureController().startSasVerification() }
+            perform {
+                val controller = ensureController()
+                withContext(work) { controller.startSasVerification() }
+            }
         }
         override fun didStartSasVerification() = receive {
             if (acceptedByUser && state.value.phase in listOf(IdentityPhase.Requesting, IdentityPhase.WaitingForDevice)) {

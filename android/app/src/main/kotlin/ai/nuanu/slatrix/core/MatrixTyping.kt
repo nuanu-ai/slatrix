@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -12,13 +13,15 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.Client
 import org.matrix.rustcomponents.sdk.TypingNotificationsListener
 
 private const val TYPING_PAUSE_MILLIS = 3_000L
 
 /** Who else is typing in a conversation, and telling it when you are, as the Mac does. */
-class MatrixTyping(private val scope: CoroutineScope, private val client: Client, private val roomId: String) {
+class MatrixTyping(private val scope: CoroutineScope, private val client: Client, private val roomId: String,
+    private val work: CoroutineDispatcher = Dispatchers.Default) {
     private val sending = Mutex()
     private var pause: Job? = null
 
@@ -43,7 +46,7 @@ class MatrixTyping(private val scope: CoroutineScope, private val client: Client
             handle.close()
             room.close()
         }
-    }.flowOn(Dispatchers.Default)
+    }.flowOn(work)
 
     /**
      * Says you're typing while the field holds text, and that you stopped once it pauses for three seconds or empties.
@@ -69,6 +72,6 @@ class MatrixTyping(private val scope: CoroutineScope, private val client: Client
 
     /** In order, so a late "typing" never lands after "stopped". */
     private suspend fun say(typing: Boolean) = sending.withLock {
-        quietly { client.getRoom(roomId)?.use { it.typingNotice(typing) } }
+        withContext(work) { quietly { client.getRoom(roomId)?.use { it.typingNotice(typing) } } }
     }
 }

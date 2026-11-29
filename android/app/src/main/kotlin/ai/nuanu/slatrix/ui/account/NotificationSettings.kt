@@ -23,7 +23,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.NotificationSettings
 
 /** Preferences' Notifications section, reading and saving through [settings] and this phone's preferences. */
@@ -39,14 +41,20 @@ fun LiveNotificationSettings(userId: String, settings: suspend () -> Notificatio
     suspend fun attempt(failure: String, work: suspend () -> Unit) = try { work() } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) { error = failure }
-    LaunchedEffect(preferences) { if (!preferences.paused) attempt("Couldn't load your settings.") { notifyAbout = preferences.notifyAbout(settings()) } }
+    LaunchedEffect(preferences) {
+        if (!preferences.paused) attempt("Couldn't load your settings.") {
+            notifyAbout = preferences.notifyAbout(withContext(Dispatchers.Default) { settings() })
+        }
+    }
     NotificationRows(notifyAbout, previews, error, { choice ->
         notifyAbout = choice
         error = null
         scope.launch {
-            attempt("Couldn't save. Try again.") { preferences.setNotifyAbout(settings(), choice) }
+            attempt("Couldn't save. Try again.") { preferences.setNotifyAbout(withContext(Dispatchers.Default) { settings() }, choice) }
             // Shows what the account has now, which a failure partway may have left between choices.
-            if (error != null) attempt("Couldn't save. Try again.") { notifyAbout = preferences.notifyAbout(settings()) }
+            if (error != null) attempt("Couldn't save. Try again.") {
+                notifyAbout = preferences.notifyAbout(withContext(Dispatchers.Default) { settings() })
+            }
         }
     }) { previews = it; preferences.previews = it }
 }
