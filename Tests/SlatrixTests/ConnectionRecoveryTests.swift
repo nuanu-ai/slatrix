@@ -606,6 +606,93 @@ struct ConnectionRecoveryTests {
         #expect(probes == 1 && service.stopCount == 1)
         await recovery.stop()
     }
+
+    @Test(
+        "Switching the underlying interface beneath a persistent TUN VPN restarts sync while duplicate entries do not")
+    func underlyingInterfaceSwapUnderVpnRestartsSync() async throws {
+        let vpnWifi = NetworkConnectivity.route(satisfied: true, activeInterfaceIndices: [24, 24, 14], gateways: [])
+        let vpnWifiDedup = NetworkConnectivity.route(satisfied: true, activeInterfaceIndices: [24, 14], gateways: [])
+        let vpnEthernet = NetworkConnectivity.route(
+            satisfied: true, activeInterfaceIndices: [24, 24, 18], gateways: [])
+        #expect(vpnWifi == vpnWifiDedup)
+        #expect(vpnWifi != vpnEthernet)
+
+        let network = AsyncStream<NetworkRoute>.makeStream()
+        network.continuation.yield(vpnWifi)
+        let recovery = ConnectionRecovery(networkChanges: { network.stream })
+        let service = FakeSyncService(state: .running)
+        try await recovery.attach(service) { _ in }
+        try #require(await eventually { recovery.feedback.state == .running })
+
+        network.continuation.yield(vpnWifiDedup)
+        await drainMainActor()
+        #expect(service.stopCount == 0)
+
+        network.continuation.yield(vpnEthernet)
+        #expect(
+            await eventually {
+                service.stopCount == 1 && service.startCount == 1 && recovery.feedback.state == .running
+            })
+        await recovery.stop()
+        network.continuation.finish()
+    }
+
+    @Test("A stalled reconnecting sync recycles automatically with backoff until the server answers")
+    func stalledReconnectingSyncRecyclesWithBackoff() async throws {
+        var watching = false
+        var attempts: [Int] = []
+        let firstStall = Gate()
+        let secondStall = Gate()
+        firstStall.arm()
+        secondStall.arm()
+        defer {
+            firstStall.release()
+            secondStall.release()
+        }
+        let network = AsyncStream<NetworkRoute>.makeStream()
+        network.continuation.yield(wifiRoute)
+        let recovery = ConnectionRecovery(
+            networkChanges: { network.stream },
+            wakeNotifications: NotificationCenter(),
+            waitForStalledSync: { attempt in
+                guard watching else {
+                    try await Task.sleep(for: .seconds(60))
+                    return
+                }
+                attempts.append(attempt)
+                if attempt == 0 {
+                    await firstStall.wait()
+                } else {
+                    await secondStall.wait()
+                }
+            })
+        let service = FakeSyncService(state: .running)
+        try await recovery.attach(service) { _ in }
+        try #require(await eventually { recovery.feedback.state == .running })
+
+        // Drop into offline/reconnecting while the Mac still has network; first restart still stalls, second recovers.
+        watching = true
+        service.confirmsSync = false
+        service.emit(.offline)
+        try #require(await eventually { attempts == [0] })
+        firstStall.release()
+        try #require(await eventually { service.stopCount == 1 && service.startCount == 1 && attempts == [0, 1] })
+
+        service.confirmsSync = true
+        secondStall.release()
+        #expect(
+            await eventually {
+                service.stopCount == 2 && service.startCount == 2 && recovery.feedback.state == .running
+            })
+
+        // Going truly offline must not trigger watchdog restarts.
+        network.continuation.yield(.offline)
+        try #require(await eventually { recovery.feedback.state == .offline })
+        await drainMainActor()
+        #expect(service.stopCount == 2 && attempts == [0, 1])
+        await recovery.stop()
+        network.continuation.finish()
+    }
 }
 
 @MainActor
