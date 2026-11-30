@@ -131,6 +131,15 @@ struct TimelineFuzzHostedTests {
             if abs(cell.content.frame.height - cell.bounds.height) > 0.5 {
                 problems.append("host \(shownRow.entry.id) \(cell.content.frame.height) in \(cell.bounds.height)")
             }
+            for text in views(in: cell).compactMap({ $0 as? MessageTextView }) {
+                if let layout = text.layoutManager, let container = text.textContainer {
+                    layout.ensureLayout(for: container)
+                    let used = ceil(layout.usedRect(for: container).height)
+                    if used > text.frame.height + 0.5 {
+                        problems.append("text \(shownRow.entry.id) used \(used) in frame \(text.frame.height)")
+                    }
+                }
+            }
         }
         return problems
     }

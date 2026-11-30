@@ -475,4 +475,99 @@ struct NativeMessageTextTests {
             .invoke(nil)
         #expect(ran == ["second", "first"])
     }
+
+    @Test("Laid-out message text stays inside its SwiftUI frame across fractional zoom and incremental resizes")
+    func laidOutTextStaysInsideFrame() throws {
+        struct RowFixture: View {
+            var bodyText: String
+            var zoom: CGFloat
+            var body: some View {
+                let m = Metrics(zoom: zoom)
+                HStack(alignment: .top, spacing: m(ConversationGrid.gap(thread: false))) {
+                    Circle().frame(width: m.avatar, height: m.avatar)
+                    VStack(alignment: .leading, spacing: m.sp2) {
+                        Text("Dmitry Ukhanov").font(m.font(.reading, .semibold))
+                        NativeMessageBody(body: bodyText, formattedBody: nil)
+                        Text("4 replies").font(m.font(.body, .semibold)).padding(.top, m.sp4)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, m.conversationInset(thread: false))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .environment(\.metrics, m)
+                .environmentObject(AppearanceStore())
+            }
+        }
+        func textView(in view: NSView) -> MessageTextView? {
+            if let text = view as? MessageTextView { return text }
+            for child in view.subviews { if let found = textView(in: child) { return found } }
+            return nil
+        }
+
+        let body = """
+            Я почти закончил то что планировал для закрытой беты, осталось довести счетчик
+            до 4, назвать это закрытой бетой и выпустить.
+
+            Всего 98 изменений с альфы, в основном касаются того, о чем я давно
+            планировал - цепочки событий. На уровне ядра уже почти все
+            будет готово.
+
+            Когда закончу, вероятно будет еще одно изменение в интерфейсе.
+
+            После выпуска планирую большой прогон с проверкой всех сценариев.
+            """
+
+        let window = offscreenWindow(NSSize(width: 700, height: 600))
+        let stage = NSView(frame: NSRect(x: 0, y: 0, width: 700, height: 600))
+        window.contentView = stage
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+
+        // Fresh cells at fractional zoom (110%) where SwiftUI proposes fractional text widths.
+        for width in [CGFloat(435), CGFloat(618.5)] {
+            let host = NSHostingController(rootView: RowFixture(bodyText: body, zoom: 1.1))
+            host.sizingOptions = []
+            let height = ceil(host.sizeThatFits(in: CGSize(width: width, height: 0)).height)
+            host.view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+            stage.subviews = [host.view]
+            host.view.layoutSubtreeIfNeeded()
+            let text = try #require(textView(in: host.view))
+            let layout = try #require(text.layoutManager)
+            let container = try #require(text.textContainer)
+            layout.ensureLayout(for: container)
+            #expect(
+                ceil(layout.usedRect(for: container).height) <= text.frame.height + 0.5,
+                "Text overflowed its frame on fresh layout at width \(width)")
+        }
+
+        // Incremental 0.5 pt narrowing (crosses sub-point widths) and widening back to a cached width.
+        let host = NSHostingController(rootView: RowFixture(bodyText: body, zoom: 1.1))
+        host.sizingOptions = []
+        stage.subviews = [host.view]
+        for width in stride(from: CGFloat(630), through: CGFloat(550), by: -0.5) {
+            let height = ceil(host.sizeThatFits(in: CGSize(width: width, height: 0)).height)
+            host.view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+            host.view.layoutSubtreeIfNeeded()
+            let text = try #require(textView(in: host.view))
+            let layout = try #require(text.layoutManager)
+            let container = try #require(text.textContainer)
+            layout.ensureLayout(for: container)
+            #expect(
+                ceil(layout.usedRect(for: container).height) <= text.frame.height + 0.5,
+                "Text overflowed its frame after resizing to \(width)")
+        }
+        // Returning to a previously cached wider width restores the text container width as well.
+        let wide: CGFloat = 630
+        let wideHeight = ceil(host.sizeThatFits(in: CGSize(width: wide, height: 0)).height)
+        host.view.frame = NSRect(x: 0, y: 0, width: wide, height: wideHeight)
+        host.view.layoutSubtreeIfNeeded()
+        let text = try #require(textView(in: host.view))
+        let layout = try #require(text.layoutManager)
+        let container = try #require(text.textContainer)
+        layout.ensureLayout(for: container)
+        #expect(ceil(layout.usedRect(for: container).height) <= text.frame.height + 0.5)
+    }
 }

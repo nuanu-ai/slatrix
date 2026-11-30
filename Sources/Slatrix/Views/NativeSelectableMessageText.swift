@@ -137,7 +137,9 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         let container = NSTextContainer(
             size: NSSize(width: Self.fallbackWidth, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
-        container.widthTracksTextView = true
+        // SwiftUI snaps NSView frames to the pixel grid; tracking the frame would narrow the container past the width
+        // `sizeThatFits` measured and push an extra line past the view's bottom edge.
+        container.widthTracksTextView = false
         let layout = PillLayoutManager()
         layout.addTextContainer(container)
         let storage = NSTextStorage()
@@ -242,19 +244,25 @@ struct NativeSelectableMessageText: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageTextView, context: Context) -> CGSize? {
         let width = max(1, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? Self.fallbackWidth)
+        let layoutWidth = floor(width)
         let line = ceil(fontSize + 3)
         // Stacks probe with a zero width; laying text out a glyph per line would be the costliest layout of all.
-        guard width >= fontSize * 2 else { return CGSize(width: width, height: line) }
-        if let size = context.coordinator.sizes[width] { return size }
+        guard layoutWidth >= fontSize * 2 else { return CGSize(width: width, height: line) }
         guard let container = nsView.textContainer, let layout = nsView.layoutManager else {
             return CGSize(width: width, height: fontSize + 4)
         }
-        if abs(container.containerSize.width - width) > 0.5 {
-            container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        if container.containerSize.width != layoutWidth {
+            nsView.isMeasuring = true
+            container.containerSize = NSSize(width: layoutWidth, height: CGFloat.greatestFiniteMagnitude)
+            nsView.isMeasuring = false
+            nsView.needsLayout = true
+        }
+        if let size = context.coordinator.sizes[layoutWidth] {
+            return CGSize(width: width, height: size.height)
         }
         layout.ensureLayout(for: container)
         let size = CGSize(width: width, height: max(line, ceil(layout.usedRect(for: container).height)))
-        context.coordinator.sizes[width] = size
+        context.coordinator.sizes[layoutWidth] = size
         return size
     }
 
@@ -390,6 +398,26 @@ final class MessageTextView: NSTextView {
     override func scrollToVisible(_ rect: NSRect) -> Bool { false }
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    /// True while `sizeThatFits` temporarily adjusts the text container width, preventing re-entrant frame syncs.
+    var isMeasuring = false
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncContainerWidth()
+    }
+
+    override func layout() {
+        super.layout()
+        syncContainerWidth()
+    }
+
+    private func syncContainerWidth() {
+        guard !isMeasuring, let container = textContainer, !container.widthTracksTextView else { return }
+        let target = floor(bounds.width)
+        guard target > 0, container.containerSize.width != target else { return }
+        container.containerSize = NSSize(width: target, height: CGFloat.greatestFiniteMagnitude)
     }
 
     // AppKit hands the text view the pointer across its whole visible rect, including where SwiftUI draws a control
