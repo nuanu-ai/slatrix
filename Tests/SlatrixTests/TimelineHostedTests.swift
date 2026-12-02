@@ -1743,6 +1743,39 @@ extension TimelineHostedTests {
         #expect(toolbar(harness) == nil)
     }
 
+    // capability: conversation.system-events
+    @Test("Hovering a system notice row never shows the message hover toolbar")
+    func systemNoticeHasNoHoverToolbar() async throws {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        var notice = ChatMessage(
+            id: "$sys", roomID: Self.room.id, senderID: "@dmitry:example.org", senderName: "Dmitry",
+            body: "Dmitry invited Alexey", timestamp: base.addingTimeInterval(10), kind: ChatMessage.systemKind)
+        notice.systemEvent = RoomSystemEvent(
+            kind: .invited, actorID: "@dmitry:example.org", actorName: "Dmitry",
+            targetID: "@alexey:example.org", targetName: "Alexey")
+        let messages = [
+            ChatMessage(
+                id: "$m1", roomID: Self.room.id, senderID: "@dmitry:example.org", senderName: "Dmitry",
+                body: "Hello channel", timestamp: base),
+            notice,
+        ]
+        let harness = Harness(messages: messages, height: 360)
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Hello channel") != nil }
+
+        // Hovering the real message shows the toolbar; moving onto the system notice clears it.
+        _ = try hover(harness, "Hello channel")
+        #expect(toolbar(harness) != nil)
+        let noticeCell = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first {
+                $0.identifier?.rawValue == "timeline-system" && $0.window != nil
+            })
+        let frame = noticeCell.convert(noticeCell.bounds, to: nil)
+        harness.scrollView?.onPointer?(NSPoint(x: frame.midX, y: frame.midY))
+        harness.layout()
+        #expect(toolbar(harness) == nil)
+    }
+
     @Test("Live scrolling clears hover immediately and suppresses toolbar churn until momentum ends")
     func liveScrollSuspendsHover() async throws {
         let harness = Harness(messages: Self.actionable(0..<80), height: 560)

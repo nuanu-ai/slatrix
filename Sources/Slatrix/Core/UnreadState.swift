@@ -43,7 +43,8 @@ enum UnreadMapping {
                 let event = item.asEvent()
                 return mark(
                     virtual: item.asVirtual(), event: event,
-                    shown: event.flatMap { MatrixMapping.message($0, roomID: roomID, ownUserID: ownUserID) } != nil)
+                    shown: event.flatMap { MatrixMapping.message($0, roomID: roomID, ownUserID: ownUserID) }
+                        .map { !$0.isSystem } ?? false)
             })
     }
 

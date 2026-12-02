@@ -83,6 +83,13 @@ sealed interface ConversationRow { val id: String }
 
 data class DayDivider(override val id: String, val timestamp: Long) : ConversationRow
 
+data class SystemNotice(
+    override val id: String,
+    val eventId: String?,
+    val timestamp: Long,
+    val event: RoomSystemEvent,
+) : ConversationRow
+
 data class ConversationMessage(
     override val id: String,
     val eventId: String?,
@@ -307,6 +314,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     @Volatile private var retryPage: () -> Unit = { loadOlder() }
     @Volatile private var stopped = false
     @Volatile private var blankPages = 0
+    @Volatile private var isDirect = false
     /**
      * The server's count for each recent thread, by its root, for the channel to show on a root whose own summary counts
      * fewer. The SDK counts only replies it has seen, so on a phone that slept through some a root would show too few, or
@@ -344,6 +352,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     // Atomic, so its cleanup closes the room even when the conversation closes before it starts.
     private val updating = operations.launch(start = CoroutineStart.ATOMIC) {
         try {
+            isDirect = quietly { room.isDirect() } == true
             open(when {
                 view == ConversationView.Pins -> TimelineFocus.PinnedEvents
                 threadRoot != null -> TimelineFocus.Thread(threadRoot)
@@ -401,7 +410,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 if (pending?.focused == true) continue
                 // A cleared or reset timeline starts over from the live end.
                 val reset = batch.any { it is TimelineDiff.Clear || it is TimelineDiff.Reset }
-                val first = rows.firstOrNull { it is ConversationMessage }?.id
+                val first = rows.firstOrNull { it is ConversationMessage || it is SystemNotice }?.id
                 if (reset || swapped || first != oldest) { oldest = first; blankPages = 0 }
                 holdsRoot = source.holds(threadRoot)
                 val nextRows = withRoot(rows)
@@ -1134,13 +1143,23 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         val readers = SeenPolicy.readers(items.mapNotNull { (it as? ConversationMessage)?.run { Triple(id, senderId, readBy) } },
             ownUserId.orEmpty())
         var previous: ConversationMessage? = null
-        var divider: ConversationRow? = null
+        var divider: DayDivider? = null
         for (index in items.indices) {
             val row = items[index] as? ConversationRow ?: continue
-            if (row !is ConversationMessage) {
-                divider = row
-                previous = null
-                continue
+            when (row) {
+                is DayDivider -> {
+                    divider = row
+                    previous = null
+                    continue
+                }
+                is SystemNotice -> {
+                    divider?.let(rows::add)
+                    divider = null
+                    rows.add(row)
+                    previous = null
+                    continue
+                }
+                is ConversationMessage -> Unit
             }
             divider?.let(rows::add)
             divider = null
@@ -1236,8 +1255,13 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             VirtualTimelineItem.ReadMarker -> ReadMarker
             else -> null
         }
-        val content = (event.content as? TimelineItemContent.MsgLike)?.content ?: return null
         val eventId = (event.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId
+        val content = (event.content as? TimelineItemContent.MsgLike)?.content
+        if (content == null) {
+            if (threadRoot != null || view != ConversationView.Timeline || isDirect) return null
+            val system = RoomSystemEvent.from(event.content, event.sender, event.senderProfile) ?: return null
+            return SystemNotice(item.uniqueId().id, eventId.takeIf { event.isRemote }, event.timestamp.long, system)
+        }
         val message = messageRow(item.uniqueId().id, eventId.takeIf { event.isRemote }, event.sender, event.senderProfile,
             event.isOwn, event.timestamp, content)
         val failure = event.localSendState as? EventSendState.SendingFailed

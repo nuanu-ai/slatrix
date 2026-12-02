@@ -757,11 +757,28 @@ enum MatrixMapping {
     }
 
     /// `uniqueID` is the timeline item's own ID, which outlives the switch from a local echo to its remote event.
-    static func message(_ item: EventTimelineItem, roomID: String, ownUserID: String?, uniqueID: String? = nil)
+    static func message(
+        _ item: EventTimelineItem, roomID: String, ownUserID: String?, uniqueID: String? = nil,
+        includeSystemEvents: Bool = false
+    )
         -> ChatMessage?
     {
-        guard case .msgLike(let content) = item.content else { return nil }
         let eventID = identifier(item.eventOrTransactionId)
+        guard case .msgLike(let content) = item.content else {
+            guard includeSystemEvents,
+                let system = RoomSystemEvent.from(
+                    item.content, senderID: item.sender, senderProfile: item.senderProfile)
+            else { return nil }
+            var notice = ChatMessage(
+                id: uniqueID ?? eventID, roomID: roomID, senderID: item.sender,
+                senderName: profileName(item.senderProfile, userID: item.sender),
+                body: system.plainText() ?? "",
+                timestamp: Date(timeIntervalSince1970: Double(item.timestamp) / 1000),
+                kind: ChatMessage.systemKind)
+            notice.systemEvent = system
+            if uniqueID != nil { notice.timelineEventID = eventID }
+            return notice
+        }
         var result = project(
             content, id: uniqueID ?? eventID, roomID: roomID, senderID: item.sender,
             senderName: profileName(item.senderProfile, userID: item.sender), timestamp: item.timestamp)
@@ -3082,8 +3099,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             default: break
             }
         }
-        result.message = MatrixMapping.message(event, roomID: roomID, ownUserID: user?.id, uniqueID: item.uniqueId().id)
-        result.unread = UnreadMapping.mark(virtual: nil, event: event, shown: result.message != nil)
+        result.message = MatrixMapping.message(
+            event, roomID: roomID, ownUserID: user?.id, uniqueID: item.uniqueId().id, includeSystemEvents: true)
+        result.unread = UnreadMapping.mark(
+            virtual: nil, event: event, shown: result.message.map { !$0.isSystem } ?? false)
         return result
     }
 
@@ -3092,6 +3111,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         var shownMedia: [String: ShownMedia] = [:]
         var forwardMedia: [String: ForwardMediaRevision] = [:]
         let cached = inThread ? threadProjections : mainProjections
+        let hideSystemEvents = inThread || rooms.first(where: { $0.id == roomID })?.isDirect == true
         var projections = Projections(minimumCapacity: items.count)
         var marks: [UnreadMapping.Mark] = []
         marks.reserveCapacity(items.count)
@@ -3116,6 +3136,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             if let media = projection.media { mediaSources[id] = media }
             if let thumbnail = projection.thumbnail { thumbnailSources[id] = thumbnail }
             guard let mapped = projection.message else { continue }
+            if hideSystemEvents && mapped.isSystem { continue }
             if projection.isRemote, id.hasPrefix("$"), !mapped.isRedacted, let attachment = mapped.attachment,
                 let source = mediaSources[id]
             {

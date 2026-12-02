@@ -1,0 +1,288 @@
+{
+  "about": "Quiet system notices shown in channel timelines when members change or someone updates the channel name or topic. Direct messages hide them, and profile or avatar edits never appear. Each case gives the event, whether the conversation is a direct message, known room member names, and the expected inline segments (person links and plain text), or null when the event is hidden.",
+  "cases": [
+    {
+      "name": "Inviting someone names who invited whom",
+      "kind": "membership",
+      "change": "invited",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": [
+        { "person": "@dmitry:example.org", "text": "Dmitry" },
+        { "text": " invited " },
+        { "person": "@alexey:example.org", "text": "Alexey" }
+      ]
+    },
+    {
+      "name": "Joining a channel names the person who joined",
+      "kind": "membership",
+      "change": "joined",
+      "isDirect": false,
+      "actorId": "@alexey:example.org",
+      "actorName": "Alexey",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": [
+        { "person": "@alexey:example.org", "text": "Alexey" },
+        { "text": " joined the channel" }
+      ]
+    },
+    {
+      "name": "Accepting an invitation shows as joining the channel",
+      "kind": "membership",
+      "change": "invitation_accepted",
+      "isDirect": false,
+      "actorId": "@alexey:example.org",
+      "actorName": "Alexey",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": [
+        { "person": "@alexey:example.org", "text": "Alexey" },
+        { "text": " joined the channel" }
+      ]
+    },
+    {
+      "name": "Leaving a channel names the person who left",
+      "kind": "membership",
+      "change": "left",
+      "isDirect": false,
+      "actorId": "@alexey:example.org",
+      "actorName": "Alexey",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": [
+        { "person": "@alexey:example.org", "text": "Alexey" },
+        { "text": " left the channel" }
+      ]
+    },
+    {
+      "name": "Kicking someone shows who removed whom",
+      "kind": "membership",
+      "change": "kicked",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": [
+        { "person": "@dmitry:example.org", "text": "Dmitry" },
+        { "text": " removed " },
+        { "person": "@alexey:example.org", "text": "Alexey" }
+      ]
+    },
+    {
+      "name": "Banning someone shows who removed whom",
+      "kind": "membership",
+      "change": "banned",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": [
+        { "person": "@dmitry:example.org", "text": "Dmitry" },
+        { "text": " removed " },
+        { "person": "@alexey:example.org", "text": "Alexey" }
+      ]
+    },
+    {
+      "name": "Kicking and banning shows who removed whom",
+      "kind": "membership",
+      "change": "kicked_and_banned",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": [
+        { "person": "@dmitry:example.org", "text": "Dmitry" },
+        { "text": " removed " },
+        { "person": "@alexey:example.org", "text": "Alexey" }
+      ]
+    },
+    {
+      "name": "Cancelling an invitation names both people",
+      "kind": "membership",
+      "change": "invitation_revoked",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": [
+        { "person": "@dmitry:example.org", "text": "Dmitry" },
+        { "text": " cancelled " },
+        { "person": "@alexey:example.org", "text": "Alexey" },
+        { "text": "’s invitation" }
+      ]
+    },
+    {
+      "name": "Declining an invitation names the invitee",
+      "kind": "membership",
+      "change": "invitation_rejected",
+      "isDirect": false,
+      "actorId": "@alexey:example.org",
+      "actorName": "Alexey",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": [
+        { "person": "@alexey:example.org", "text": "Alexey" },
+        { "text": " declined the invitation" }
+      ]
+    },
+    {
+      "name": "Profile or avatar updates (MembershipChange.none) stay hidden",
+      "kind": "membership",
+      "change": "none",
+      "isDirect": false,
+      "actorId": "@alexey:example.org",
+      "actorName": "Alexey",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": null
+    },
+    {
+      "name": "Unban and knock changes stay hidden",
+      "kind": "membership",
+      "change": "unbanned",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": null
+    },
+    {
+      "name": "Self-invite is ignored defensively",
+      "kind": "membership",
+      "change": "invited",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "targetId": "@dmitry:example.org",
+      "targetName": "Dmitry",
+      "expected": null
+    },
+    {
+      "name": "Self-kick reads as leaving the channel",
+      "kind": "membership",
+      "change": "kicked",
+      "isDirect": false,
+      "actorId": "@alexey:example.org",
+      "actorName": "Alexey",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": [
+        { "person": "@alexey:example.org", "text": "Alexey" },
+        { "text": " left the channel" }
+      ]
+    },
+    {
+      "name": "Renaming a channel normalizes whitespace onto one line",
+      "kind": "room_name",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "value": "  Design \n  Systems  ",
+      "expected": [
+        { "person": "@dmitry:example.org", "text": "Dmitry" },
+        { "text": " renamed the channel to Design Systems" }
+      ]
+    },
+    {
+      "name": "Clearing a channel name states it was cleared",
+      "kind": "room_name",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "value": "   ",
+      "expected": [
+        { "person": "@dmitry:example.org", "text": "Dmitry" },
+        { "text": " cleared the channel name" }
+      ]
+    },
+    {
+      "name": "Setting a channel topic normalizes newlines onto one line",
+      "kind": "room_topic",
+      "isDirect": false,
+      "actorId": "@marina:example.org",
+      "actorName": "Marina",
+      "value": "Sprint planning\nand design reviews",
+      "expected": [
+        { "person": "@marina:example.org", "text": "Marina" },
+        { "text": " set the channel topic: Sprint planning and design reviews" }
+      ]
+    },
+    {
+      "name": "Clearing a channel topic states it was cleared",
+      "kind": "room_topic",
+      "isDirect": false,
+      "actorId": "@marina:example.org",
+      "actorName": "Marina",
+      "value": null,
+      "expected": [
+        { "person": "@marina:example.org", "text": "Marina" },
+        { "text": " cleared the channel topic" }
+      ]
+    },
+    {
+      "name": "Direct messages hide membership notices",
+      "kind": "membership",
+      "change": "invited",
+      "isDirect": true,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "targetId": "@alexey:example.org",
+      "targetName": "Alexey",
+      "expected": null
+    },
+    {
+      "name": "Direct messages hide channel rename notices",
+      "kind": "room_name",
+      "isDirect": true,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "value": "Project",
+      "expected": null
+    },
+    {
+      "name": "Missing target name resolves from room members, else localpart rather than raw Matrix ID",
+      "kind": "membership",
+      "change": "invited",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "",
+      "targetId": "@alexey:example.org",
+      "targetName": null,
+      "members": {
+        "@dmitry:example.org": "Dmitry Ukhanov"
+      },
+      "expected": [
+        { "person": "@dmitry:example.org", "text": "Dmitry Ukhanov" },
+        { "text": " invited " },
+        { "person": "@alexey:example.org", "text": "alexey" }
+      ]
+    },
+    {
+      "name": "Already-disambiguated member map names are not suffixed a second time",
+      "kind": "membership",
+      "change": "invited",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "targetId": "@alex:example.org",
+      "targetName": null,
+      "members": {
+        "@alex:example.org": "Alex (@alex:example.org)"
+      },
+      "expected": [
+        { "person": "@dmitry:example.org", "text": "Dmitry" },
+        { "text": " invited " },
+        { "person": "@alex:example.org", "text": "Alex (@alex:example.org)" }
+      ]
+    }
+  ]
+}

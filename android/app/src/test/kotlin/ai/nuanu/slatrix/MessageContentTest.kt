@@ -43,6 +43,8 @@ import ai.nuanu.slatrix.core.MessageThread
 import ai.nuanu.slatrix.core.ReplyPreview
 import ai.nuanu.slatrix.core.MessageSendState
 import ai.nuanu.slatrix.core.RoomSummary
+import ai.nuanu.slatrix.core.RoomSystemEvent
+import ai.nuanu.slatrix.core.SystemNotice
 import ai.nuanu.slatrix.core.UnreadBadge
 import ai.nuanu.slatrix.ui.account.LiveChannelScreen
 import ai.nuanu.slatrix.ui.account.MessageActions
@@ -634,6 +636,45 @@ class MessageContentTest {
         val afterLang = compose.onNodeWithText("typescript-configuration", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertEquals("Narrow code card height must stay identical on Copy -> Copied", beforeCard.height, afterCard.height, 0.5f)
         assertEquals("Language label header height must stay single-line on Copy -> Copied", beforeLang.height, afterLang.height, 0.5f)
+    }
+
+    // capability: conversation.system-events
+    @Test fun systemNoticeRowResolvesMemberNamesAndOpensProfilesWhenClicked() {
+        val openedPeople = mutableListOf<String>()
+        val notice = SystemNotice(
+            id = "sys-1",
+            eventId = "\$sys",
+            timestamp = 1_700_000_000_000L,
+            event = RoomSystemEvent(
+                kind = RoomSystemEvent.Kind.Invited,
+                actorId = "@dmitry:example.org",
+                actorName = "Dmitry",
+                targetId = "@alexey:example.org",
+                targetName = null,
+            ),
+        )
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(
+                    room,
+                    ConversationState(
+                        rows = listOf(notice),
+                        loading = false,
+                        hasMore = false,
+                        ownUserId = "@me:example.org",
+                        names = mapOf("@alexey:example.org" to "Alexey Petrov"),
+                    ),
+                    ComposerState(loading = false),
+                    {}, {}, {}, {}, {}, {}, {}, {},
+                    onPerson = { openedPeople += it },
+                )
+            }
+        }
+        val rendered = compose.onNodeWithText("Dmitry invited Alexey Petrov", useUnmergedTree = true).assertIsDisplayed().text()
+        val links = rendered.getLinkAnnotations(0, rendered.length).mapNotNull { it.item as? LinkAnnotation.Clickable }
+        assertEquals(listOf("@dmitry:example.org", "@alexey:example.org"), links.map { it.tag })
+        links.forEach { it.linkInteractionListener?.onClick(it) }
+        assertEquals(listOf("@dmitry:example.org", "@alexey:example.org"), openedPeople)
     }
 
     private fun message(body: String, html: String? = null) = ConversationMessage(body, "\$$body", "@mira:example.org", "Mira", body,

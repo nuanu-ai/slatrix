@@ -41,6 +41,7 @@
     {"id": "conversation.history", "what": "A conversation shows cached messages at once; scrolling loads the surrounding history while keeping messages readable and in place.", "mac": "done", "android": "done"},
     {"id": "conversation.intro", "what": "The start of a conversation shows its intro.", "mac": "done", "android": "done"},
     {"id": "conversation.day-dividers", "what": "Day dividers read Today, Yesterday or the date.", "mac": "done", "android": "done"},
+    {"id": "conversation.system-events", "what": "Channels show quiet system notices when someone is invited, joins, leaves, is removed, or changes the channel's name or topic.", "mac": "done", "android": "done"},
     {"id": "conversation.grouping", "what": "Messages one person sends within five minutes group under one name.", "mac": "done", "android": "done"},
     {"id": "conversation.unread-line", "what": "A conversation opens at a New line above its first unread message.", "mac": "done", "android": "done"},
     {"id": "conversation.read", "what": "Reading a conversation's newest messages marks it read.", "mac": "done", "android": "done"},

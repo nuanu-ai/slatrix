@@ -13,10 +13,16 @@ struct TimelineEntry: Identifiable, Hashable {
         case unread
         case replies(Int)
         case message(TimelineMessageEntry)
+        case system(TimelineSystemEntry)
         case end
     }
     let id: String
     var kind: Kind
+}
+
+struct TimelineSystemEntry: Hashable {
+    var message: ChatMessage
+    var time: String
 }
 
 struct TimelineWelcome: Hashable {
@@ -177,6 +183,7 @@ struct TimelineTable: NSViewRepresentable {
         case .day: return NSUserInterfaceItemIdentifier("timeline-day")
         case .unread: return NSUserInterfaceItemIdentifier("timeline-unread")
         case .replies: return NSUserInterfaceItemIdentifier("timeline-replies")
+        case .system: return NSUserInterfaceItemIdentifier("timeline-system")
         case .welcome: return NSUserInterfaceItemIdentifier("timeline-welcome")
         case .loading: return NSUserInterfaceItemIdentifier("timeline-loading")
         case .message(let row):
@@ -568,6 +575,7 @@ struct TimelineTable: NSViewRepresentable {
         case .welcome: return m(220)
         case .day, .replies: return m(36)
         case .unread: return m(40)
+        case .system: return compact ? m(22) : m(28)
         case .message(let row):
             let line = m.lineHeight(.reading)
             let inset = m.conversationInset(thread: isThread)
@@ -1446,13 +1454,17 @@ struct TimelineTable: NSViewRepresentable {
 
 extension TimelineEntry {
     fileprivate var messageEventID: String? {
-        if case .message(let entry) = kind { entry.message.eventID } else { nil }
+        switch kind {
+        case .message(let entry): entry.message.eventID
+        case .system(let entry): entry.message.eventID
+        default: nil
+        }
     }
 
     fileprivate var isDivider: Bool {
         switch kind {
         case .day, .unread, .replies: true
-        case .spacer, .loading, .welcome, .message, .end: false
+        case .spacer, .loading, .welcome, .message, .system, .end: false
         }
     }
 }
@@ -1690,6 +1702,11 @@ struct TimelineRow: View, Equatable {
                 metrics, isThread: context.isThread)
         case .unread: TimelineUnreadDivider().conversationRow(metrics, isThread: context.isThread)
         case .replies(let count): TimelineRepliesDivider(count: count)
+        case .system(let row):
+            SystemNoticeRow(
+                message: row.message, timeLabel: row.time, isThread: context.isThread,
+                onOpenProfile: context.onOpenProfile
+            ).conversationRow(metrics, isThread: context.isThread)
         case .message(let row):
             if let matrix = context.matrix {
                 let message = row.message

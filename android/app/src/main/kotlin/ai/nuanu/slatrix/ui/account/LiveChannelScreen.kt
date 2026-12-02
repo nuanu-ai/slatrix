@@ -8,6 +8,8 @@ import ai.nuanu.slatrix.core.caption
 import ai.nuanu.slatrix.core.ConversationState
 import ai.nuanu.slatrix.core.ReadState
 import ai.nuanu.slatrix.core.DayDivider
+import ai.nuanu.slatrix.core.RoomSystemEvent
+import ai.nuanu.slatrix.core.SystemNotice
 import ai.nuanu.slatrix.core.MessageAttachment
 import ai.nuanu.slatrix.core.MessageKind
 import ai.nuanu.slatrix.core.MessageSendState
@@ -100,9 +102,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -228,7 +235,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             place = if (list.atBottom()) null else rows.asReversed().getOrNull(index - 1)?.let { it.id to offset }
         }
     }
-    val newest = state.rows.lastOrNull() as? ConversationMessage
+    val newest = state.rows.lastOrNull { it !is DayDivider }
     var following by remember { mutableStateOf(true) }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
@@ -549,6 +556,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                     Box(itemModifier.alpha(if (row.id != forward) 1f else 0f)) {
                     when (row) {
                         is DayDivider -> DayDividerRow(row.timestamp)
+                        is SystemNotice -> SystemNoticeRow(row, state.names, onPerson)
                         is ConversationMessage -> Column(if (lit != null && row.eventId == lit) Modifier.drawBehind {
                             val a = highlightAlpha.value
                             if (a > 0f) drawRect(colors.highlight, alpha = a)
@@ -776,6 +784,34 @@ private fun DayDividerRow(timestamp: Long) {
             .border(UiMetrics.Divider, colors.glassEdge, CircleShape)
             .padding(horizontal = UiMetrics.GapMedium, vertical = UiMetrics.GapTiny),
             style = MaterialTheme.typography.labelMedium, color = colors.onDateChip)
+    }
+}
+
+@Composable
+private fun SystemNoticeRow(notice: SystemNotice, names: Map<String, String>, onPerson: (String) -> Unit) {
+    val colors = SlatrixTheme.colors
+    val segments = remember(notice.event, names) { notice.event.segments(members = names) } ?: return
+    val text = remember(segments, colors.onDateChip, onPerson) {
+        buildAnnotatedString {
+            for (segment in segments) {
+                when (segment) {
+                    is RoomSystemEvent.Segment.Person -> {
+                        val linkStyle = TextLinkStyles(SpanStyle(color = colors.onDateChip, fontWeight = FontWeight.SemiBold))
+                        withLink(LinkAnnotation.Clickable(segment.id, linkStyle) { onPerson(segment.id) }) {
+                            append(segment.name)
+                        }
+                    }
+                    is RoomSystemEvent.Segment.Text -> append(segment.value)
+                }
+            }
+        }
+    }
+    Box(Modifier.fillMaxWidth().padding(horizontal = UiMetrics.GapLarge, vertical = UiMetrics.GapTiny),
+        contentAlignment = Alignment.Center) {
+        Text(text, Modifier.clip(MaterialTheme.shapes.large).background(colors.dateChip)
+            .border(UiMetrics.Hairline, colors.glassEdge, MaterialTheme.shapes.large)
+            .padding(horizontal = UiMetrics.GapMedium, vertical = UiMetrics.GapTiny),
+            style = MaterialTheme.typography.labelMedium.copy(textAlign = TextAlign.Center), color = colors.onDateChip)
     }
 }
 

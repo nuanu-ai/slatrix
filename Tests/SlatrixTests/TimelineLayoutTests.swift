@@ -41,6 +41,7 @@ struct TimelineLayoutTests {
             case .day(let label): "day \(label)"
             case .unread: "unread"
             case .replies(let count): "\(count) replies"
+            case .system(let message, let time): "system \(message.id) \(time)"
             case .message(let message, let grouped, let time): "\(message.id)\(grouped ? " grouped" : "") \(time)"
             }
         }.map { $0.replacingOccurrences(of: "\u{202F}", with: " ") }
