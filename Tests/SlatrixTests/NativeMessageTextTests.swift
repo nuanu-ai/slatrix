@@ -601,13 +601,13 @@ struct NativeMessageTextTests {
     }
 
     @Test("MessageBodySegment splits top-level fenced code blocks out of prose while keeping nested code inline")
-    func segmentsSplitTopLevelCodeBlocks() {
+    func segmentsSplitTopLevelCodeBlocks() throws {
         let rendered = MessageBodyRenderer().render(
             body: "",
             formattedBody:
                 "<p>Intro</p><pre><code class=\"language-swift\">let a = 1\nlet b = 2</code></pre><p>Outro</p>")
         let segments = MessageBodySegment.split(rendered.runs)
-        #expect(segments.count == 3)
+        try #require(segments.count == 3)
         if case .text(let before) = segments[0] {
             #expect(before.map(\.text).joined() == "Intro")
         } else {
@@ -620,29 +620,56 @@ struct NativeMessageTextTests {
             Issue.record("Expected trailing prose segment")
         }
 
+        // Adjacent code blocks stay separate cards and preserve literal leading whitespace/blank lines.
+        let adjacent = MessageBodyRenderer().render(
+            body: "", formattedBody: "<pre><code>a</code></pre><pre><code>\n  b</code></pre>")
+        let adjacentSegments = MessageBodySegment.split(adjacent.runs)
+        #expect(
+            adjacentSegments == [
+                .codeBlock(code: "a", language: nil),
+                .codeBlock(code: "\n  b", language: nil),
+            ])
+
         // Code blocks nested inside quotes or lists stay inline so quote bars and list markers remain intact.
         let nested = MessageBodyRenderer().render(
             body: "", formattedBody: "<blockquote><pre><code>quoted code</code></pre></blockquote>")
         let nestedSegments = MessageBodySegment.split(nested.runs)
-        #expect(nestedSegments.count == 1)
+        try #require(nestedSegments.count == 1)
         if case .codeBlock = nestedSegments[0] { Issue.record("Nested code block should remain inline") }
     }
 
     @Test(
-        "CodeSyntaxHighlighter preserves raw source text while tinting keywords, types, strings, numbers and comments")
+        "CodeSyntaxHighlighter preserves raw source text, scopes # comments by language, and scales linearly")
     func syntaxHighlighterPreservesTextAndTintsTokens() {
         let colors = AppColors(dark: true)
         let source = "let size = NSSize(width: 42, height: 10) // \"note\""
-        let attributed = CodeSyntaxHighlighter.attributed(source, colors: colors, font: Metrics().codeFont)
+        let attributed = CodeSyntaxHighlighter.attributed(
+            source, language: "swift", colors: colors, font: Metrics().codeFont)
         #expect(String(attributed.characters) == source)
 
-        func color(of token: String) -> Color? {
-            guard let range = attributed.range(of: token) else { return nil }
-            return attributed[range].foregroundColor
+        func color(of token: String, in text: AttributedString) -> Color? {
+            guard let range = text.range(of: token) else { return nil }
+            return text[range].foregroundColor
         }
-        #expect(color(of: "let") == colors.fileGlyph(.video))
-        #expect(color(of: "NSSize") == colors.accent)
-        #expect(color(of: "42") == colors.warning)
-        #expect(color(of: "// \"note\"") == colors.textSecondary)
+        #expect(color(of: "let", in: attributed) == colors.fileGlyph(.video))
+        #expect(color(of: "NSSize", in: attributed) == colors.accent)
+        #expect(color(of: "42", in: attributed) == colors.warning)
+        #expect(color(of: "// \"note\"", in: attributed) == colors.textSecondary)
+
+        // Swift `#if` is not treated as a comment, while Python `# note` is.
+        let swiftDirective = CodeSyntaxHighlighter.attributed(
+            "#if DEBUG", language: "swift", colors: colors, font: Metrics().codeFont)
+        #expect(color(of: "#if", in: swiftDirective) != colors.textSecondary)
+        let pythonComment = CodeSyntaxHighlighter.attributed(
+            "# note", language: "python", colors: colors, font: Metrics().codeFont)
+        #expect(color(of: "# note", in: pythonComment) == colors.textSecondary)
+
+        // Single-pass index scanning stays linear even on large non-ASCII code blocks.
+        let large = String(repeating: "é 1\n", count: 12_000)
+        let start = ContinuousClock.now
+        let highlighted = CodeSyntaxHighlighter.attributed(large, colors: colors, font: Metrics().codeFont)
+        let elapsed = ContinuousClock.now - start
+        #expect(String(highlighted.characters).count == large.count)
+        #expect(elapsed < .seconds(2), "Syntax highlighting took \(elapsed)")
     }
 }

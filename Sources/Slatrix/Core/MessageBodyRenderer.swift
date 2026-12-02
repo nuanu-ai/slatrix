@@ -15,6 +15,8 @@ struct MessageBlock: Hashable, Sendable {
     var list = 0
     /// Inside `<pre>`.
     var code = false
+    /// Distinct non-zero identifier per `<pre>` element so adjacent code blocks stay separate.
+    var codeBlockID = 0
     /// Language hint from `<pre><code class="language-...">`, sanitized and lowercased.
     var codeLanguage: String? = nil
     /// 1 to 6 inside `<h1>` to `<h6>`. Only the Mac draws it, so the shared cases leave it out.
@@ -433,6 +435,7 @@ final class MessageBodyRenderer: @unchecked Sendable {
         var runs: [MessageBodyRun] = []
         var outputUnits = 0
         var visitedNodes = 0
+        var nextCodeBlockID = 0
         var containsSpoilers = false
         var lastCharacter: Character? { runs.last?.text.last }
 
@@ -593,6 +596,10 @@ final class MessageBodyRenderer: @unchecked Sendable {
         case "pre":
             next.style.insert(.code)
             next.block.code = true
+            if next.block.codeBlockID == 0 {
+                builder.nextCodeBlockID += 1
+                next.block.codeBlockID = builder.nextCodeBlockID
+            }
             if let lang = codeLanguage(from: element) { next.block.codeLanguage = lang }
         case "a":
             next.link = element.attribute(forName: "href").flatMap { safeLink($0.stringValue ?? "") }

@@ -17,6 +17,7 @@ extension EnvironmentValues {
 }
 
 struct NativeMessageBody: View {
+    private var messageID: String?
     private var messageBody: String
     var formattedBody: String?
     /// Ends the text with Slack's inline "(edited)".
@@ -42,10 +43,12 @@ struct NativeMessageBody: View {
         var html: String?
     }
     init(
-        body: String, formattedBody: String?, edited: Bool = false, showsSpoilerControl: Bool = true,
-        largeEmoji: Bool = true, role: TextRole = .reading, textColor: Color? = nil, senderName: String? = nil,
-        onOpenSender: (() -> Void)? = nil, menuCommands: @escaping () -> [MessageMenuCommand] = { [] }
+        messageID: String? = nil, body: String, formattedBody: String?, edited: Bool = false,
+        showsSpoilerControl: Bool = true, largeEmoji: Bool = true, role: TextRole = .reading,
+        textColor: Color? = nil, senderName: String? = nil, onOpenSender: (() -> Void)? = nil,
+        menuCommands: @escaping () -> [MessageMenuCommand] = { [] }
     ) {
+        self.messageID = messageID
         messageBody = body
         self.formattedBody = formattedBody
         self.edited = edited
@@ -118,7 +121,7 @@ struct NativeMessageBody: View {
                         suffix: isLast ? editedSuffix : nil,
                         menuCommands: menuCommands, onOpenURL: { openURL($0) })
                 case .codeBlock(let code, let language):
-                    CodeBlockView(code: code, language: language)
+                    CodeBlockView(code: code, language: language, messageID: messageID)
                 }
             }
             if edited, case .codeBlock = segments.last {

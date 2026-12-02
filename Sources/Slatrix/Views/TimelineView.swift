@@ -840,8 +840,9 @@ struct MessageRow: View {
     @ViewBuilder private var compactBody: some View {
         if !message.isRedacted && message.kind != "m.room.encrypted" && message.showsMessageBody {
             NativeMessageBody(
-                body: message.body, formattedBody: message.formattedBody, edited: message.isEdited,
-                senderName: message.senderName, onOpenSender: actions.openProfile, menuCommands: actions.menu
+                messageID: message.id, body: message.body, formattedBody: message.formattedBody,
+                edited: message.isEdited, senderName: message.senderName, onOpenSender: actions.openProfile,
+                menuCommands: actions.menu
             ).opacity(pendingSend || pendingMutation ? 0.5 : 1)
         } else {
             Button {
@@ -867,8 +868,8 @@ struct MessageRow: View {
             } else if message.showsMessageBody {
                 // Slack draws a message that hasn't reached the server lighter, and nothing else.
                 NativeMessageBody(
-                    body: message.body, formattedBody: message.formattedBody, edited: message.isEdited,
-                    menuCommands: actions.menu
+                    messageID: message.id, body: message.body, formattedBody: message.formattedBody,
+                    edited: message.isEdited, menuCommands: actions.menu
                 ).opacity(pendingSend || pendingMutation ? 0.5 : 1)
             }
             if message.isEdited && (!message.showsMessageBody || message.kind == "m.room.encrypted") {

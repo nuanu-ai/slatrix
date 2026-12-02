@@ -13,12 +13,12 @@ enum MessageBodySegment: Equatable {
         var prose: [MessageBodyRun] = []
         var codeText = ""
         var codeLanguage: String?
-        var inCode = false
+        var currentBlockID: Int?
 
         func flushProse() {
             var trimmed = prose
             prose = []
-            // Drop a single boundary newline inserted between prose and an extracted code block card.
+            // Drop a single parser-inserted boundary newline between prose and an extracted code block card.
             if !segments.isEmpty, let first = trimmed.first, first.text.hasPrefix("\n") {
                 trimmed[0].text.removeFirst()
                 if trimmed[0].text.isEmpty { trimmed.removeFirst() }
@@ -31,12 +31,10 @@ enum MessageBodySegment: Equatable {
         }
 
         func flushCode() {
-            guard inCode else { return }
-            inCode = false
-            var raw = codeText
-            if raw.hasPrefix("\n") { raw.removeFirst() }
-            if raw.hasSuffix("\n") { raw.removeLast() }
+            guard currentBlockID != nil else { return }
+            let raw = codeText
             let lang = codeLanguage
+            currentBlockID = nil
             codeText = ""
             codeLanguage = nil
             if !raw.isEmpty { segments.append(.codeBlock(code: raw, language: lang)) }
@@ -44,13 +42,19 @@ enum MessageBodySegment: Equatable {
 
         for run in runs {
             if isTopLevelCode(run) {
-                if !inCode {
-                    flushProse()
-                    inCode = true
-                    codeLanguage = run.block.codeLanguage
-                } else if run.block.codeLanguage != codeLanguage, run.text != "\n" {
+                // Synthetic block-end newlines emitted by `Builder.newline()` carry `style == []` rather than `.code`.
+                if !run.style.contains(.code) && run.text == "\n" {
                     flushCode()
-                    inCode = true
+                    continue
+                }
+                let blockID = run.block.codeBlockID
+                if currentBlockID == nil {
+                    flushProse()
+                    currentBlockID = blockID
+                    codeLanguage = run.block.codeLanguage
+                } else if blockID != currentBlockID || (blockID == 0 && run.block.codeLanguage != codeLanguage) {
+                    flushCode()
+                    currentBlockID = blockID
                     codeLanguage = run.block.codeLanguage
                 }
                 codeText += run.text
@@ -76,7 +80,7 @@ enum MessageBodySegment: Equatable {
     }
 }
 
-/// Lightweight, theme-aware syntax tinting for code block cards using only semantic `AppColors` roles.
+/// Linear-time, theme-aware syntax tinting for code block cards using only semantic `AppColors` roles.
 enum CodeSyntaxHighlighter {
     private static let keywords: Set<String> = [
         "actor", "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "def", "default",
@@ -87,100 +91,165 @@ enum CodeSyntaxHighlighter {
         "throws", "trait", "true", "try", "type", "typealias", "undefined", "val", "var", "where", "while",
     ]
 
-    static func attributed(_ code: String, colors: AppColors, font: Font) -> AttributedString {
-        var result = AttributedString(code)
-        result.font = font
-        result.foregroundColor = colors.textBody
+    private static let hashCommentLanguages: Set<String> = [
+        "bash", "conf", "crystal", "dockerfile", "elixir", "fish", "ini", "makefile", "nix", "perl", "powershell",
+        "ps1", "py", "python", "r", "rb", "ruby", "sh", "shell", "toml", "yaml", "yml", "zsh",
+    ]
 
+    static func attributed(
+        _ code: String, language: String? = nil, colors: AppColors, font: Font
+    ) -> AttributedString {
+        var result = AttributedString()
+        let baseColor = colors.textBody
         let keywordColor = colors.fileGlyph(.video)
         let typeColor = colors.accent
         let stringColor = colors.success
         let numberColor = colors.warning
         let commentColor = colors.textSecondary
+        let allowHashComments = language.map { hashCommentLanguages.contains($0.lowercased()) } ?? false
 
-        let chars = Array(code)
-        let count = chars.count
-        var i = 0
+        func append(_ slice: Substring, color: Color) {
+            guard !slice.isEmpty else { return }
+            var chunk = AttributedString(slice)
+            chunk.foregroundColor = color
+            result.append(chunk)
+        }
 
-        func paint(_ start: Int, _ end: Int, color: Color) {
-            guard start < end else { return }
-            let lo = code.index(code.startIndex, offsetBy: start)
-            let hi = code.index(code.startIndex, offsetBy: end)
-            if let attrLo = AttributedString.Index(lo, within: result),
-                let attrHi = AttributedString.Index(hi, within: result)
-            {
-                result[attrLo..<attrHi].foregroundColor = color
+        let end = code.endIndex
+        var cursor = code.startIndex
+        var plainStart = cursor
+
+        func flushPlain(upTo index: String.Index) {
+            if plainStart < index {
+                append(code[plainStart..<index], color: baseColor)
             }
         }
 
-        while i < count {
-            let c = chars[i]
-            // Line comments: // ... or # ... (when preceded by line start or whitespace)
-            if (c == "/" && i + 1 < count && chars[i + 1] == "/")
-                || (c == "#" && (i == 0 || chars[i - 1] == "\n" || chars[i - 1] == " " || chars[i - 1] == "\t"))
-            {
-                let start = i
-                while i < count && chars[i] != "\n" { i += 1 }
-                paint(start, i, color: commentColor)
+        while cursor < end {
+            let c = code[cursor]
+            let next = code.index(after: cursor)
+
+            // Line comments: // ... or language-scoped # ...
+            let isSlashComment = c == "/" && next < end && code[next] == "/"
+            let isHashComment =
+                allowHashComments && c == "#"
+                && (cursor == code.startIndex
+                    || {
+                        let prev = code[code.index(before: cursor)]
+                        return prev == "\n" || prev == " " || prev == "\t"
+                    }())
+            if isSlashComment || isHashComment {
+                flushPlain(upTo: cursor)
+                let start = cursor
+                cursor = next
+                while cursor < end && code[cursor] != "\n" { cursor = code.index(after: cursor) }
+                append(code[start..<cursor], color: commentColor)
+                plainStart = cursor
                 continue
             }
+
             // Block comments: /* ... */
-            if c == "/" && i + 1 < count && chars[i + 1] == "*" {
-                let start = i
-                i += 2
-                while i + 1 < count && !(chars[i] == "*" && chars[i + 1] == "/") { i += 1 }
-                i = min(count, i + 2)
-                paint(start, i, color: commentColor)
+            if c == "/" && next < end && code[next] == "*" {
+                flushPlain(upTo: cursor)
+                let start = cursor
+                cursor = code.index(after: next)
+                while cursor < end {
+                    let after = code.index(after: cursor)
+                    if code[cursor] == "*" && after < end && code[after] == "/" {
+                        cursor = code.index(after: after)
+                        break
+                    }
+                    cursor = after
+                }
+                append(code[start..<cursor], color: commentColor)
+                plainStart = cursor
                 continue
             }
+
             // String literals: "..." or '...'
             if c == "\"" || c == "'" {
+                flushPlain(upTo: cursor)
                 let quote = c
-                let start = i
-                i += 1
-                while i < count && chars[i] != quote && chars[i] != "\n" {
-                    if chars[i] == "\\" && i + 1 < count { i += 2 } else { i += 1 }
+                let start = cursor
+                cursor = next
+                while cursor < end && code[cursor] != quote && code[cursor] != "\n" {
+                    if code[cursor] == "\\" {
+                        let escaped = code.index(after: cursor)
+                        cursor = escaped < end ? code.index(after: escaped) : end
+                    } else {
+                        cursor = code.index(after: cursor)
+                    }
                 }
-                if i < count && chars[i] == quote { i += 1 }
-                paint(start, i, color: stringColor)
+                if cursor < end && code[cursor] == quote { cursor = code.index(after: cursor) }
+                append(code[start..<cursor], color: stringColor)
+                plainStart = cursor
                 continue
             }
+
             // Numbers
-            if c.isASCII && c.isNumber && (i == 0 || (!chars[i - 1].isLetter && chars[i - 1] != "_")) {
-                let start = i
-                if c == "0" && i + 1 < count && (chars[i + 1] == "x" || chars[i + 1] == "X") {
-                    i += 2
-                    while i < count && (chars[i].isHexDigit || chars[i] == "_") { i += 1 }
+            if c.isASCII && c.isNumber
+                && (cursor == code.startIndex
+                    || {
+                        let prev = code[code.index(before: cursor)]
+                        return !prev.isLetter && prev != "_"
+                    }())
+            {
+                flushPlain(upTo: cursor)
+                let start = cursor
+                if c == "0" && next < end && (code[next] == "x" || code[next] == "X") {
+                    cursor = code.index(after: next)
+                    while cursor < end && (code[cursor].isHexDigit || code[cursor] == "_") {
+                        cursor = code.index(after: cursor)
+                    }
                 } else {
-                    while i < count && (chars[i].isNumber || chars[i] == "." || chars[i] == "_") { i += 1 }
+                    cursor = next
+                    while cursor < end && (code[cursor].isNumber || code[cursor] == "." || code[cursor] == "_") {
+                        cursor = code.index(after: cursor)
+                    }
                 }
-                paint(start, i, color: numberColor)
+                append(code[start..<cursor], color: numberColor)
+                plainStart = cursor
                 continue
             }
+
             // Identifiers, keywords, and Capitalized types
             if c.isLetter || c == "_" {
-                let start = i
-                while i < count && (chars[i].isLetter || chars[i].isNumber || chars[i] == "_") { i += 1 }
-                let word = String(chars[start..<i])
+                let start = cursor
+                cursor = next
+                while cursor < end && (code[cursor].isLetter || code[cursor].isNumber || code[cursor] == "_") {
+                    cursor = code.index(after: cursor)
+                }
+                let slice = code[start..<cursor]
+                let word = String(slice)
                 if keywords.contains(word) {
-                    paint(start, i, color: keywordColor)
+                    flushPlain(upTo: start)
+                    append(slice, color: keywordColor)
+                    plainStart = cursor
                 } else if let first = word.first, first.isUppercase, word.count > 1,
                     word.contains(where: \.isLowercase)
                 {
-                    paint(start, i, color: typeColor)
+                    flushPlain(upTo: start)
+                    append(slice, color: typeColor)
+                    plainStart = cursor
                 }
                 continue
             }
-            i += 1
+
+            cursor = next
         }
+
+        flushPlain(upTo: end)
+        result.font = font
         return result
     }
 }
 
-/// Structured fenced code block card with a quiet language header, subtle syntax tinting, and Copy → ✓ feedback.
+/// Structured fenced code block card with a quiet language header, linear-time syntax tinting, and stable Copy → ✓ feedback.
 struct CodeBlockView: View {
     let code: String
     let language: String?
+    /// Identifies the owning message so recycled cells never carry Copy feedback onto another message with identical code.
+    var messageID: String? = nil
     var onCopy: (String) -> Void = { text in
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
@@ -188,71 +257,124 @@ struct CodeBlockView: View {
 
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
-    @State private var hoveringCard = false
+
+    /// Visually drops a single POSIX line terminator at the end of the rendered card while `onCopy` always copies `code` verbatim.
+    private var displayCode: String {
+        code.hasSuffix("\n") ? String(code.dropLast()) : code
+    }
+
+    var body: some View {
+        let colors = appearance.colors
+        let shape = RoundedRectangle(cornerRadius: m(10))
+        VStack(alignment: .leading, spacing: 0) {
+            CodeBlockHeader(code: code, language: language, messageID: messageID, onCopy: onCopy)
+            Rectangle().fill(colors.border).frame(height: 1)
+            CodeBlockContent(
+                code: displayCode, language: language, dark: colors.dark, theme: colors.theme,
+                highContrast: colors.highContrast, zoom: m.zoom
+            )
+            .equatable()
+        }
+        .background(colors.raised, in: shape)
+        .overlay(shape.strokeBorder(colors.border, lineWidth: 1))
+        .clipShape(shape)
+    }
+}
+
+/// Isolated header so hover and Copy feedback never re-run syntax highlighting or alter the card's width/height.
+private struct CodeBlockHeader: View {
+    let code: String
+    let language: String?
+    let messageID: String?
+    let onCopy: (String) -> Void
+
+    @Environment(\.metrics) private var m
+    @EnvironmentObject private var appearance: AppearanceStore
     @State private var hoveringCopy = false
     @State private var copied = false
     @State private var copyGeneration = 0
 
     var body: some View {
         let colors = appearance.colors
-        let shape = RoundedRectangle(cornerRadius: m(10))
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: m.sp8) {
-                Text(language ?? "code")
-                    .font(m.font(.subheadline, .medium, design: .monospaced))
-                    .foregroundStyle(colors.textSecondary)
-                Spacer(minLength: 0)
-                Button {
-                    onCopy(code)
-                    copied = true
-                    copyGeneration += 1
-                } label: {
-                    HStack(spacing: m.sp4) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(m.font(.subheadline, copied ? .semibold : .regular))
-                        Text(copied ? "Copied" : "Copy")
-                            .font(m.font(.subheadline, .medium))
-                    }
-                    .foregroundStyle(
-                        copied ? colors.success : (hoveringCopy ? colors.textPrimary : colors.textSecondary)
-                    )
-                    .padding(.horizontal, m(7)).padding(.vertical, m.sp2)
-                    .background(
-                        hoveringCopy ? colors.hover : .clear,
-                        in: RoundedRectangle(cornerRadius: m(6)))
+        HStack(spacing: m.sp8) {
+            Text(language ?? "code")
+                .font(m.font(.subheadline, .medium, design: .monospaced))
+                .foregroundStyle(colors.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+            Button {
+                onCopy(code)
+                copied = true
+                copyGeneration += 1
+            } label: {
+                // Keep both labels in one ZStack so Copy → Copied never widens the button or wraps the header.
+                ZStack(alignment: .trailing) {
+                    label(symbol: "doc.on.doc", title: "Copy", semibold: false)
+                        .foregroundStyle(hoveringCopy ? colors.textPrimary : colors.textSecondary)
+                        .opacity(copied ? 0 : 1)
+                    label(symbol: "checkmark", title: "Copied", semibold: true)
+                        .foregroundStyle(colors.success)
+                        .opacity(copied ? 1 : 0)
                 }
-                .buttonStyle(.row)
-                .opacity(hoveringCard || hoveringCopy || copied ? 1 : 0.72)
-                .onHover { hoveringCopy = $0 }
-                .animation(Motion.overlay, value: copied)
-                .animation(Motion.overlay, value: hoveringCard || hoveringCopy)
-                .help("Copy code")
-                .accessibilityLabel(copied ? "Copied code" : "Copy code")
+                .padding(.horizontal, m(7)).padding(.vertical, m.sp2)
+                .background(
+                    hoveringCopy ? colors.hover : .clear,
+                    in: RoundedRectangle(cornerRadius: m(6)))
             }
-            .padding(.leading, m.sp12).padding(.trailing, m.sp8).padding(.vertical, m(5))
-            .background(colors.sunken.opacity(0.45))
-
-            Rectangle().fill(colors.border).frame(height: 1)
-
-            Text(CodeSyntaxHighlighter.attributed(code, colors: colors, font: m.codeFont))
-                .lineSpacing(m(4))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, m.sp12).padding(.vertical, m(10))
+            .buttonStyle(.row)
+            .onHover { hoveringCopy = $0 }
+            .animation(Motion.overlay, value: copied)
+            .animation(Motion.overlay, value: hoveringCopy)
+            .help("Copy code")
+            .accessibilityLabel(copied ? "Copied code" : "Copy code")
         }
-        .background(colors.raised, in: shape)
-        .overlay(shape.strokeBorder(colors.border, lineWidth: 1))
-        .clipShape(shape)
-        .onHover { hoveringCard = $0 }
-        .onChange(of: code) {
-            copied = false
-            hoveringCard = false
-            hoveringCopy = false
-        }
+        .padding(.leading, m.sp12).padding(.trailing, m.sp8).padding(.vertical, m(5))
+        .background(colors.sunken.opacity(0.45))
+        .onChange(of: messageID) { resetFeedback() }
+        .onChange(of: code) { resetFeedback() }
         .task(id: copyGeneration) {
             guard copied else { return }
             try? await Task.sleep(for: .milliseconds(1300))
             if !Task.isCancelled { copied = false }
         }
+    }
+
+    private func resetFeedback() {
+        copied = false
+        hoveringCopy = false
+    }
+
+    private func label(symbol: String, title: String, semibold: Bool) -> some View {
+        HStack(spacing: m.sp4) {
+            Image(systemName: symbol).font(m.font(.subheadline, semibold ? .semibold : .regular))
+            Text(title).font(m.font(.subheadline, .medium)).lineLimit(1).fixedSize()
+        }
+    }
+}
+
+/// Equatable leaf so syntax highlighting runs only when source, language, theme, contrast, or zoom changes.
+private struct CodeBlockContent: View, Equatable {
+    let code: String
+    let language: String?
+    let dark: Bool
+    let theme: ColorTheme
+    let highContrast: Bool
+    let zoom: CGFloat
+
+    @Environment(\.metrics) private var m
+    @EnvironmentObject private var appearance: AppearanceStore
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.code == b.code && a.language == b.language && a.dark == b.dark && a.theme == b.theme
+            && a.highContrast == b.highContrast && a.zoom == b.zoom
+    }
+
+    var body: some View {
+        Text(CodeSyntaxHighlighter.attributed(code, language: language, colors: appearance.colors, font: m.codeFont))
+            .lineSpacing(m(4))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, m.sp12).padding(.vertical, m(10))
     }
 }
