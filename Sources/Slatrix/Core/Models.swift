@@ -128,6 +128,11 @@ struct ChatMessage: Identifiable, Hashable {
     var isUnlockable = true
     /// What stands in for a deleted message wherever it shows, quotes included, as Slack words it.
     static let deletedBody = "This message was deleted."
+    /// Kind assigned to quiet channel system notices (joins, invites, renames, topic edits).
+    static let systemKind = "m.room.system"
+    /// Structured channel system event when this row is a quiet system notice rather than a chat message.
+    var systemEvent: RoomSystemEvent? = nil
+    var isSystem: Bool { systemEvent != nil }
     enum PendingChange: Hashable { case editing, deleting }
     var sendState = "sent"
     /// Non-nil while an edit or redaction to this message is queued locally and not yet confirmed by the server.

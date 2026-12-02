@@ -1357,7 +1357,9 @@ struct RootView: View {
                                     text: text,
                                     placeholder: "Message \(room.writtenName)",
                                     members: matrix.members,
-                                    recentSenders: { [matrix] in matrix.messages.reversed().map(\.senderID) },
+                                    recentSenders: { [matrix] in
+                                        matrix.messages.reversed().filter { !$0.isSystem }.map(\.senderID)
+                                    },
                                     canMentionRoom: matrix.canMentionRoom,
                                     onSend: {
                                         [context = composerContext, reply = scopedReply(roomID: room.id)] body, files in
@@ -2210,7 +2212,9 @@ struct RootView: View {
                     }
                 }
                 // A jump to a thread reply opens its thread beside the conversation, as Slack does.
-                let replyRoot = replyRootID.flatMap { root in matrix.messages.first { $0.eventID == root } }
+                let replyRoot = replyRootID.flatMap { root in
+                    matrix.messages.first { !$0.isSystem && $0.eventID == root }
+                }
                 if let targetThread = thread ?? replyRoot ?? leftThread {
                     if !(shownThread && threadReadyID == targetThread.eventID) {
                         await loadThread(
@@ -2645,7 +2649,8 @@ struct RootView: View {
             MessageComposer(
                 text: text, placeholder: "Edit message", members: matrix.members,
                 recentSenders: { [matrix] in
-                    (isThread ? matrix.threadMessages : matrix.messages).reversed().map(\.senderID)
+                    (isThread ? matrix.threadMessages : matrix.messages).reversed().filter { !$0.isSystem }
+                        .map(\.senderID)
                 },
                 canMentionRoom: matrix.canMentionRoom, isEditing: true,
                 onSend: { body, files in
@@ -3242,7 +3247,7 @@ struct RootView: View {
             markAllRead(inWorkspace: nil)
         case "react-last":
             guard route == .home, editTarget == nil, !coverage.conversation,
-                let last = matrix.messages.last(where: { $0.sendState == "sent" && !$0.isRedacted }),
+                let last = matrix.messages.last(where: { $0.sendState == "sent" && !$0.isRedacted && !$0.isSystem }),
                 let target = matrix.captureMessageAction(message: last, surface: .conversation)
             else { return }
             popovers.show(.emoji(EmojiPick { key in run { try await matrix.toggleReaction(target, key: key) } }))
@@ -3297,7 +3302,7 @@ private struct ReadInputs {
     }
 
     @MainActor func readContext(_ matrix: MatrixService) -> ReadStateContext {
-        let latest = matrix.messages.last(where: { $0.eventID.hasPrefix("$") })
+        let latest = matrix.messages.last(where: { !$0.isSystem && $0.eventID.hasPrefix("$") })
         let visible = windowCanRead && PlatformIntegration.canRead(window.window)
         return ReadStateContext(
             accountID: matrix.user?.id, sessionGeneration: matrix.notificationSessionID,

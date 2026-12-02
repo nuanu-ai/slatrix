@@ -13,6 +13,8 @@ enum TimelineLayout {
             /// Under a thread's root, as Slack sets the root apart from its replies.
             case replies(Int)
             case message(ChatMessage, grouped: Bool, time: String)
+            /// Quiet channel system notice (join, invite, leave, removal, rename, topic change).
+            case system(ChatMessage, time: String)
         }
         let id: String
         let kind: Kind
@@ -61,6 +63,11 @@ enum TimelineLayout {
                 // Server timestamps can return to a day already shown.
                 let id = dayIDs.insert(dayID).inserted ? dayID : "\(dayID)-\(message.id)"
                 rows.append(Row(id: id, kind: .day(label)))
+            }
+            if message.isSystem {
+                rows.append(Row(id: message.id, kind: .system(message, time: message.timestamp.formatted(time))))
+                previous = nil
+                continue
             }
             let unread = unreadBoundaryEventID != nil && message.eventID == unreadBoundaryEventID
             if unread { rows.append(Row(id: "unread", kind: .unread)) }

@@ -368,6 +368,10 @@ struct TimelineView: View {
                 entries.append(TimelineEntry(id: row.id, kind: .replies(count)))
                 olderAt = entries.count
                 previousHadAttachment = false
+            case .system(let message, let time):
+                entries.append(
+                    TimelineEntry(id: row.id, kind: .system(TimelineSystemEntry(message: message, time: time))))
+                previousHadAttachment = false
             case .message(let message, let grouped, let time):
                 if message.eventID == threadRootID { olderAt = entries.count + 1 }
                 let followsAttachment = grouped && previousHadAttachment
@@ -593,9 +597,9 @@ struct TimelineView: View {
     ) -> [TimelineLayout.Row] {
         if !opened, !messages.isEmpty {
             if openedNewestEventID == nil {
-                let confirmed = messages.last { $0.eventID.hasPrefix("$") }
-                openedNewestEventID = confirmed?.eventID ?? messages.last?.eventID
-                openedCutoff = confirmed?.timestamp ?? messages.last?.timestamp
+                let confirmed = messages.last { !$0.isSystem && $0.eventID.hasPrefix("$") }
+                openedNewestEventID = confirmed?.eventID ?? messages.last(where: { !$0.isSystem })?.eventID
+                openedCutoff = confirmed?.timestamp ?? messages.last(where: { !$0.isSystem })?.timestamp
             }
             let ceiling: Int? =
                 openedNewestEventID.flatMap { id in messages.lastIndex { $0.eventID == id } }
@@ -612,7 +616,8 @@ struct TimelineView: View {
                     // The read marker can land after the messages; it would go before the next one someone else sent.
                     let afterAnchor = anchor + 1
                     if let ceiling, afterAnchor <= ceiling {
-                        unreadBoundary = messages[afterAnchor...ceiling].first { $0.senderID != me }?.eventID
+                        unreadBoundary =
+                            messages[afterAnchor...ceiling].first { !$0.isSystem && $0.senderID != me }?.eventID
                     }
                 }
             } else {
@@ -948,6 +953,124 @@ struct MessageRow: View {
             }.buttonStyle(.row).disabled(actions.openReactions == nil).help("Add reaction")
                 .opacity(hovered ? 1 : 0).allowsHitTesting(hovered).accessibilityHidden(!hovered)
         }
+    }
+}
+
+/// A quiet channel system notice (member invite/join/leave/removal, channel rename, or topic update), aligned to the
+/// conversation grid without hover toolbars, grouping, or message actions.
+struct SystemNoticeRow: View {
+    let message: ChatMessage
+    var timeLabel: String? = nil
+    var isThread = false
+    var onOpenProfile: ((String, ChatUser?) -> Void)? = nil
+
+    @Environment(\.metrics) private var m
+    @Environment(\.mentions) private var mentions
+    @EnvironmentObject private var appearance: AppearanceStore
+
+    private var colors: AppColors { appearance.colors }
+    private var compact: Bool { appearance.density == .compact }
+    private var time: String { timeLabel ?? message.timestamp.formatted(.dateTime.hour().minute()) }
+    private var gutterTime: String {
+        TimelineLayout.gutterTime(message.timestamp, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
+    }
+
+    var body: some View {
+        let memberNames = Dictionary(mentions.members.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let segments = message.systemEvent?.segments(members: memberNames) ?? [.text(message.body)]
+        let symbol = message.systemEvent?.symbolName ?? "info.circle"
+        Group {
+            if compact {
+                HStack(alignment: .top, spacing: m.sp8) {
+                    Text(gutterTime)
+                        .font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
+                        .foregroundStyle(colors.textTertiary)
+                        .frame(width: m(42), alignment: .trailing)
+                        .padding(.top, m(1))
+                        .help(time)
+                    noticeText(segments: segments, includeTime: false)
+                }
+                .padding(.vertical, m.sp2)
+            } else {
+                HStack(alignment: .top, spacing: m(ConversationGrid.gap(thread: isThread))) {
+                    Image(systemName: symbol)
+                        .font(m.font(.caption))
+                        .foregroundStyle(colors.textTertiary)
+                        .frame(width: m.avatar, alignment: .trailing)
+                        .padding(.top, m(2))
+                        .accessibilityHidden(true)
+                    noticeText(segments: segments, includeTime: true)
+                }
+                .padding(.vertical, m(5))
+            }
+        }
+        .padding(.horizontal, m.conversationInset(thread: isThread))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func noticeText(segments: [RoomSystemEvent.Segment], includeTime: Bool) -> some View {
+        let attributed = Self.attributed(
+            segments: segments, time: includeTime ? time : nil, m: m, colors: colors,
+            linkable: onOpenProfile != nil)
+        return Text(attributed)
+            .lineSpacing(m.lineSpacing(.body))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .environment(
+                \.openURL,
+                OpenURLAction { url in
+                    guard let userID = Self.personID(from: url), let onOpenProfile else { return .discarded }
+                    let member = mentions.members.first { $0.id == userID }
+                    let fallbackName =
+                        segments.compactMap { segment -> String? in
+                            if case .person(let id, let name) = segment, id == userID { return name }
+                            return nil
+                        }.first ?? DisplayNames.name(userID, member: nil)
+                    onOpenProfile(userID, member ?? ChatUser(id: userID, name: fallbackName))
+                    return .handled
+                })
+    }
+
+    static func attributed(
+        segments: [RoomSystemEvent.Segment], time: String?, m: Metrics, colors: AppColors, linkable: Bool
+    ) -> AttributedString {
+        var result = AttributedString()
+        for segment in segments {
+            switch segment {
+            case .person(let id, let name):
+                var run = AttributedString(name)
+                run.font = m.font(.body, .medium)
+                run.foregroundColor = colors.textPrimary
+                if linkable, let url = personURL(id) { run.link = url }
+                result.append(run)
+            case .text(let value):
+                var run = AttributedString(value)
+                run.font = m.font(.body)
+                run.foregroundColor = colors.textSecondary
+                result.append(run)
+            }
+        }
+        if let time, !time.isEmpty {
+            var stamp = AttributedString("  \(time)")
+            stamp.font = m.font(.subheadline).monospacedDigit()
+            stamp.foregroundColor = colors.textTertiary
+            result.append(stamp)
+        }
+        return result
+    }
+
+    static func personURL(_ userID: String) -> URL? {
+        var components = URLComponents()
+        components.scheme = "slatrix-person"
+        components.host = "open"
+        components.queryItems = [URLQueryItem(name: "id", value: userID)]
+        return components.url
+    }
+
+    static func personID(from url: URL) -> String? {
+        guard url.scheme == "slatrix-person", url.host == "open",
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        return components.queryItems?.first(where: { $0.name == "id" })?.value
     }
 }
 

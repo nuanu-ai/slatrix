@@ -358,7 +358,11 @@ class MatrixConversationTest {
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
         val rows = conversation.state.first { it.rows.isNotEmpty() }.rows
         assertEquals(listOf("day", "First", "+Second", "Third", "Fourth", "day", "Fifth"), rows.map {
-            when (it) { is DayDivider -> "day"; is ConversationMessage -> if (it.grouped) "+${it.body}" else it.body }
+            when (it) {
+                is DayDivider -> "day"
+                is SystemNotice -> "system"
+                is ConversationMessage -> if (it.grouped) "+${it.body}" else it.body
+            }
         })
         assertEquals(1_700_000_000_000L, (rows.first() as DayDivider).timestamp)
 
@@ -1679,6 +1683,120 @@ class MatrixConversationTest {
         conversation.close()
     }
 
+    // capability: conversation.system-events
+    @Test fun channelSystemNoticesBreakGroupingSkipUnreadAndHideInDirectMessagesAndThreads() = runTest {
+        val invite = conversationItem(
+            "sys-1", "\$sys", "", sender = "@sam:example.org", timestamp = 1_700_000_005_000u,
+            content = TimelineItemContent.RoomMembership("@alex:example.org", "Alex", MembershipChange.INVITED, null),
+        )
+        val topic = conversationItem(
+            "sys-2", "\$topic", "", sender = "@sam:example.org", timestamp = 1_700_000_006_000u,
+            content = TimelineItemContent.State("", OtherState.RoomTopic("Design review")),
+        )
+        val profileNoise = conversationItem(
+            "noise", "\$noise", "", sender = "@alex:example.org", timestamp = 1_700_000_007_000u,
+            content = TimelineItemContent.RoomMembership("@alex:example.org", "Alex", MembershipChange.NONE, null),
+        )
+        val items = listOf(
+            dateDivider("day-1", 1_700_000_000_000u),
+            conversationItem("m1", "\$m1", "Before", sender = "@mira:example.org", timestamp = 1_700_000_001_000u),
+            readMarker(),
+            invite,
+            topic,
+            profileNoise,
+            conversationItem("m2", "\$m2", "After", sender = "@mira:example.org", timestamp = 1_700_000_010_000u),
+        )
+
+        val channel = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)))
+        val channelState = channel.state.first { !it.loading }
+        assertEquals(listOf("day-1", "m1", "sys-1", "sys-2", "m2"), channelState.rows.map { it.id })
+        val notice = channelState.rows[2] as SystemNotice
+        assertEquals("Sam Okafor invited Alex", notice.event.plainText())
+        val after = channelState.rows.last() as ConversationMessage
+        assertFalse("System notices break grouping between messages from the same sender", after.grouped)
+        assertEquals("New unread line skips system notices", "\$m2", channelState.firstUnread)
+        channel.close()
+
+        val dmRoom = ConversationRoom(ConversationTimeline(items)).apply { direct = true }
+        val dm = MatrixConversation(backgroundScope, dmRoom)
+        val dmState = dm.state.first { !it.loading }
+        assertEquals(listOf("day-1", "m1", "m2"), dmState.rows.map { it.id })
+        // Flipping room classification live reconciles notices without reopening the timeline.
+        dmRoom.direct = false
+        dm.setDirect(false)
+        assertEquals(
+            listOf("day-1", "m1", "sys-1", "sys-2", "m2"),
+            dm.state.first { it.rows.any { row -> row is SystemNotice } }.rows.map { it.id },
+        )
+        dmRoom.direct = true
+        dm.setDirect(true)
+        assertEquals(
+            listOf("day-1", "m1", "m2"),
+            dm.state.first { it.rows.none { row -> row is SystemNotice } }.rows.map { it.id },
+        )
+        dm.close()
+
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)), threadRoot = "\$m1")
+        val threadState = thread.state.first { !it.loading }
+        assertTrue(threadState.rows.none { it is SystemNotice })
+        thread.close()
+
+        val pins = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)), view = ConversationView.Pins)
+        val pinsState = pins.state.first { !it.loading }
+        assertTrue(pinsState.rows.none { it is SystemNotice })
+        pins.close()
+    }
+
+    // capability: conversation.system-events
+    @Test fun dayDividerStillShowsAboveADayContainingOnlyASystemNotice() = runTest {
+        val items = listOf(
+            dateDivider("day-1", 1_700_000_000_000u),
+            conversationItem(
+                "sys-1", "\$sys", "", sender = "@sam:example.org", timestamp = 1_700_000_001_000u,
+                content = TimelineItemContent.State("", OtherState.RoomName("Launch")),
+            ),
+            dateDivider("day-2", 1_700_100_000_000u),
+            conversationItem("m1", "\$m1", "Hello", sender = "@mira:example.org", timestamp = 1_700_100_001_000u),
+        )
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)))
+        val state = conversation.state.first { !it.loading }
+        assertEquals(listOf("day-1", "sys-1", "day-2", "m1"), state.rows.map { it.id })
+        conversation.close()
+    }
+
+    // capability: conversation.system-events
+    @Test fun forwardPaginationThroughSystemNoticesCountsAsProgressWithoutError() = runTest {
+        var page = 0
+        val around = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))
+        around.onForward = {
+            page++
+            around.emit(
+                listOf(
+                    TimelineDiff.PushBack(
+                        conversationItem(
+                            "sys-$page", "\$sys-$page", "", sender = "@sam:example.org",
+                            content = TimelineItemContent.RoomMembership("@u$page:example.org", "User $page", MembershipChange.JOINED, null),
+                        ),
+                    ),
+                ),
+            )
+            false
+        }
+        val live = ConversationTimeline(listOf(conversationItem("latest", "\$latest", "Latest")))
+        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old")
+        try {
+            conversation.state.first { !it.loading && it.focused }
+            conversation.loadNewer("\$old")
+            val advanced = withContext(Dispatchers.Default) {
+                withTimeout(2_000) { conversation.state.first { it.rows.any { row -> row is SystemNotice && row.eventId == "\$sys-1" } } }
+            }
+            assertEquals("A forward page with a visible system notice finishes without error", null, advanced.error)
+            assertEquals("Only one forward page is needed once a notice appears", 1, page)
+        } finally {
+            conversation.close()
+        }
+    }
+
     private fun counted(body: String, replies: ULong) = TimelineItemContent.MsgLike(MsgLikeContent(
         MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent(body, null)), body, false, null)), null, null,
         object : ThreadSummary(NoHandle) {
@@ -1698,6 +1816,7 @@ private class JumpRoom(private val live: Timeline, private val around: Timeline,
         override fun threadRootEventId(): String? = threadRoots[eventId]
     }
     var aroundFailure: Exception? = null
+    override suspend fun isDirect(): Boolean = false
     override suspend fun setUnreadFlag(newValue: Boolean) = Unit
     override fun ownUserId(): String = "@me:example.org"
     override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline {
@@ -1716,6 +1835,8 @@ private class ConversationRoom(private val value: Timeline) : Room(NoHandle) {
         override suspend fun paginate() { loaded = threads }
     }
     var configuration: TimelineConfiguration? = null
+    var direct = false
+    override suspend fun isDirect(): Boolean = direct
     var markedUnread = true
     val sendQueueEnabled = CompletableDeferred<Boolean>()
     override fun enableSendQueue(enable: Boolean) { sendQueueEnabled.complete(enable) }
