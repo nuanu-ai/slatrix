@@ -203,14 +203,15 @@ struct TimelineView: View {
                         } label: {
                             Label("Jump to recent", systemImage: "arrow.down").font(m.font(.subheadline, .semibold))
                                 .padding(.horizontal, m.sp16).padding(.vertical, m.sp8)
-                                .background(colors.raised, in: Capsule())
+                                .background(colors.overlay, in: Capsule())
                                 .elevation(.e2, cornerRadius: m.sp20)
                         }.buttonStyle(.row)
                     }
                     .padding(.horizontal, m.conversationInset(thread: thread))
                     .padding(.bottom, m.sp16 + insets.bottom + accessoryHeight)
                     .animation(Motion.overlay, value: accessoryHeight)
-                    .conversationRow(m, isThread: thread).transition(.opacity)
+                    .conversationRow(m, isThread: thread)
+                    .transition(Motion.isReduced ? .opacity : .opacity.combined(with: .offset(y: m(6))))
                 }
             }
             .animation(Motion.overlay, value: jumpVisible)
@@ -812,7 +813,7 @@ struct MessageRow: View {
                             Button {
                                 actions.openProfile?()
                             } label: {
-                                Text(message.senderName).font(m.font(.reading, .semibold))
+                                Text(message.senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
                                     .foregroundStyle(colors.textPrimary)
                             }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help("View profile")
                             Text(time).font(m.font(.subheadline)).monospacedDigit()
@@ -846,7 +847,7 @@ struct MessageRow: View {
             Button {
                 actions.openProfile?()
             } label: {
-                Text(message.senderName).font(m.font(.reading, .semibold))
+                Text(message.senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
                     .foregroundStyle(colors.textPrimary).lineLimit(1).truncationMode(.tail)
             }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help("View profile")
             if message.isRedacted || message.kind == "m.room.encrypted" || message.isEdited {
@@ -1074,6 +1075,7 @@ struct ThreadRepliesBar: View {
                             Text("View thread").font(m.font(.body)).foregroundStyle(colors.textSecondary)
                             Image(systemName: "chevron.right").font(m.font(.subheadline, .semibold))
                                 .foregroundStyle(colors.textSecondary)
+                                .offset(x: hovering && !Motion.isReduced ? m(2.5) : 0)
                         }
                         .opacity(hovering ? 1 : 0)
                     }
@@ -1082,6 +1084,7 @@ struct ThreadRepliesBar: View {
                 .frame(minHeight: m.sp24, alignment: .leading)
                 .background(hovering ? colors.overlay : .clear, in: shape)
                 .overlay(shape.strokeBorder(hovering ? colors.border : .clear, lineWidth: 1))
+                .animation(Motion.overlay, value: hovering)
             }
         }.buttonStyle(.row)
             .onHover {

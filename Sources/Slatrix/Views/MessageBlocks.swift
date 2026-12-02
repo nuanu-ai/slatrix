@@ -13,7 +13,7 @@ extension NSAttributedString.Key {
 enum MessageBlocks {
     static func listIndent(_ fontSize: CGFloat) -> CGFloat { fontSize * 1.6 }
     static func quoteIndent(_ fontSize: CGFloat) -> CGFloat { fontSize }
-    static func barWidth(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.27 }
+    static func barWidth(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.18 }
     static func codePadding(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.5 }
     /// Line spacing for reading text (~21 pt lines at the 14 pt reading size), shared by timeline and composer.
     static func readingLineSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.27 }

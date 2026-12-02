@@ -98,11 +98,16 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         drawBlocks(forGlyphRange: glyphsToShow, at: origin)
         for pill in pills(forCharacterRange: characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)) {
+            let rect = pill.rect.offsetBy(dx: origin.x, dy: origin.y)
+            let path = NSBezierPath(roundedRect: rect, xRadius: pill.radius, yRadius: pill.radius)
             pill.fill.setFill()
-            NSBezierPath(
-                roundedRect: pill.rect.offsetBy(dx: origin.x, dy: origin.y), xRadius: pill.radius,
-                yRadius: pill.radius
-            ).fill()
+            path.fill()
+            let edge = NSBezierPath(
+                roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), xRadius: max(0, pill.radius - 0.25),
+                yRadius: max(0, pill.radius - 0.25))
+            pill.fill.withAlphaComponent(min(1, pill.fill.alphaComponent * 1.45)).setStroke()
+            edge.lineWidth = 0.5
+            edge.stroke()
         }
         // After the pills, so a selection highlight covers them.
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
@@ -122,6 +127,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
     var runs: [MessageBodyRun]
     var fontSize: Double
     var textColor: NSColor
+    var headingColor: NSColor? = nil
+    var quoteColor: NSColor? = nil
     var linkColor: NSColor
     var mentions: MentionPalette? = nil
     /// Compact mode's sender name flowing before the first word.
@@ -169,7 +176,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         let limitChanged = context.coordinator.maximumNumberOfLines != maxLines
         let textChanged =
             context.coordinator.runs != runs || context.coordinator.fontSize != fontSize
-            || context.coordinator.textColor != textColor || context.coordinator.linkColor != linkColor
+            || context.coordinator.textColor != textColor || context.coordinator.headingColor != headingColor
+            || context.coordinator.quoteColor != quoteColor || context.coordinator.linkColor != linkColor
             || context.coordinator.mentions != mentions || context.coordinator.senderPrefix != senderPrefix
             || context.coordinator.senderLinkable != (onOpenSender != nil) || context.coordinator.suffix != suffix
         if textChanged || limitChanged { context.coordinator.sizes = [:] }
@@ -187,7 +195,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         if textChanged {
             let attributed = NSMutableAttributedString(
                 attributedString: Self.attributed(
-                    runs, fontSize: fontSize, textColor: textColor, linkColor: linkColor, mentions: mentions))
+                    runs, fontSize: fontSize, textColor: textColor, headingColor: headingColor,
+                    quoteColor: quoteColor, linkColor: linkColor, mentions: mentions))
             var prefixLength = 0
             if let senderPrefix {
                 let style =
@@ -234,6 +243,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             context.coordinator.runs = runs
             context.coordinator.fontSize = fontSize
             context.coordinator.textColor = textColor
+            context.coordinator.headingColor = headingColor
+            context.coordinator.quoteColor = quoteColor
             context.coordinator.linkColor = linkColor
             context.coordinator.mentions = mentions
             context.coordinator.senderPrefix = senderPrefix
@@ -272,6 +283,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         var runs: [MessageBodyRun]?
         var fontSize: Double?
         var textColor: NSColor?
+        var headingColor: NSColor?
+        var quoteColor: NSColor?
         var linkColor: NSColor?
         var mentions: MentionPalette?
         var senderPrefix: InlineSenderPrefix?
@@ -296,8 +309,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
     }
 
     static func attributed(
-        _ runs: [MessageBodyRun], fontSize: Double, textColor: NSColor, linkColor: NSColor,
-        mentions: MentionPalette? = nil
+        _ runs: [MessageBodyRun], fontSize: Double, textColor: NSColor, headingColor: NSColor? = nil,
+        quoteColor: NSColor? = nil, linkColor: NSColor, mentions: MentionPalette? = nil
     ) -> NSAttributedString {
         let result = NSMutableAttributedString(string: "")
         let lineSpacing = MessageBlocks.readingLineSpacing(fontSize)
@@ -305,7 +318,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         var lineStart = true
         for run in runs {
             let base = run.block.heading > 0 ? MessageBlocks.headingSize(run.block.heading, fontSize) : fontSize
-            let size = run.style.contains(.code) ? max(10, base - 1) : base
+            let size = run.style.contains(.code) ? max(10, base * 0.89) : base
             var font =
                 run.style.contains(.code)
                 ? NSFont.monospacedSystemFont(ofSize: size, weight: .regular) : NSFont.systemFont(ofSize: size)
@@ -314,14 +327,21 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             if run.style.contains(.italic) { traits.insert(.italic) }
             font = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(traits), size: size) ?? font
             var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor]
+            if run.block.heading > 0 {
+                attributes[.kern] = -base * 0.02
+                if let headingColor { attributes[.foregroundColor] = headingColor }
+            }
+            if run.block.quote > 0, let quoteColor {
+                attributes[.foregroundColor] = textColor.blended(withFraction: 0.5, of: quoteColor) ?? quoteColor
+            }
             if run.style.contains(.strike) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if run.style.contains(.underline) { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
             if run.block.code {
                 attributes[.codeBlock] = textColor.withAlphaComponent(0.04)
             } else if run.style.contains(.code) {
-                attributes[.codeSpan] = textColor.withAlphaComponent(0.07)
+                attributes[.codeSpan] = textColor.withAlphaComponent(0.06)
             }
-            if run.block.quote > 0 { attributes[.quoteBar] = textColor.withAlphaComponent(0.25) }
+            if run.block.quote > 0 { attributes[.quoteBar] = textColor.withAlphaComponent(0.22) }
             if let link = run.link.flatMap({ MessageBodyRenderer.safeLink($0.absoluteString) }) {
                 attributes[.link] = link
                 attributes[.foregroundColor] = linkColor

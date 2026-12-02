@@ -112,3 +112,61 @@ struct AfterLoadingDelay<Content: View>: View {
             }
     }
 }
+
+/// Live status text (such as typing) with a quiet breathing dot and sweeping shimmer mask; static under Reduce Motion.
+struct ShimmerText: View {
+    let text: String
+    @Environment(\.metrics) private var m
+    @ThemeColors private var colors
+    @State private var sweep: CGFloat = -1.2
+    @State private var pulse = false
+
+    var body: some View {
+        HStack(spacing: m(6)) {
+            if !Motion.isReduced {
+                Circle()
+                    .fill(colors.accent)
+                    .frame(width: m(5), height: m(5))
+                    .opacity(pulse ? 0.95 : 0.4)
+                    .scaleEffect(pulse ? 1 : 0.85)
+            }
+            Text(text)
+                .font(m.font(.caption))
+                .foregroundStyle(colors.textSecondary)
+                .mask {
+                    if Motion.isReduced {
+                        Rectangle()
+                    } else {
+                        GeometryReader { proxy in
+                            let span = max(proxy.size.width, m(80))
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black.opacity(0.5), location: 0),
+                                    .init(color: .black, location: 0.5),
+                                    .init(color: .black.opacity(0.5), location: 1),
+                                ],
+                                startPoint: .leading, endPoint: .trailing
+                            )
+                            .frame(width: span * 2.2)
+                            .offset(x: sweep * span)
+                        }
+                    }
+                }
+        }
+        .onAppear {
+            guard !Motion.isReduced else { return }
+            sweep = -1.2
+            pulse = false
+            withAnimation(.linear(duration: 2.1).repeatForever(autoreverses: false)) {
+                sweep = 1.0
+            }
+            withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+        .onDisappear {
+            sweep = -1.2
+            pulse = false
+        }
+    }
+}

@@ -65,6 +65,8 @@ struct Metrics: Equatable {
             size: size(role), weight: weight, design: design)
     }
     func nsFont(_ role: TextRole) -> NSFont { .systemFont(ofSize: size(role)) }
+    /// Monospace font optically balanced with reading prose (~12.5 pt at 14 pt reading size).
+    var codeFont: Font { .system(size: max(10, size(.reading) * 0.89), weight: .regular, design: .monospaced) }
     func lineHeight(_ role: TextRole) -> CGFloat { role.lineHeight * zoom }
     /// The gap SwiftUI adds between wrapped lines, so they sit at the role's line height.
     func lineSpacing(_ role: TextRole) -> CGFloat {
@@ -89,6 +91,8 @@ struct Metrics: Equatable {
     var radius: CGFloat { 8 * zoom }
     /// Cards, attachments, popovers and menus.
     var radiusLarge: CGFloat { 12 * zoom }
+    /// Composer outer card: concentric with `radius` (8 pt) inner buttons at a 6 pt inset.
+    var composerRadius: CGFloat { 14 * zoom }
     /// The sidebar, the switcher and modals.
     var radiusPanel: CGFloat { 16 * zoom }
     /// A space's tile at avatar size: spaces are rounded squares, people are round.
@@ -168,20 +172,26 @@ enum Elevation {
 
 /// Durations and curves. Each is nil under Reduce Motion, so the change is instant.
 enum Motion {
+    /// Whether the system Reduce Motion accessibility preference is active.
+    static var isReduced: Bool { reduced }
+    /// Exponential ease-out curve for AppKit animations, matching SwiftUI's `Motion` tokens.
+    static var curve: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1) }
     /// Overlays, popovers and modals fading in.
-    static var overlay: Animation? { reduced ? nil : .easeOut(duration: overlayDuration) }
+    static var overlay: Animation? {
+        reduced ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: overlayDuration)
+    }
     /// `overlay`'s length, for AppKit views; zero under Reduce Motion.
     static var overlayDuration: TimeInterval { reduced ? 0 : 0.12 }
     /// Photos fading in over initials, scroll-to.
-    static var content: Animation? { reduced ? nil : .easeOut(duration: 0.12) }
+    static var content: Animation? { reduced ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.12) }
     /// A picture that was waited on since `start`: a late one fades in, a quick one is simply there.
     static func arrival(since start: ContinuousClock.Instant) -> Animation? {
         LoadingPresentation.fadesIn(waited: .now - start) ? content : nil
     }
     /// A message jumped to losing its highlight, slowly enough to follow.
-    static var highlight: Animation? { reduced ? nil : .easeOut(duration: 1) }
+    static var highlight: Animation? { reduced ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 1) }
     /// Side panes easing in beside the conversation.
-    static var pane: Animation? { reduced ? nil : .easeOut(duration: 0.15) }
+    static var pane: Animation? { reduced ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.15) }
     private static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 }
 
@@ -202,10 +212,21 @@ private struct ElevationModifier: ViewModifier {
     func body(content: Content) -> some View {
         let shadow = level?.shadow ?? (opacity: 0, radius: 0, y: 0)
         let dark = scheme == .dark
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
         content
             .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .strokeBorder((dark ? Color.white : Color.black).opacity(level?.edge ?? 0), lineWidth: 0.5)
+                if let level {
+                    shape.strokeBorder((dark ? Color.white : Color.black).opacity(level.edge), lineWidth: 0.5)
+                        .overlay {
+                            // Subtle top inner sheen in dark mode defines lifted cards without heavy shadows.
+                            if dark {
+                                shape.strokeBorder(
+                                    LinearGradient(
+                                        colors: [.white.opacity(0.06), .clear], startPoint: .top, endPoint: .center),
+                                    lineWidth: 1)
+                            }
+                        }
+                }
             }
             // One shadow for the surface, not one under every glyph on it.
             .compositingGroup()

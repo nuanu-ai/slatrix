@@ -34,6 +34,7 @@ struct NativeMessageBody: View {
     @Environment(\.metrics) private var m
     @Environment(\.openURL) private var openURL
     @Environment(\.mentions) private var mentions
+    @Environment(\.lineLimit) private var lineLimit
     @State private var revealedSpoilerKey: SourceKey?
 
     private struct SourceKey: Hashable {
@@ -73,31 +74,56 @@ struct NativeMessageBody: View {
         let colors = appearance.colors
         let flowSender = senderName != nil && Self.canFlowInlineSender(rendered)
         let fontSize = m.size(largeEmoji && rendered.isJumbomoji ? .largeTitle : role)
-        VStack(alignment: .leading, spacing: m.sp2) {
+        let namedRuns = MessageBodyRenderer.named(rendered.runs) { id in mentions.members.first { $0.id == id }?.name }
+        let segments: [MessageBodySegment] =
+            lineLimit == nil ? MessageBodySegment.split(namedRuns) : [.text(namedRuns)]
+        let hasCodeCard = segments.contains {
+            if case .codeBlock = $0 { return true }
+            return false
+        }
+        let editedSuffix: NSAttributedString? =
+            edited
+            ? NSAttributedString(
+                string: " (edited)",
+                attributes: [
+                    .font: m.nsFont(.subheadline), .foregroundColor: NSColor(colors.textSecondary),
+                ]) : nil
+        let palette = MentionPalette(
+            me: mentions.me, text: NSColor(colors.mentionText), fill: NSColor(colors.mentionFill),
+            ownText: NSColor(colors.mentionYouText), ownFill: NSColor(colors.mentionYouFill))
+        VStack(alignment: .leading, spacing: hasCodeCard ? m(6) : m.sp2) {
             if let senderName, !flowSender {
                 Button {
                     onOpenSender?()
                 } label: {
-                    Text(senderName).font(m.font(.reading, .semibold)).foregroundStyle(colors.textPrimary)
-                        .lineLimit(1).truncationMode(.tail)
+                    Text(senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
+                        .foregroundStyle(colors.textPrimary).lineLimit(1).truncationMode(.tail)
                 }.buttonStyle(.row).disabled(onOpenSender == nil).linkCursor().help("View profile")
             }
-            NativeSelectableMessageText(
-                runs: MessageBodyRenderer.named(rendered.runs) { id in mentions.members.first { $0.id == id }?.name },
-                fontSize: fontSize, textColor: NSColor(textColor ?? colors.textBody), linkColor: NSColor(colors.accent),
-                mentions: MentionPalette(
-                    me: mentions.me, text: NSColor(colors.mentionText), fill: NSColor(colors.mentionFill),
-                    ownText: NSColor(colors.mentionYouText), ownFill: NSColor(colors.mentionYouFill)),
-                senderPrefix: flowSender
-                    ? senderName.map { InlineSenderPrefix(name: $0, color: NSColor(colors.textPrimary)) } : nil,
-                onOpenSender: flowSender ? onOpenSender : nil,
-                suffix: edited
-                    ? NSAttributedString(
-                        string: " (edited)",
-                        attributes: [
-                            .font: m.nsFont(.subheadline), .foregroundColor: NSColor(colors.textSecondary),
-                        ]) : nil,
-                menuCommands: menuCommands, onOpenURL: { openURL($0) })
+            ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                let isFirst = index == 0
+                let isLast = index == segments.count - 1
+                switch segment {
+                case .text(let runs):
+                    NativeSelectableMessageText(
+                        runs: runs,
+                        fontSize: fontSize, textColor: NSColor(textColor ?? colors.textBody),
+                        headingColor: NSColor(textColor ?? colors.textPrimary),
+                        quoteColor: NSColor(colors.textSecondary), linkColor: NSColor(colors.accent),
+                        mentions: palette,
+                        senderPrefix: isFirst && flowSender
+                            ? senderName.map { InlineSenderPrefix(name: $0, color: NSColor(colors.textPrimary)) }
+                            : nil,
+                        onOpenSender: isFirst && flowSender ? onOpenSender : nil,
+                        suffix: isLast ? editedSuffix : nil,
+                        menuCommands: menuCommands, onOpenURL: { openURL($0) })
+                case .codeBlock(let code, let language):
+                    CodeBlockView(code: code, language: language)
+                }
+            }
+            if edited, case .codeBlock = segments.last {
+                Text("(edited)").font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
+            }
             if showsSpoilerControl && rendered.containsSpoilers {
                 Button(revealed ? "Hide spoilers" : "Show spoilers") {
                     revealedSpoilerKey = revealed ? nil : source
