@@ -134,34 +134,43 @@ struct DesignTokenTests {
             ])
     }
 
-    @Test("Cached palettes match fresh AppColors and pre-resolved NSColor roles", arguments: ColorTheme.allCases)
-    func cachedPaletteMatchesFresh(theme: ColorTheme) throws {
+    @Test(
+        "AppearanceStore palettes match fresh AppColors across themes, contrast modes, and sidebar surfaces",
+        arguments: ColorTheme.allCases)
+    func storePaletteMatchesFresh(theme: ColorTheme) {
+        let savedTheme = UserDefaults.standard.object(forKey: "appearance.theme")
+        let savedMode = UserDefaults.standard.object(forKey: "appearance.mode")
+        let savedContrast = UserDefaults.standard.object(forKey: "appearance.increaseContrast")
+        defer {
+            UserDefaults.standard.set(savedTheme, forKey: "appearance.theme")
+            UserDefaults.standard.set(savedMode, forKey: "appearance.mode")
+            UserDefaults.standard.set(savedContrast, forKey: "appearance.increaseContrast")
+        }
+        let store = AppearanceStore()
+        store.theme = theme
         for dark in [false, true] {
-            let accent = Self.blue(dark: dark)
+            store.mode = dark ? .dark : .light
+            store.systemIsDark = dark
             for highContrast in [false, true] {
-                let fresh = AppColors(dark: dark, accent: accent, theme: theme, highContrast: highContrast)
-                let cached = AppColors.cached(dark: dark, accent: accent, theme: theme, highContrast: highContrast)
-                let colorRoles: [KeyPath<AppColors, Color>] = [
-                    \.accent, \.accentFill, \.mentionText, \.focusRing, \.destructive,
+                store.increaseContrast = highContrast
+                let cached = store.colors
+                let fresh = AppColors(
+                    dark: dark, accent: store.accent(dark: dark), theme: theme, highContrast: highContrast)
+                let roles: [KeyPath<AppColors, Color>] = [
+                    \.accent, \.accentFill, \.mentionText, \.focusRing, \.destructive, \.textPrimary, \.textBody,
+                    \.textSecondary,
                 ]
-                for role in colorRoles {
+                for role in roles {
                     #expect(Self.sameColor(cached[keyPath: role], fresh[keyPath: role]))
-                }
-                let nsPairs: [(NSColor, Color)] = [
-                    (cached.nsTextPrimary, fresh.textPrimary),
-                    (cached.nsTextBody, fresh.textBody),
-                    (cached.nsTextSecondary, fresh.textSecondary),
-                    (cached.nsAccent, fresh.accent),
-                    (cached.nsMentionText, fresh.mentionText),
-                    (cached.nsMentionFill, fresh.mentionFill),
-                    (cached.nsMentionYouText, fresh.mentionYouText),
-                    (cached.nsMentionYouFill, fresh.mentionYouFill),
-                ]
-                for (nsColor, swiftColor) in nsPairs {
-                    #expect(Self.sameColor(Color(nsColor: nsColor), swiftColor))
+                    #expect(Self.sameColor(cached.onSidebar[keyPath: role], fresh.onSidebar[keyPath: role]))
                 }
             }
         }
+        // Distinct accent colors resolve to distinct accent roles (never collapsed in cache).
+        let blue = AppColors(dark: false, accent: Self.blue(dark: false), theme: theme)
+        let green = AppColors(
+            dark: false, accent: NSColor(srgbRed: 0.1, green: 0.65, blue: 0.25, alpha: 1), theme: theme)
+        #expect(!Self.sameColor(blue.accent, green.accent))
     }
 
     private static func sameColor(_ a: Color, _ b: Color) -> Bool {

@@ -710,5 +710,14 @@ struct NativeMessageTextTests {
         let narrow = short.sizeThatFits(in: CGSize(width: 90, height: 0)).height
         #expect(wide == medium)
         #expect(narrow > wide)
+
+        // CR and Unicode paragraph separators still compact blank paragraphs the same as LF.
+        for separator in ["\r", "\u{2029}"] {
+            let text = NativeSelectableMessageText.attributed(
+                [MessageBodyRun(text: "one\(separator)\(separator)two")],
+                fontSize: 14, textColor: .labelColor, linkColor: .linkColor)
+            let style = text.attribute(.paragraphStyle, at: 4, effectiveRange: nil) as? NSParagraphStyle
+            #expect(style?.maximumLineHeight == 7)
+        }
     }
 }

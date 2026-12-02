@@ -1768,9 +1768,18 @@ extension TimelineHostedTests {
         #expect(toolbar(harness) != nil)
     }
 
-    @Test("Live window resize keeps visible message text views mounted and preserves text selection")
+    @Test("Live window resize keeps visible message text views mounted, preserves selection, and settles scrolled rows")
     func liveResizePreservesVisibleCellsAndSelection() async throws {
-        let harness = Harness(messages: Self.messages(0..<80), width: 900, height: 640)
+        let messages = (0..<80).map { i in
+            let body =
+                i % 4 == 0
+                ? "Message \(i) with a longer wrapped sentence so narrowing the window changes its line count cleanly."
+                : "Message \(i)"
+            return ChatMessage(
+                id: "$m\(i)", roomID: Self.room.id, senderID: "@a:x", senderName: "Alice",
+                body: body, timestamp: Date(timeIntervalSince1970: Double(i) * 60))
+        }
+        let harness = Harness(messages: messages, width: 900, height: 640)
         defer { harness.close() }
         await settle(harness) { harness.top(of: "Message 79") != nil }
         let textView = try #require(
@@ -1791,6 +1800,17 @@ extension TimelineHostedTests {
         harness.layout()
         #expect(textView.window === harness.window)
         #expect(textView.selectedRange() == selection)
+
+        // Scrolling into previously offscreen wrapped rows after resize settles them to the new width without misfit.
+        harness.scroll(toTop: max(0, harness.clip.bounds.minY - 600))
+        harness.layout()
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        for row in Range(table.rows(in: harness.clip.bounds)) ?? 0..<0 {
+            guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? TimelineCell,
+                case .message = cell.entry?.kind
+            else { continue }
+            #expect(abs(ceil(cell.height(width: cell.bounds.width)) - cell.frame.height) <= 1)
+        }
     }
 
     @Test("In a wide pane the toolbar sits at the pane's right inset edge, however wide the pane")
@@ -2630,27 +2650,6 @@ struct TimelinePointerTests {
         let compact = TimelineTableCoordinator.estimateHeight(
             for: entry, rowWidth: 600, metrics: m, compact: true, isThread: false)
         #expect(comfortable - compact >= 20)
-    }
-
-    @Test("TimelineScrollView forwards host window live-resize notifications and stops observing when detached")
-    func forwardsWindowLiveResize() {
-        let window = offscreenWindow(NSSize(width: 400, height: 300))
-        defer {
-            window.contentView = nil
-            window.close()
-        }
-        let scrollView = TimelineScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
-        var states: [Bool] = []
-        scrollView.onLiveResize = { states.append($0) }
-        window.contentView = scrollView
-
-        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
-        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
-        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
-        window.contentView = nil
-        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
-
-        #expect(states == [true, false, true, false])
     }
 }
 

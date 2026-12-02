@@ -491,16 +491,20 @@ struct DesignSystemHostedTests {
             "Expected pressed (\(pressed.brightnessComponent)) darker than hover (\(hover.brightnessComponent))")
     }
 
-    @Test("Elevation draws an outer drop shadow without filling a transparent surface interior")
-    func elevationShadowLeavesTransparentInteriorClear() throws {
+    @Test(
+        "Elevation draws an outer drop shadow without filling a transparent interior in light and dark schemes",
+        arguments: [ColorScheme.light, .dark])
+    func elevationShadowLeavesTransparentInteriorClear(scheme: ColorScheme) throws {
+        let backdrop = Color(white: scheme == .dark ? 0.35 : 1.0)
         let host = Host(
             ZStack {
-                Color.white
+                backdrop
                 Color.clear
                     .frame(width: 80, height: 60)
                     .elevation(.e2, cornerRadius: 10)
             }
-            .frame(width: 160, height: 140),
+            .frame(width: 160, height: 140)
+            .environment(\.colorScheme, scheme),
             size: CGSize(width: 160, height: 140))
         defer { host.close() }
         host.hosting.layoutSubtreeIfNeeded()
@@ -511,11 +515,16 @@ struct DesignSystemHostedTests {
             try #require(image.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB))
                 .brightnessComponent
         }
-        // Center of the clear 80×60 surface stays pure white (no black fill leaking inside the mask).
+        // Far corner gives exact backdrop brightness; clear interior must match it without black mask bleed.
+        let corner = try brightness(4, 4)
         let center = try brightness(80, 70)
-        // Just below the surface's bottom edge (y = 70 + 30 = 100), the outer drop shadow darkens the white canvas.
+        // Just below the surface's bottom edge (y = 70 + 30 = 100), the outer drop shadow darkens the backdrop.
         let outsideShadow = try brightness(80, 104)
-        #expect(center > 0.99, "Expected transparent interior clear, got brightness \(center)")
-        #expect(outsideShadow < 0.97, "Expected visible outer shadow below surface, got brightness \(outsideShadow)")
+        #expect(
+            abs(center - corner) < 0.01,
+            "Expected transparent interior (\(center)) to match backdrop (\(corner)) in \(scheme)")
+        #expect(
+            outsideShadow < corner - 0.02,
+            "Expected visible outer shadow (\(outsideShadow)) darker than backdrop (\(corner)) in \(scheme)")
     }
 }

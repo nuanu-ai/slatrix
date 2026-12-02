@@ -354,7 +354,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         var paragraph = NSParagraphStyle()
         var lineStart = true
         var hasCodeBlock = false
-        var hasNewline = false
+        var hasParagraphBreak = false
         for run in runs {
             let base = run.block.heading > 0 ? MessageBlocks.headingSize(run.block.heading, fontSize) : fontSize
             let size = run.style.contains(.code) ? max(10, base * 0.89) : base
@@ -418,7 +418,11 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             // The run's later lines are lines of their own, which never start with a marker.
             let text = run.text as NSString
             let firstBreak = text.range(of: "\n")
-            if firstBreak.location != NSNotFound { hasNewline = true }
+            if !hasParagraphBreak,
+                firstBreak.location != NSNotFound || run.text.unicodeScalars.contains(where: Self.isParagraphBreak)
+            {
+                hasParagraphBreak = true
+            }
             let head = firstBreak.location == NSNotFound ? text.length : NSMaxRange(firstBreak)
             result.append(NSAttributedString(string: text.substring(to: head), attributes: attributes))
             if head < text.length {
@@ -431,10 +435,14 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         if hasCodeBlock {
             MessageBlocks.padCodeBlocks(result, in: NSRange(location: 0, length: result.length), fontSize: fontSize)
         }
-        if hasNewline {
+        if hasParagraphBreak {
             MessageBlocks.shrinkBlankLines(result, fontSize: fontSize)
         }
         return result
+    }
+
+    private static func isParagraphBreak(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "\n" || scalar == "\r" || scalar == "\u{0085}" || scalar == "\u{2028}" || scalar == "\u{2029}"
     }
 }
 

@@ -380,10 +380,27 @@ private struct CodeBlockContent: View, Equatable {
         var accent: NSColor
     }
     @MainActor private static var highlightCache: [HighlightKey: AttributedString] = [:]
+    @MainActor private static var clearObserverInstalled = false
+
+    @MainActor static func clearHighlightCache() {
+        highlightCache.removeAll()
+    }
 
     private func highlighted(colors: AppColors) -> AttributedString {
         guard code.utf8.count <= 16_384 else {
             return CodeSyntaxHighlighter.attributed(code, language: language, colors: colors, font: m.codeFont)
+        }
+        if !Self.clearObserverInstalled {
+            Self.clearObserverInstalled = true
+            NotificationCenter.default.addObserver(
+                forName: MessageBodyRenderer.didClearCacheNotification, object: nil, queue: nil
+            ) { _ in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { Self.highlightCache.removeAll() }
+                } else {
+                    DispatchQueue.main.async { Self.highlightCache.removeAll() }
+                }
+            }
         }
         let key = HighlightKey(
             code: code, language: language, dark: dark, theme: theme, highContrast: highContrast, zoom: zoom,

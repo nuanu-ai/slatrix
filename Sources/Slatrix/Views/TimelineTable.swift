@@ -252,6 +252,8 @@ struct TimelineTable: NSViewRepresentable {
     private var atOlderMessage = false
     private var reported: (Bool, Bool, Bool?, PaneReport)?
     private var reportedFlags: (Bool, Bool, Bool?)?
+    /// Trailing debounce so pausing mid-drag over an unread item still publishes `PaneReport` without firing every frame.
+    private var liveScrollReportTask: DispatchWorkItem?
     /// Where the reader was before the scroll view laid out its clip, which a new size has already moved.
     private var tiling: Policy.Position?
     /// While the table waits for its first rows.
@@ -291,6 +293,7 @@ struct TimelineTable: NSViewRepresentable {
         scrollView.onTile = { [weak self] in self?.viewportResized() }
         scrollView.onPointer = { [weak self] point in self?.pointerMoved(point) }
         scrollView.onLiveResize = { [weak self] active in self?.liveResizeChanged(active) }
+        scrollView.onUserScroll = { [weak self] in self?.scrollToBottomToken = nil }
         return scrollView
     }
 
@@ -451,6 +454,8 @@ struct TimelineTable: NSViewRepresentable {
 
     /// Updates the cell's row in place unless it already shows exactly this.
     private func show(_ entry: TimelineEntry, in cell: TimelineCell) {
+        let id = Self.cellID(for: entry)
+        if cell.identifier != id { cell.identifier = id }
         let hovered = entry.id == hoveredID
         let row = TimelineRow(entry: entry, hovered: hovered, context: configuration?.context ?? TimelineRowContext())
         guard row != cell.row else { return }
@@ -939,6 +944,8 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     func stopLoading() {
+        liveScrollReportTask?.cancel()
+        liveScrollReportTask = nil
         if let loading { Performance.end(loading) }
         loading = nil
     }
@@ -963,7 +970,35 @@ struct TimelineTable: NSViewRepresentable {
         scrollView.reflectScrolledClipView(clip)
     }
 
+    /// Measures any unmeasured or stale-width rows in the trailing viewport at the bottom before animated scrolling so
+    /// the destination origin lands cleanly even right after a window resize.
+    private func prepareBottomWindow() {
+        guard width > 0, viewportHeight > 0, !rows.isEmpty else { return }
+        var covered: CGFloat = 0
+        var changed = IndexSet()
+        for row in rows.indices.reversed() {
+            switch rows[row].kind {
+            case .spacer: continue
+            case .end:
+                covered += tableView(table, heightOfRow: row)
+                continue
+            default: break
+            }
+            let id = rows[row].id
+            if known[id] == nil || knownWidth[id] != width {
+                if prepare(row) { changed.insert(row) }
+            }
+            covered += known[id] ?? tableView(table, heightOfRow: row)
+            if covered >= viewportHeight { break }
+        }
+        if !changed.isEmpty {
+            noteHeights(changed)
+            table.tile()
+        }
+    }
+
     private func scrollToBottom(animated: Bool) {
+        prepareBottomWindow()
         let viewport = viewport
         let top = max(0, viewport.contentHeight - viewport.height) - insets.top
         let token: Int?
@@ -1049,6 +1084,8 @@ struct TimelineTable: NSViewRepresentable {
 
     @objc private func liveScrollEnded() {
         liveScrolling = false
+        liveScrollReportTask?.cancel()
+        liveScrollReportTask = nil
         afterScroll()
         prefetchSoon()
     }
@@ -1103,16 +1140,44 @@ struct TimelineTable: NSViewRepresentable {
                 && Policy.showsJumpToLatest(viewport, live: configuration.live, scrolledByReader: scrolledByReader),
             opened ? viewport.top > 0.5 : nil
         )
-        // During trackpad momentum, only dispatch SwiftUI state updates when chrome flags (bottom / jump button /
-        // scrolled edge) actually flip; full read-state reporting lands when momentum ends.
+        // During trackpad momentum, only dispatch SwiftUI state updates immediately when chrome flags (bottom / jump
+        // button / scrolled edge) flip; a 150 ms trailing debounce still reports read-state if the reader pauses with
+        // a scrollbar thumb held down, without firing on every 120 Hz scroll frame.
         if liveScrolling {
+            liveScrollReportTask?.cancel()
+            liveScrollReportTask = nil
             if reportedFlags.map({ $0 != flags }) ?? true {
                 reportedFlags = flags
                 let state = (flags.0, flags.1, flags.2, report)
                 reported = state
                 DispatchQueue.main.async { configuration.onScroll(state.0, state.1, state.2, state.3) }
+            } else {
+                let work = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.liveScrolling, let configuration = self.configuration else { return }
+                        self.liveScrollReportTask = nil
+                        let viewport = self.viewport
+                        let state = (
+                            viewport.isAtBottom,
+                            self.opened
+                                && Policy.showsJumpToLatest(
+                                    viewport, live: configuration.live, scrolledByReader: self.scrolledByReader),
+                            self.opened ? viewport.top > 0.5 : nil,
+                            self.report
+                        )
+                        if self.reported.map({ $0 != state }) ?? true {
+                            self.reportedFlags = (state.0, state.1, state.2)
+                            self.reported = state
+                            configuration.onScroll(state.0, state.1, state.2, state.3)
+                        }
+                    }
+                }
+                liveScrollReportTask = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
             }
         } else {
+            liveScrollReportTask?.cancel()
+            liveScrollReportTask = nil
             let state = (flags.0, flags.1, flags.2, report)
             if reported.map({ $0 != state }) ?? true {
                 reportedFlags = flags
@@ -1380,6 +1445,8 @@ final class TimelineScrollView: NSScrollView {
     var onTile: (() -> Void)?
     var onPointer: ((NSPoint?) -> Void)?
     var onLiveResize: ((Bool) -> Void)?
+    /// Fired on direct wheel input so discrete scroll wheels cancel an in-flight animated jump to recent.
+    var onUserScroll: (() -> Void)?
     private weak var observedWindow: NSWindow?
     /// True while a modal, drawer, or covering pane sits above this timeline.
     var isCovered = false {
@@ -1414,6 +1481,11 @@ final class TimelineScrollView: NSScrollView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if !trackingAreas.contains(tracking) { addTrackingArea(tracking) }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        onUserScroll?()
+        super.scrollWheel(with: event)
     }
 
     override func mouseMoved(with event: NSEvent) {

@@ -247,12 +247,22 @@ struct RootView: View {
             availableWidth: available,
             toolbarWidth: available - leading - occupiedPaneWidth(widths, sidebarCollapsed: isCollapsed))
     }
+    /// The width a right pane would take if shown at the current window width, kept current even while closed so
+    /// opening a pane at a narrower width starts at its settled width on frame one.
+    private func candidatePaneWidth(_ widths: PaneWidths) -> CGFloat {
+        let available = widths.available / m.zoom
+        let sidebarShown =
+            !(sidebarHidden || !SidebarLayout.arrangement(availableWidth: available).sidebarFitsBesidePane)
+        return SidebarLayout.paneWidth(
+            preferred: widths.paneDrag ?? CGFloat(preferredPaneWidth), ideal: Self.paneWidth,
+            availableWidth: available, sidebarShown: sidebarShown) ?? Self.paneWidth
+    }
     private func syncWidths(sidebarCollapsed collapsed: Bool? = nil) {
         let nextSidebar = sidebarWidth(widths, sidebarCollapsed: collapsed)
         if abs(widths.resolvedSidebarWidth - nextSidebar) > 0.01 {
             widths.resolvedSidebarWidth = nextSidebar
         }
-        let nextPane = m(paneWidth(widths, sidebarCollapsed: collapsed) ?? Self.paneWidth)
+        let nextPane = m(paneWidth(widths, sidebarCollapsed: collapsed) ?? candidatePaneWidth(widths))
         if abs(widths.resolvedPaneWidth - nextPane) > 0.01 {
             widths.resolvedPaneWidth = nextPane
         }
