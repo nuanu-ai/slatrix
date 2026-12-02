@@ -415,16 +415,20 @@ private struct MediaActionsToolbar: View {
     var body: some View {
         let colors = appearance.colors
         let side = MessageToolbar.button
-        HStack(spacing: 0) {
+        let buttonCorner = m(6)
+        HStack(spacing: m(1)) {
             if let fullScreen {
                 IconButton(
                     symbol: "arrow.up.left.and.arrow.down.right", label: "Full screen", role: .body, side: side,
-                    action: fullScreen)
+                    cornerRadius: buttonCorner, brightensOnHover: true, action: fullScreen)
             }
             if downloading {
                 DelayedProgress().frame(width: m(side), height: m(side))
             } else {
-                IconButton(symbol: "arrow.down.to.line", label: "Download", role: .body, side: side) {
+                IconButton(
+                    symbol: "arrow.down.to.line", label: "Download", role: .body, side: side,
+                    cornerRadius: buttonCorner, brightensOnHover: true
+                ) {
                     downloading = true
                     Task {
                         await AttachmentFiles.shared.download(message, matrix: matrix)
@@ -434,16 +438,17 @@ private struct MediaActionsToolbar: View {
             }
             if let forward = actions.forward {
                 IconButton(
-                    symbol: "arrowshape.turn.up.right", label: "Forward", role: .body, side: side, action: forward)
+                    symbol: "arrowshape.turn.up.right", label: "Forward", role: .body, side: side,
+                    cornerRadius: buttonCorner, brightensOnHover: true, action: forward)
             }
             Menu {
                 AttachmentMenuItems(matrix: matrix, message: message, copyLink: actions.copyLink)
             } label: {
                 Image(systemName: "ellipsis").font(m.font(.body)).frame(width: m(side), height: m(side))
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: m(side)).help("More actions")
-        }.foregroundStyle(colors.textSecondary).padding(.horizontal, m.sp2).frame(height: m(side))
-            .background(colors.overlay, in: RoundedRectangle(cornerRadius: m.radius))
-            .elevation(.e1, cornerRadius: m.radius)
+            }.menuStyle(.button).buttonStyle(.icon(cornerRadius: buttonCorner)).menuIndicator(.hidden)
+                .help("More actions")
+        }.foregroundStyle(colors.textSecondary).padding(m(3))
+            .floatingToolbarSurface(cornerRadius: m(9))
     }
 }
 
@@ -521,7 +526,9 @@ struct FileCard: View {
                     }
                 }
                 .clipShape(shape)
+                .surfaceSheen(cornerRadius: m.radiusLarge)
                 .overlay(shape.strokeBorder(hovering ? colors.borderStrong : colors.border))
+                .animation(Motion.overlay, value: hovering)
             }
             .buttonStyle(.row).focused($focus, equals: .card).help("Open \(attachment.name)")
             .overlay(alignment: .trailing) {
@@ -541,11 +548,15 @@ struct FileCard: View {
     private var trailingActions: some View {
         let colors = appearance.colors
         let side = MessageToolbar.button
-        return HStack(spacing: 0) {
+        let buttonCorner = m(6)
+        return HStack(spacing: m(1)) {
             if downloading {
                 DelayedProgress().frame(width: m(side), height: m(side))
             } else {
-                IconButton(symbol: "arrow.down.to.line", label: "Download", role: .body, side: side) {
+                IconButton(
+                    symbol: "arrow.down.to.line", label: "Download", role: .body, side: side,
+                    cornerRadius: buttonCorner, brightensOnHover: true
+                ) {
                     downloading = true
                     Task {
                         await AttachmentFiles.shared.download(message, matrix: matrix)
@@ -559,7 +570,8 @@ struct FileCard: View {
                     matrix: matrix, message: message, copyLink: actions.copyLink, forward: actions.forward)
             } label: {
                 Image(systemName: "ellipsis").font(m.font(.body)).frame(width: m(side), height: m(side))
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: m(side)).help("More actions")
+            }.menuStyle(.button).buttonStyle(.icon(cornerRadius: buttonCorner)).menuIndicator(.hidden)
+                .help("More actions")
                 .focused($focus, equals: .menu)
         }.foregroundStyle(colors.textSecondary)
     }
@@ -752,11 +764,15 @@ struct AudioCard: View {
 
     private var trailingActions: some View {
         let side = MessageToolbar.button
-        return HStack(spacing: 0) {
+        let buttonCorner = m(6)
+        return HStack(spacing: m(1)) {
             if downloading {
                 DelayedProgress().frame(width: m(side), height: m(side))
             } else {
-                IconButton(symbol: "arrow.down.to.line", label: "Download", role: .body, side: side) {
+                IconButton(
+                    symbol: "arrow.down.to.line", label: "Download", role: .body, side: side,
+                    cornerRadius: buttonCorner, brightensOnHover: true
+                ) {
                     downloading = true
                     Task {
                         await AttachmentFiles.shared.download(message, matrix: matrix)
@@ -769,7 +785,8 @@ struct AudioCard: View {
                     matrix: matrix, message: message, copyLink: actions.copyLink, forward: actions.forward)
             } label: {
                 Image(systemName: "ellipsis").font(m.font(.body)).frame(width: m(side), height: m(side))
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: m(side)).help("More actions")
+            }.menuStyle(.button).buttonStyle(.icon(cornerRadius: buttonCorner)).menuIndicator(.hidden)
+                .help("More actions")
         }.foregroundStyle(colors.textSecondary)
     }
 }

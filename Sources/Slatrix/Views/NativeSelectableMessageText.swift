@@ -45,10 +45,32 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         var rect: NSRect
         var radius: CGFloat
         var fill: NSColor
+        var border: NSColor
     }
 
-    /// How far a fill reaches past its letters on each side, in proportion to the font so pills scale with zoom.
-    static func padding(_ font: NSFont) -> CGFloat { font.pointSize * 0.13 }
+    /// How far a fill reaches past its letters into adjacent whitespace, scaled with the font so pills track zoom.
+    static func padding(_ font: NSFont) -> CGFloat { font.pointSize * 0.20 }
+
+    /// Side padding adapts to what borders the pill: generous into whitespace or line edges, tight against adjacent
+    /// punctuation (`@Alexey:`), and halved before a neighboring pill so back-to-back pills never collide.
+    private static func sidePadding(at adjacentIndex: Int, direction: Int, storage: NSTextStorage, font: NSFont)
+        -> CGFloat
+    {
+        guard adjacentIndex >= 0, adjacentIndex < storage.length else { return font.pointSize * 0.24 }
+        let text = storage.string as NSString
+        let ch = text.character(at: adjacentIndex)
+        if ch == 0x0A || ch == 0x0D { return font.pointSize * 0.24 }
+        if ch == 0x20 || ch == 0x09 {
+            let beyond = adjacentIndex + direction
+            if beyond >= 0, beyond < storage.length,
+                Self.keys.contains(where: { storage.attribute($0, at: beyond, effectiveRange: nil) != nil })
+            {
+                return font.pointSize * 0.11
+            }
+            return Self.padding(font)
+        }
+        return font.pointSize * 0.08
+    }
 
     func pills(forCharacterRange characters: NSRange) -> [Pill] {
         guard let storage = textStorage else { return [] }
@@ -58,10 +80,12 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 guard let fill = value as? NSColor,
                     let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
                 else { return }
-                // The small radius at the reading size, scaled with the font, and a hair more than the font's height.
-                let radius = font.pointSize * Metrics().radiusSmall / TextRole.reading.points
-                let bleed = font.pointSize * 0.05
-                let padding = Self.padding(font)
+                // 5 pt radius at the 14 pt reading size, scaled with the font, with breathing room inside 21 pt lines.
+                let radius = font.pointSize * 5 / TextRole.reading.points
+                let bleed = font.pointSize * 0.11
+                let foreground =
+                    storage.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor
+                let border = (foreground ?? fill).withAlphaComponent(key == .mentionPill ? 0.26 : 0.11)
                 let text = storage.string as NSString
                 var glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
                 // One fill per line the pill spans, around its letters there as a selection encloses them, in either
@@ -81,14 +105,36 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                         withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
                     ) { rect, _ in box = box.union(rect) }
                     guard !box.isNull else { continue }
-                    let minX = max(fragment.minX, box.minX - padding)
-                    let maxX = min(fragment.maxX, box.maxX + padding)
+                    let leading = Self.sidePadding(at: words.location - 1, direction: -1, storage: storage, font: font)
+                    let trailing = Self.sidePadding(at: NSMaxRange(words), direction: 1, storage: storage, font: font)
+                    let startGlyph = glyphIndexForCharacter(at: words.location)
+                    let endGlyph = glyphIndexForCharacter(at: NSMaxRange(words) - 1)
+                    let isRTL: Bool =
+                        if startGlyph != endGlyph {
+                            location(forGlyphAt: startGlyph).x > location(forGlyphAt: endGlyph).x
+                        } else if words.location > 0,
+                            case let prevGlyph = glyphIndexForCharacter(at: words.location - 1),
+                            NSLocationInRange(prevGlyph, line)
+                        {
+                            location(forGlyphAt: prevGlyph).x > location(forGlyphAt: startGlyph).x
+                        } else if NSMaxRange(words) < storage.length,
+                            case let nextGlyph = glyphIndexForCharacter(at: NSMaxRange(words)),
+                            NSLocationInRange(nextGlyph, line)
+                        {
+                            location(forGlyphAt: nextGlyph).x < location(forGlyphAt: startGlyph).x
+                        } else {
+                            false
+                        }
+                    let leftPad = isRTL ? trailing : leading
+                    let rightPad = isRTL ? leading : trailing
+                    let minX = max(fragment.minX, box.minX - leftPad)
+                    let maxX = min(fragment.maxX, box.maxX + rightPad)
                     // From the baseline, so taller glyphs elsewhere on the line or line spacing never stretch it.
                     let baseline = fragment.minY + location(forGlyphAt: part.location).y
                     let rect = NSRect(
                         x: minX, y: baseline - font.ascender - bleed, width: maxX - minX,
                         height: font.ascender - font.descender + 2 * bleed)
-                    pills.append(Pill(rect: rect, radius: radius, fill: fill))
+                    pills.append(Pill(rect: rect, radius: radius, fill: fill, border: border))
                 }
             }
         }
@@ -103,10 +149,10 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             pill.fill.setFill()
             path.fill()
             let edge = NSBezierPath(
-                roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), xRadius: max(0, pill.radius - 0.25),
-                yRadius: max(0, pill.radius - 0.25))
-            pill.fill.withAlphaComponent(min(1, pill.fill.alphaComponent * 1.45)).setStroke()
-            edge.lineWidth = 0.5
+                roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, pill.radius - 0.5),
+                yRadius: max(0, pill.radius - 0.5))
+            pill.border.setStroke()
+            edge.lineWidth = 1
             edge.stroke()
         }
         // After the pills, so a selection highlight covers them.
@@ -360,10 +406,12 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             let size = run.style.contains(.code) ? max(10, base * 0.89) : base
             let isBold = run.style.contains(.bold)
             let isItalic = run.style.contains(.italic)
+            let weight: NSFont.Weight =
+                isBold && !isItalic ? .bold : (run.mention != nil && !isItalic ? .medium : .regular)
             var font =
                 run.style.contains(.code)
                 ? NSFont.monospacedSystemFont(ofSize: size, weight: isBold && !isItalic ? .bold : .regular)
-                : NSFont.systemFont(ofSize: size, weight: isBold && !isItalic ? .bold : .regular)
+                : NSFont.systemFont(ofSize: size, weight: weight)
             if isItalic {
                 var traits = font.fontDescriptor.symbolicTraits
                 if isBold { traits.insert(.bold) }
@@ -376,7 +424,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
                 if let headingColor { attributes[.foregroundColor] = headingColor }
             }
             if run.block.quote > 0, let quoteColor {
-                attributes[.foregroundColor] = textColor.blended(withFraction: 0.5, of: quoteColor) ?? quoteColor
+                attributes[.foregroundColor] = textColor.blended(withFraction: 0.6, of: quoteColor) ?? quoteColor
             }
             if run.style.contains(.strike) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if run.style.contains(.underline) { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
@@ -384,9 +432,9 @@ struct NativeSelectableMessageText: NSViewRepresentable {
                 hasCodeBlock = true
                 attributes[.codeBlock] = textColor.withAlphaComponent(0.04)
             } else if run.style.contains(.code) {
-                attributes[.codeSpan] = textColor.withAlphaComponent(0.06)
+                attributes[.codeSpan] = textColor.withAlphaComponent(0.055)
             }
-            if run.block.quote > 0 { attributes[.quoteBar] = textColor.withAlphaComponent(0.22) }
+            if run.block.quote > 0 { attributes[.quoteBar] = textColor.withAlphaComponent(0.18) }
             if let link = run.link.flatMap({ MessageBodyRenderer.safeLink($0.absoluteString) }) {
                 attributes[.link] = link
                 attributes[.foregroundColor] = linkColor

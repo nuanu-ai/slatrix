@@ -111,37 +111,73 @@ struct ButtonChrome<Label: View>: View {
     }
 }
 
-/// An icon-only button's look: a capsule that fills on hover and press.
+/// An icon-only button's look: a capsule, circle, or concentric rounded rectangle that fills on hover and press.
 struct IconChrome<Label: View>: View {
     let state: InteractionState
-    /// A round button with a fill of its own, such as the composer's attach or a pane's close.
+    /// A round button with a fill of its own, such as a pane's close.
     var round = false
+    /// When set, draws hover and press highlights as a rounded rectangle instead of a capsule (toolbars, composer).
+    var cornerRadius: CGFloat? = nil
+    /// Brightens muted icon ink to `textPrimary` on hover and press.
+    var brightensOnHover = false
+    /// Resting foreground when `brightensOnHover` is enabled; defaults to `colors.textSecondary`.
+    var restForeground: Color? = nil
     @ViewBuilder let label: Label
     @Environment(\.metrics) private var m
     @ThemeColors private var colors
 
     var body: some View {
         let fill = state == .pressed ? colors.pressed : state == .hover ? colors.hover : .clear
-        Group {
-            if round {
-                label.contentShape(Circle()).background(fill, in: Circle()).background(colors.sunken, in: Circle())
+        let styled = Group {
+            if brightensOnHover {
+                label.foregroundStyle(
+                    state == .hover || state == .pressed
+                        ? colors.textPrimary : (restForeground ?? colors.textSecondary))
             } else {
-                label.contentShape(Capsule()).background(fill, in: Capsule())
+                label
+            }
+        }
+        Group {
+            if let cornerRadius {
+                let shape = RoundedRectangle(cornerRadius: cornerRadius)
+                styled
+                    .contentShape(shape)
+                    .background(fill, in: shape)
+            } else if round {
+                styled
+                    .contentShape(Circle())
+                    .background(fill, in: Circle())
+                    .background(colors.sunken, in: Circle())
+            } else {
+                styled
+                    .contentShape(Capsule())
+                    .background(fill, in: Capsule())
             }
         }
         .opacity(state == .disabled ? 0.4 : 1)
+        .animation(Motion.overlay, value: state)
         // A radius past half the side rounds the ring into a capsule.
-        .focusRing(state == .focused, cornerRadius: m.iconButton)
+        .focusRing(state == .focused, cornerRadius: cornerRadius ?? m.iconButton)
     }
 }
 
 struct IconButtonStyle: ButtonStyle {
     var round = false
-    func makeBody(configuration: Configuration) -> some View { StyledIcon(configuration: configuration, round: round) }
+    var cornerRadius: CGFloat? = nil
+    var brightensOnHover = false
+    var restForeground: Color? = nil
+    func makeBody(configuration: Configuration) -> some View {
+        StyledIcon(
+            configuration: configuration, round: round, cornerRadius: cornerRadius, brightensOnHover: brightensOnHover,
+            restForeground: restForeground)
+    }
 
     private struct StyledIcon: View {
         let configuration: Configuration
         let round: Bool
+        let cornerRadius: CGFloat?
+        let brightensOnHover: Bool
+        let restForeground: Color?
         @Environment(\.isEnabled) private var enabled
         @Environment(\.isFocused) private var focusedWithin
         @State private var hovering = false
@@ -149,7 +185,8 @@ struct IconButtonStyle: ButtonStyle {
             IconChrome(
                 state: InteractionState(
                     enabled: enabled, pressed: configuration.isPressed, focused: keyboardFocused(focusedWithin),
-                    hovering: hovering), round: round
+                    hovering: hovering), round: round, cornerRadius: cornerRadius, brightensOnHover: brightensOnHover,
+                restForeground: restForeground
             ) { configuration.label }
             .onHover { hovering = $0 }
         }
@@ -159,6 +196,11 @@ struct IconButtonStyle: ButtonStyle {
 extension ButtonStyle where Self == IconButtonStyle {
     /// Icon-only buttons in toolbars and the composer.
     static var icon: Self { IconButtonStyle() }
+    /// Rounded-square icon buttons for floating action bars and concentric composer controls.
+    static func icon(cornerRadius: CGFloat, brightensOnHover: Bool = true, restForeground: Color? = nil) -> Self {
+        IconButtonStyle(
+            cornerRadius: cornerRadius, brightensOnHover: brightensOnHover, restForeground: restForeground)
+    }
 }
 
 struct IconButton: View {
@@ -169,6 +211,9 @@ struct IconButton: View {
     /// Square side at 100% zoom; the standard icon button when nil.
     var side: CGFloat? = nil
     var round = false
+    var cornerRadius: CGFloat? = nil
+    var brightensOnHover = false
+    var restForeground: Color? = nil
     var action: () -> Void
     var body: some View {
         Button(action: action) {
@@ -176,7 +221,12 @@ struct IconButton: View {
                 width: side.map(m.callAsFunction) ?? m.iconButton, height: side.map(m.callAsFunction) ?? m.iconButton
             )
         }
-        .buttonStyle(IconButtonStyle(round: round)).help(label).accessibilityLabel(label)
+        .buttonStyle(
+            IconButtonStyle(
+                round: round, cornerRadius: cornerRadius, brightensOnHover: brightensOnHover,
+                restForeground: restForeground)
+        )
+        .help(label).accessibilityLabel(label)
     }
 }
 

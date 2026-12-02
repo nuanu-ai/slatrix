@@ -445,6 +445,42 @@ struct DesignSystemHostedTests {
         #expect(pressed.corner == rest.corner)
     }
 
+    @Test("A rounded hover icon stays muted at rest, brightens its glyph on hover, and keeps its corners clear")
+    func roundedIconHoverBrightens() throws {
+        let savedMode = UserDefaults.standard.object(forKey: "appearance.mode")
+        defer { UserDefaults.standard.set(savedMode, forKey: "appearance.mode") }
+        let appearance = AppearanceStore()
+        appearance.mode = .dark
+        appearance.systemIsDark = true
+        func sample(_ state: InteractionState) throws -> (ink: CGFloat, corner: CGFloat, fill: CGFloat) {
+            let host = Host(
+                ZStack {
+                    appearance.colors.overlay
+                    IconChrome(state: state, cornerRadius: 6, brightensOnHover: true) {
+                        Rectangle().frame(width: 8, height: 8).frame(width: 28, height: 28)
+                    }
+                }
+                .frame(width: 28, height: 28)
+                .environmentObject(appearance),
+                size: CGSize(width: 28, height: 28))
+            defer { host.close() }
+            host.hosting.layoutSubtreeIfNeeded()
+            let image = try #require(host.hosting.bitmapImageRepForCachingDisplay(in: host.hosting.bounds))
+            host.hosting.cacheDisplay(in: host.hosting.bounds, to: image)
+            let scale = CGFloat(image.pixelsWide) / host.hosting.bounds.width
+            func brightness(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
+                try #require(image.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB))
+                    .brightnessComponent
+            }
+            return (try brightness(14, 14), try brightness(1, 1), try brightness(14, 3))
+        }
+        let rest = try sample(.rest)
+        let hover = try sample(.hover)
+        #expect(hover.ink > rest.ink + 0.15, "Hover ink (\(hover.ink)) should brighten over muted rest (\(rest.ink))")
+        #expect(hover.fill > rest.fill + 0.02, "Hover fill (\(hover.fill)) should appear inside the rounded rect")
+        #expect(abs(hover.corner - rest.corner) < 0.01, "Rounded icon corners must stay clear of hover fill")
+    }
+
     @Test("A toast stays dark in the dark theme, darker than the conversation under it, as a tooltip does")
     func darkToast() throws {
         let savedMode = UserDefaults.standard.object(forKey: "appearance.mode")

@@ -61,6 +61,9 @@ struct ThemeTests {
             #expect(contrast(colors.warning, surface) >= 4.5, "\(theme) dark=\(dark) hc=\(highContrast) warning")
             #expect(contrast(colors.success, surface) >= 4.5, "\(theme) dark=\(dark) hc=\(highContrast) success")
         }
+        #expect(
+            contrast(colors.fileGlyph(.image), colors.rowHover) >= 4.5,
+            "\(theme) dark=\(dark) hc=\(highContrast) code function tint")
         #expect(contrast(colors.accent, colors.canvas) >= 4.5, "\(theme) dark=\(dark) hc=\(highContrast) accent")
         #expect(
             contrast(colors.mentionText, over(colors.mentionFill, colors.canvas)) >= 4.5,
@@ -252,6 +255,23 @@ struct ThemeTests {
             #expect(
                 contrast(over(colors.focusRing, colors.canvas), colors.canvas) >= 3.0,
                 "\(theme) \(variant) accent=\(name) focusRing")
+            let jumpSurface = over(colors.jumpHighlight, colors.canvas)
+            let hoveredJumpSurface = over(colors.jumpHighlight, colors.rowHover)
+            #expect(
+                contrast(colors.textPrimary, jumpSurface) >= 4.5,
+                "\(theme) \(variant) accent=\(name) textPrimary/jumpHighlight")
+            #expect(
+                contrast(colors.textBody, jumpSurface) >= 4.5,
+                "\(theme) \(variant) accent=\(name) textBody/jumpHighlight")
+            #expect(
+                contrast(colors.textSecondary, hoveredJumpSurface) >= 4.5,
+                "\(theme) \(variant) accent=\(name) textSecondary/hoveredJumpHighlight")
+            #expect(
+                contrast(colors.mentionYouText, over(colors.mentionYouFill, jumpSurface)) >= 4.5,
+                "\(theme) \(variant) accent=\(name) mentionYou/jumpHighlight")
+            #expect(
+                contrast(over(colors.focusBorder, colors.control), colors.control) >= 3.0,
+                "\(theme) \(variant) accent=\(name) focusBorder")
             let sidebar = colors.onSidebar
             let bases = [colors.sidebar, colors.sidebarEnd].flatMap { [over($0, .black), over($0, .white)] }
             for base in bases {

@@ -146,7 +146,10 @@ struct ComponentGallery: View {
 
     private var elevation: some View {
         HStack(spacing: m.sp24) {
-            ForEach([(Elevation.e1, "e1 toolbar"), (.e2, "e2 popover"), (.e3, "e3 modal")], id: \.1) { level in
+            ForEach(
+                [(Elevation.e1, "e1 toolbar"), (.floating, "floating bar"), (.e2, "e2 popover"), (.e3, "e3 modal")],
+                id: \.1
+            ) { level in
                 caption(level.1).frame(width: m(104), height: m(64))
                     .background(appearance.colors.overlay, in: RoundedRectangle(cornerRadius: m.radiusLarge))
                     .elevation(level.0, cornerRadius: m.radiusLarge)

@@ -202,9 +202,11 @@ struct TimelineView: View {
                             }
                         } label: {
                             Label("Jump to recent", systemImage: "arrow.down").font(m.font(.subheadline, .semibold))
+                                .foregroundStyle(colors.textPrimary)
                                 .padding(.horizontal, m.sp16).padding(.vertical, m.sp8)
                                 .background(colors.overlay, in: Capsule())
-                                .elevation(.e2, cornerRadius: m.sp20)
+                                .overlay(Capsule().strokeBorder(colors.borderStrong, lineWidth: 1))
+                                .elevation(.e2, cornerRadius: m.sp20, drawsBorder: false)
                         }.buttonStyle(.row)
                     }
                     .padding(.horizontal, m.conversationInset(thread: thread))
@@ -705,7 +707,7 @@ struct MessageRow: View {
             .conversationRow(m, isThread: isThread)
             .background {
                 // A cell shows another message after a scroll; that one's highlight starts afresh, never fading in.
-                colors.highlight.opacity(highlighted ? 1 : 0)
+                colors.jumpHighlight.opacity(highlighted ? 1 : 0)
                     .animation(highlighted ? nil : Motion.highlight, value: highlighted).id(message.id)
             }
             // Full-bleed opaque hover band across the pane so cards never sit inside a nested box and wallpaper never
@@ -791,7 +793,8 @@ struct MessageRow: View {
                     // One line: a wrap would grow the row on hover.
                     Text(hovered ? gutterTime : "").font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
                         .fixedSize()
-                        .foregroundStyle(colors.textSecondary).frame(width: m.avatar, alignment: .trailing)
+                        .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
+                        .frame(width: m.avatar, alignment: .trailing)
                         .overlay(alignment: .trailing) {
                             if grouped, !hovered, let status = effectiveWaitStatus {
                                 SendingClock(since: message.timestamp, status: status)
@@ -817,7 +820,7 @@ struct MessageRow: View {
                                     .foregroundStyle(colors.textPrimary)
                             }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help("View profile")
                             Text(time).font(m.font(.subheadline)).monospacedDigit()
-                                .foregroundStyle(colors.textSecondary)
+                                .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
                             if let seen, !pendingSend {
                                 ReadTicks(read: seen.read).help(seen.tooltip ?? "")
                             }
@@ -992,7 +995,7 @@ private struct SendingClock: View {
     }
 }
 
-/// A reaction's pill: 24 pt, gray at rest; yours are tinted with an accent edge.
+/// A reaction's pill: 24 pt, gray at rest with a hairline border; yours are tinted with an accent edge.
 private struct ReactionChip<Content: View>: View {
     let mine: Bool
     @ViewBuilder let content: Content
@@ -1006,7 +1009,10 @@ private struct ReactionChip<Content: View>: View {
             .frame(height: m.sp24)
             .background(mine ? colors.accentTint : colors.sunken, in: Capsule())
             .overlay { if hovering { Capsule().fill(colors.hover) } }
-            .overlay { if mine { Capsule().strokeBorder(colors.accentLine, lineWidth: 1) } }
+            .overlay {
+                Capsule().strokeBorder(mine ? colors.accentLine : colors.border, lineWidth: 1)
+            }
+            .animation(Motion.overlay, value: hovering)
             .onHover { hovering = $0 }
     }
 }
@@ -1064,16 +1070,21 @@ struct ThreadRepliesBar: View {
                     if let avatar { avatar }
                     Text("\(count) \(count == 1 ? "reply" : "replies")").font(m.font(.body, .semibold))
                         .foregroundStyle(colors.accent)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                     // Keep both labels in one ZStack so hovering near the trailing edge never shrinks the hit box under
                     // the pointer.
                     ZStack(alignment: .leading) {
                         if let lastReply {
                             Text(ThreadReply.lastReplyText(lastReply.timestamp, now: Date())).font(m.font(.body))
                                 .foregroundStyle(colors.textSecondary)
+                                .lineLimit(1).truncationMode(.tail)
                                 .opacity(hovering ? 0 : 1)
                         }
                         HStack(spacing: m.sp8) {
                             Text("View thread").font(m.font(.body)).foregroundStyle(colors.textSecondary)
+                                .lineLimit(1).truncationMode(.tail)
                             Image(systemName: "chevron.right").font(m.font(.subheadline, .semibold))
                                 .foregroundStyle(colors.textSecondary)
                                 .offset(x: hovering && !Motion.isReduced ? m(2.5) : 0)
@@ -1082,9 +1093,10 @@ struct ThreadRepliesBar: View {
                     }
                 }
                 .lineLimit(1).padding(.horizontal, m.sp8)
-                .frame(minHeight: m.sp24, alignment: .leading)
+                .frame(minHeight: m(26), alignment: .leading)
                 .background(hovering ? colors.overlay : .clear, in: shape)
                 .overlay(shape.strokeBorder(hovering ? colors.border : .clear, lineWidth: 1))
+                .surfaceSheen(cornerRadius: m.radius, active: hovering)
                 .animation(Motion.overlay, value: hovering)
             }
         }.buttonStyle(.row)
@@ -1113,8 +1125,9 @@ struct MessageToolbar: View {
 
     var body: some View {
         let colors = appearance.colors
-        let shape = RoundedRectangle(cornerRadius: m.radius)
-        HStack(spacing: 0) {
+        let corner = m(9)
+        let buttonCorner = m(6)
+        HStack(spacing: m(1)) {
             if !pending {
                 // Left out, not dimmed, while the message can't take a reaction: a faded emoji looks broken.
                 if let react = actions.react, !quick.isEmpty {
@@ -1124,34 +1137,38 @@ struct MessageToolbar: View {
                         } label: {
                             Text(EmojiCatalog.presented(emoji)).font(m.font(.body))
                                 .frame(width: m(Self.button), height: m(Self.button))
-                        }.buttonStyle(.icon).help("React with \(EmojiCatalog.shortcode(for: emoji))")
+                        }.buttonStyle(.icon(cornerRadius: buttonCorner))
+                            .help("React with \(EmojiCatalog.shortcode(for: emoji))")
                     }
                     Rectangle().fill(colors.border)
-                        .frame(width: 1, height: m.sp16)
-                        .padding(.horizontal, m.sp4)
+                        .frame(width: 1, height: m(15))
+                        .padding(.horizontal, m(3))
                 }
                 if let openReactions = actions.openReactions {
-                    button("face.smiling", "Find another reaction", action: openReactions)
+                    button("face.smiling", "Find another reaction", corner: buttonCorner, action: openReactions)
                 }
-                if !isThread { button("text.bubble", "Reply in thread", action: actions.thread) }
+                if !isThread { button("text.bubble", "Reply in thread", corner: buttonCorner, action: actions.thread) }
                 button(
                     isSaved ? "bookmark.fill" : "bookmark", isSaved ? "Remove from Later" : "Save for later",
-                    action: actions.save)
+                    corner: buttonCorner, action: actions.save)
             }
             Menu {
                 NativeMessageMenuCommands(commands: actions.menu())
             } label: {
                 Image(systemName: "ellipsis").font(m.font(.body))
                     .frame(width: m(Self.button), height: m(Self.button))
-            }.menuStyle(.button).buttonStyle(.icon).menuIndicator(.hidden).help("More actions")
+            }.menuStyle(.button).buttonStyle(.icon(cornerRadius: buttonCorner)).menuIndicator(.hidden)
+                .help("More actions")
                 .accessibilityLabel("More actions")
         }
-        .foregroundStyle(colors.textSecondary).padding(m.sp2)
-        .background(colors.overlay, in: shape).elevation(.e1, cornerRadius: m.radius)
+        .foregroundStyle(colors.textSecondary).padding(m(3))
+        .floatingToolbarSurface(cornerRadius: corner)
     }
 
-    private func button(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        IconButton(symbol: symbol, label: label, role: .body, side: Self.button, action: action)
+    private func button(_ symbol: String, _ label: String, corner: CGFloat, action: @escaping () -> Void) -> some View {
+        IconButton(
+            symbol: symbol, label: label, role: .body, side: Self.button, cornerRadius: corner,
+            brightensOnHover: true, action: action)
     }
 }
 

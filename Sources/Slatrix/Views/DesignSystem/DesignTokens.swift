@@ -152,8 +152,10 @@ struct Metrics: Equatable {
 /// How far a surface floats above the one under it: a hairline edge and a soft shadow, darker in dark mode where
 /// shadows barely show.
 enum Elevation {
-    /// The toolbar's capsules, the composer and chips.
+    /// The toolbar's capsules, the sidebar and subtle chips.
     case e1
+    /// Hover action bars and focused composer: crisp lift clear of the message canvas without modal weight.
+    case floating
     /// Menus, popovers, the switcher, toasts and the jump pill.
     case e2
     /// Modals.
@@ -162,6 +164,7 @@ enum Elevation {
     fileprivate var shadow: (opacity: Double, radius: CGFloat, y: CGFloat) {
         switch self {
         case .e1: (0.06, 1.5, 1)
+        case .floating: (0.14, 9, 4)
         case .e2: (0.18, 24, 16)
         case .e3: (0.24, 32, 20)
         }
@@ -198,14 +201,25 @@ enum Motion {
 extension View {
     /// Lifts a surface to `level`: a shadow, plus a hairline in dark mode where shadows barely show.
     /// Nil draws nothing and keeps the view's identity, for a surface that lifts in some places only.
-    func elevation(_ level: Elevation?, cornerRadius: CGFloat) -> some View {
-        modifier(ElevationModifier(level: level, cornerRadius: cornerRadius))
+    func elevation(_ level: Elevation?, cornerRadius: CGFloat, drawsBorder: Bool = true) -> some View {
+        modifier(ElevationModifier(level: level, cornerRadius: cornerRadius, drawsBorder: drawsBorder))
+    }
+
+    /// Subtle top inner highlight in dark mode so flat cards and controls catch light without heavy shadows.
+    func surfaceSheen(cornerRadius: CGFloat, active: Bool = true) -> some View {
+        modifier(SurfaceSheenModifier(cornerRadius: cornerRadius, active: active))
+    }
+
+    /// Shared surface for floating action toolbars over messages, media, and file rows.
+    func floatingToolbarSurface(cornerRadius: CGFloat) -> some View {
+        modifier(FloatingToolbarSurfaceModifier(cornerRadius: cornerRadius))
     }
 }
 
 private struct ElevationModifier: ViewModifier {
     let level: Elevation?
     let cornerRadius: CGFloat
+    var drawsBorder = true
     @Environment(\.colorScheme) private var scheme
     @Environment(\.metrics) private var m
 
@@ -238,19 +252,54 @@ private struct ElevationModifier: ViewModifier {
             }
             .overlay {
                 if let level {
-                    shape.strokeBorder((dark ? Color.white : Color.black).opacity(level.edge), lineWidth: 0.5)
-                        .overlay {
-                            // Subtle top inner sheen in dark mode defines lifted cards without heavy shadows.
-                            if dark {
-                                shape.strokeBorder(
-                                    LinearGradient(
-                                        colors: [.white.opacity(0.06), .clear], startPoint: .top, endPoint: .center),
-                                    lineWidth: 1)
-                            }
+                    ZStack {
+                        if drawsBorder {
+                            shape.strokeBorder((dark ? Color.white : Color.black).opacity(level.edge), lineWidth: 0.5)
                         }
-                        .allowsHitTesting(false)
+                        // Subtle top inner sheen in dark mode defines lifted cards without heavy shadows.
+                        if dark {
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: [.white.opacity(0.06), .clear], startPoint: .top, endPoint: .center),
+                                lineWidth: 1)
+                        }
+                    }
+                    .allowsHitTesting(false)
                 }
             }
+    }
+}
+
+private struct SurfaceSheenModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let active: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if active && scheme == .dark {
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.055), .clear], startPoint: .top, endPoint: .center),
+                        lineWidth: 1
+                    )
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+private struct FloatingToolbarSurfaceModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    @ThemeColors private var colors
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        content
+            .background(colors.overlay, in: shape)
+            .overlay(shape.strokeBorder(colors.borderStrong, lineWidth: 1).allowsHitTesting(false))
+            .elevation(.floating, cornerRadius: cornerRadius, drawsBorder: false)
     }
 }
 
