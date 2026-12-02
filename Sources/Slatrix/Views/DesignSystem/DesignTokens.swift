@@ -210,10 +210,32 @@ private struct ElevationModifier: ViewModifier {
     @Environment(\.metrics) private var m
 
     func body(content: Content) -> some View {
-        let shadow = level?.shadow ?? (opacity: 0, radius: 0, y: 0)
         let dark = scheme == .dark
         let shape = RoundedRectangle(cornerRadius: cornerRadius)
         content
+            // Draw the drop shadow behind the surface and mask out its interior instead of wrapping `content` in
+            // `.compositingGroup()`, which would offscreen-rasterize AppKit vibrancy and text views on every resize.
+            .background {
+                if let level {
+                    let shadow = level.shadow
+                    let radius = m(shadow.radius)
+                    let y = m(shadow.y)
+                    let outset = ceil(radius * 3 + abs(y) + 4)
+                    shape
+                        .fill(Color.black)
+                        .shadow(
+                            color: .black.opacity(dark ? min(shadow.opacity * 2.5, 0.6) : shadow.opacity),
+                            radius: radius, y: y
+                        )
+                        .padding(outset)
+                        .mask {
+                            OuterShadowMask(cornerRadius: cornerRadius, inset: outset)
+                                .fill(style: FillStyle(eoFill: true))
+                        }
+                        .padding(-outset)
+                        .allowsHitTesting(false)
+                }
+            }
             .overlay {
                 if let level {
                     shape.strokeBorder((dark ? Color.white : Color.black).opacity(level.edge), lineWidth: 0.5)
@@ -226,13 +248,26 @@ private struct ElevationModifier: ViewModifier {
                                     lineWidth: 1)
                             }
                         }
+                        .allowsHitTesting(false)
                 }
             }
-            // One shadow for the surface, not one under every glyph on it.
-            .compositingGroup()
-            .shadow(
-                color: .black.opacity(dark ? min(shadow.opacity * 2.5, 0.6) : shadow.opacity),
-                radius: m(shadow.radius), y: m(shadow.y))
+    }
+}
+
+/// Everything outside a rounded rectangle inset by `inset`, keeping an elevation shadow strictly outside its surface.
+private struct OuterShadowMask: Shape {
+    let cornerRadius: CGFloat
+    let inset: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        let inner = rect.insetBy(dx: inset, dy: inset)
+        if inner.width > 0, inner.height > 0 {
+            let r = min(cornerRadius, inner.width / 2, inner.height / 2)
+            path.addRoundedRect(in: inner, cornerSize: CGSize(width: r, height: r))
+        }
+        return path
     }
 }
 

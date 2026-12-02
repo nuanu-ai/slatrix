@@ -1743,6 +1743,56 @@ extension TimelineHostedTests {
         #expect(toolbar(harness) == nil)
     }
 
+    @Test("Live scrolling clears hover immediately and suppresses toolbar churn until momentum ends")
+    func liveScrollSuspendsHover() async throws {
+        let harness = Harness(messages: Self.actionable(0..<80), height: 560)
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 79") != nil }
+        let scrollView = try #require(harness.scrollView)
+        _ = try hover(harness, "Message 79")
+        #expect(toolbar(harness) != nil)
+
+        let mid = scrollView.convert(NSPoint(x: scrollView.bounds.midX, y: scrollView.bounds.midY), to: nil)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+        #expect(toolbar(harness) == nil)
+
+        for _ in 0..<6 {
+            harness.scroll(toTop: max(0, harness.clip.bounds.minY - 60))
+            scrollView.onPointer?(mid)
+            harness.layout()
+            #expect(toolbar(harness) == nil)
+        }
+
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+        scrollView.onPointer?(mid)
+        #expect(toolbar(harness) != nil)
+    }
+
+    @Test("Live window resize keeps visible message text views mounted and preserves text selection")
+    func liveResizePreservesVisibleCellsAndSelection() async throws {
+        let harness = Harness(messages: Self.messages(0..<80), width: 900, height: 640)
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 79") != nil }
+        let textView = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? MessageTextView }
+                .first { $0.string == "Message 79" })
+        let selection = NSRange(location: 0, length: 7)
+        harness.window.makeFirstResponder(textView)
+        textView.setSelectedRange(selection)
+
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: harness.window)
+        for width in stride(from: CGFloat(860), through: 560, by: -30) {
+            harness.window.setContentSize(NSSize(width: width, height: 640))
+            harness.layout()
+            #expect(textView.window === harness.window)
+            #expect(textView.selectedRange() == selection)
+        }
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: harness.window)
+        harness.layout()
+        #expect(textView.window === harness.window)
+        #expect(textView.selectedRange() == selection)
+    }
+
     @Test("In a wide pane the toolbar sits at the pane's right inset edge, however wide the pane")
     func toolbarAtColumnEdge() async throws {
         let harness = Harness(messages: Self.actionable(0..<30), width: 1_200, height: 560)
@@ -2580,6 +2630,27 @@ struct TimelinePointerTests {
         let compact = TimelineTableCoordinator.estimateHeight(
             for: entry, rowWidth: 600, metrics: m, compact: true, isThread: false)
         #expect(comfortable - compact >= 20)
+    }
+
+    @Test("TimelineScrollView forwards host window live-resize notifications and stops observing when detached")
+    func forwardsWindowLiveResize() {
+        let window = offscreenWindow(NSSize(width: 400, height: 300))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        let scrollView = TimelineScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        var states: [Bool] = []
+        scrollView.onLiveResize = { states.append($0) }
+        window.contentView = scrollView
+
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
+        window.contentView = nil
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+
+        #expect(states == [true, false, true, false])
     }
 }
 

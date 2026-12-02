@@ -77,7 +77,11 @@ struct NativeMessageBody: View {
         let colors = appearance.colors
         let flowSender = senderName != nil && Self.canFlowInlineSender(rendered)
         let fontSize = m.size(largeEmoji && rendered.isJumbomoji ? .largeTitle : role)
-        let namedRuns = MessageBodyRenderer.named(rendered.runs) { id in mentions.members.first { $0.id == id }?.name }
+        let hasMentions = rendered.runs.contains { $0.mention != nil }
+        let namedRuns =
+            hasMentions
+            ? MessageBodyRenderer.named(rendered.runs) { id in mentions.members.first { $0.id == id }?.name }
+            : rendered.runs
         let segments: [MessageBodySegment] =
             lineLimit == nil ? MessageBodySegment.split(namedRuns) : [.text(namedRuns)]
         let hasCodeCard = segments.contains {
@@ -89,11 +93,13 @@ struct NativeMessageBody: View {
             ? NSAttributedString(
                 string: " (edited)",
                 attributes: [
-                    .font: m.nsFont(.subheadline), .foregroundColor: NSColor(colors.textSecondary),
+                    .font: m.nsFont(.subheadline), .foregroundColor: colors.nsTextSecondary,
                 ]) : nil
         let palette = MentionPalette(
-            me: mentions.me, text: NSColor(colors.mentionText), fill: NSColor(colors.mentionFill),
-            ownText: NSColor(colors.mentionYouText), ownFill: NSColor(colors.mentionYouFill))
+            me: mentions.me, text: colors.nsMentionText, fill: colors.nsMentionFill,
+            ownText: colors.nsMentionYouText, ownFill: colors.nsMentionYouFill)
+        let bodyNS = textColor.map(NSColor.init) ?? colors.nsTextBody
+        let headingNS = textColor.map(NSColor.init) ?? colors.nsTextPrimary
         VStack(alignment: .leading, spacing: hasCodeCard ? m(6) : m.sp2) {
             if let senderName, !flowSender {
                 Button {
@@ -110,12 +116,12 @@ struct NativeMessageBody: View {
                 case .text(let runs):
                     NativeSelectableMessageText(
                         runs: runs,
-                        fontSize: fontSize, textColor: NSColor(textColor ?? colors.textBody),
-                        headingColor: NSColor(textColor ?? colors.textPrimary),
-                        quoteColor: NSColor(colors.textSecondary), linkColor: NSColor(colors.accent),
+                        fontSize: fontSize, textColor: bodyNS,
+                        headingColor: headingNS,
+                        quoteColor: colors.nsTextSecondary, linkColor: colors.nsAccent,
                         mentions: palette,
                         senderPrefix: isFirst && flowSender
-                            ? senderName.map { InlineSenderPrefix(name: $0, color: NSColor(colors.textPrimary)) }
+                            ? senderName.map { InlineSenderPrefix(name: $0, color: colors.nsTextPrimary) }
                             : nil,
                         onOpenSender: isFirst && flowSender ? onOpenSender : nil,
                         suffix: isLast ? editedSuffix : nil,

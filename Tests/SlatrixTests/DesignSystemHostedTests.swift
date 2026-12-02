@@ -490,4 +490,32 @@ struct DesignSystemHostedTests {
             pressed.brightnessComponent < hover.brightnessComponent - 0.01,
             "Expected pressed (\(pressed.brightnessComponent)) darker than hover (\(hover.brightnessComponent))")
     }
+
+    @Test("Elevation draws an outer drop shadow without filling a transparent surface interior")
+    func elevationShadowLeavesTransparentInteriorClear() throws {
+        let host = Host(
+            ZStack {
+                Color.white
+                Color.clear
+                    .frame(width: 80, height: 60)
+                    .elevation(.e2, cornerRadius: 10)
+            }
+            .frame(width: 160, height: 140),
+            size: CGSize(width: 160, height: 140))
+        defer { host.close() }
+        host.hosting.layoutSubtreeIfNeeded()
+        let image = try #require(host.hosting.bitmapImageRepForCachingDisplay(in: host.hosting.bounds))
+        host.hosting.cacheDisplay(in: host.hosting.bounds, to: image)
+        let scale = CGFloat(image.pixelsWide) / host.hosting.bounds.width
+        func brightness(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
+            try #require(image.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB))
+                .brightnessComponent
+        }
+        // Center of the clear 80×60 surface stays pure white (no black fill leaking inside the mask).
+        let center = try brightness(80, 70)
+        // Just below the surface's bottom edge (y = 70 + 30 = 100), the outer drop shadow darkens the white canvas.
+        let outsideShadow = try brightness(80, 104)
+        #expect(center > 0.99, "Expected transparent interior clear, got brightness \(center)")
+        #expect(outsideShadow < 0.97, "Expected visible outer shadow below surface, got brightness \(outsideShadow)")
+    }
 }

@@ -672,4 +672,43 @@ struct NativeMessageTextTests {
         #expect(String(highlighted.characters).count == large.count)
         #expect(elapsed < .seconds(2), "Syntax highlighting took \(elapsed)")
     }
+
+    @Test(
+        "Unconstrained sizing probes preserve a live message text view's container width and single-line sizing wraps accurately"
+    )
+    func unconstrainedProbePreservesLiveContainerWidth() throws {
+        let longText =
+            "Checking that unconstrained SwiftUI layout probes never clobber a live message text view column width."
+        let view = NativeSelectableMessageText(
+            runs: [MessageBodyRun(text: longText)],
+            fontSize: 14, textColor: .labelColor, linkColor: .linkColor,
+            menuCommands: { [] }, onOpenURL: { _ in })
+        let host = NSHostingView(rootView: view)
+        host.frame = NSRect(x: 0, y: 0, width: 240, height: 120)
+        host.layoutSubtreeIfNeeded()
+        func findTextView(in root: NSView) -> MessageTextView? {
+            if let tv = root as? MessageTextView { return tv }
+            for child in root.subviews { if let found = findTextView(in: child) { return found } }
+            return nil
+        }
+        let textView = try #require(findTextView(in: host))
+        let container = try #require(textView.textContainer)
+        #expect(abs(container.containerSize.width - 240) < 1)
+
+        // Probing intrinsic/unconstrained fittingSize passes proposal.width == nil; live width must remain intact.
+        _ = host.fittingSize
+        #expect(abs(container.containerSize.width - 240) < 1)
+
+        // Single-line messages stay one line across wider widths and still wrap once narrowed below their text width.
+        let short = NSHostingController(
+            rootView: NativeSelectableMessageText(
+                runs: [MessageBodyRun(text: "Short status update message")],
+                fontSize: 14, textColor: .labelColor, linkColor: .linkColor,
+                menuCommands: { [] }, onOpenURL: { _ in }))
+        let wide = short.sizeThatFits(in: CGSize(width: 600, height: 0)).height
+        let medium = short.sizeThatFits(in: CGSize(width: 360, height: 0)).height
+        let narrow = short.sizeThatFits(in: CGSize(width: 90, height: 0)).height
+        #expect(wide == medium)
+        #expect(narrow > wide)
+    }
 }

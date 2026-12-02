@@ -134,6 +134,43 @@ struct DesignTokenTests {
             ])
     }
 
+    @Test("Cached palettes match fresh AppColors and pre-resolved NSColor roles", arguments: ColorTheme.allCases)
+    func cachedPaletteMatchesFresh(theme: ColorTheme) throws {
+        for dark in [false, true] {
+            let accent = Self.blue(dark: dark)
+            for highContrast in [false, true] {
+                let fresh = AppColors(dark: dark, accent: accent, theme: theme, highContrast: highContrast)
+                let cached = AppColors.cached(dark: dark, accent: accent, theme: theme, highContrast: highContrast)
+                let colorRoles: [KeyPath<AppColors, Color>] = [
+                    \.accent, \.accentFill, \.mentionText, \.focusRing, \.destructive,
+                ]
+                for role in colorRoles {
+                    #expect(Self.sameColor(cached[keyPath: role], fresh[keyPath: role]))
+                }
+                let nsPairs: [(NSColor, Color)] = [
+                    (cached.nsTextPrimary, fresh.textPrimary),
+                    (cached.nsTextBody, fresh.textBody),
+                    (cached.nsTextSecondary, fresh.textSecondary),
+                    (cached.nsAccent, fresh.accent),
+                    (cached.nsMentionText, fresh.mentionText),
+                    (cached.nsMentionFill, fresh.mentionFill),
+                    (cached.nsMentionYouText, fresh.mentionYouText),
+                    (cached.nsMentionYouFill, fresh.mentionYouFill),
+                ]
+                for (nsColor, swiftColor) in nsPairs {
+                    #expect(Self.sameColor(Color(nsColor: nsColor), swiftColor))
+                }
+            }
+        }
+    }
+
+    private static func sameColor(_ a: Color, _ b: Color) -> Bool {
+        let ra = a.resolve(in: .init())
+        let rb = b.resolve(in: .init())
+        return abs(ra.red - rb.red) < 0.5 / 255 && abs(ra.green - rb.green) < 0.5 / 255
+            && abs(ra.blue - rb.blue) < 0.5 / 255 && abs(ra.opacity - rb.opacity) < 0.5 / 255
+    }
+
     /// The tokens' accent, fixed so the test doesn't follow the system blue from one macOS to the next.
     static func blue(dark: Bool) -> NSColor {
         dark
