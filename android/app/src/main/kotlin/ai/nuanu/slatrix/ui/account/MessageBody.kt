@@ -364,7 +364,7 @@ private const val Heading2Scale = 1.06f
 
 private sealed interface RenderedSegment {
     data class Rich(val groups: List<Pair<MessageBlock, List<Piece>>>) : RenderedSegment
-    data class CodeBlock(val code: String, val language: String?) : RenderedSegment
+    data class CodeBlock(val code: String, val language: String?, val links: List<CodeLink>) : RenderedSegment
 }
 
 /** A message's text as Slack shows it: formatting, links, mention pills, quotes, lists and code blocks. */
@@ -391,7 +391,7 @@ fun MessageBody(message: ConversationMessage, color: Color, me: String?, names: 
         MessageSegment.split(MessageBodyRenderer.named(message.runs, mentionNames)).map { segment ->
             when (segment) {
                 is MessageSegment.Rich -> RenderedSegment.Rich(groups(segment.runs))
-                is MessageSegment.CodeBlock -> RenderedSegment.CodeBlock(segment.code, segment.language)
+                is MessageSegment.CodeBlock -> RenderedSegment.CodeBlock(segment.code, segment.language, segment.links)
             }
         }
     }
@@ -408,8 +408,11 @@ fun MessageBody(message: ConversationMessage, color: Color, me: String?, names: 
             when (segment) {
                 is RenderedSegment.CodeBlock -> CodeBlockCard(
                     messageId = message.id,
+                    revision = message.runs,
+                    blockIndex = segIndex,
                     code = segment.code,
                     language = segment.language,
+                    links = segment.links,
                     baseStyle = textStyle,
                 )
                 is RenderedSegment.Rich -> segment.groups.forEachIndexed { groupIndex, (block, pieces) ->

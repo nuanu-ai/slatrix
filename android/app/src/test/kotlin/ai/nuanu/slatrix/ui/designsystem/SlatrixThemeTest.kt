@@ -128,6 +128,23 @@ class SlatrixThemeTest {
                         contrast(onFill.textSecondary, outHeaderBg) >= 4.5f)
                     assertTrue("$tag codeHeader label contrast=${contrast(colors.textSecondary, colors.codeHeader)}",
                         contrast(colors.textSecondary, colors.codeHeader) >= 4.5f)
+                    val headerOverWallpaper = colors.glassHeader.compositeOver(colors.wallpaper)
+                    val headerOverCanvas = colors.glassHeader.compositeOver(colors.canvas)
+                    val accentPeak = shimmerPeakColor(colors.accent)
+                    for ((surfName, bg) in listOf("glassHeader/wallpaper" to headerOverWallpaper, "glassHeader/canvas" to headerOverCanvas)) {
+                        val base = contrast(colors.accent, bg)
+                        val peak = contrast(accentPeak, bg)
+                        assertTrue("$tag shimmer typing $surfName peak=$peak base=$base", peak >= 4.5f && peak >= base - 0.01f)
+                    }
+                    val outSendBase = contrast(onFill.textSecondary.compositeOver(colors.accentFill), colors.accentFill)
+                    val outSendPeak = contrast(shimmerPeakColor(onFill.textSecondary).compositeOver(colors.accentFill), colors.accentFill)
+                    assertTrue("$tag shimmer outgoing Sending peak=$outSendPeak base=$outSendBase",
+                        outSendPeak >= 4.5f && outSendPeak >= outSendBase - 0.01f)
+                    val mediaBg = colors.mediaShade.compositeOver(Color(0xffc0c0c0))
+                    val mediaBase = contrast(colors.onMedia, mediaBg)
+                    val mediaPeak = contrast(shimmerPeakColor(colors.onMedia), mediaBg)
+                    assertTrue("$tag shimmer media Sending peak=$mediaPeak base=$mediaBase",
+                        mediaPeak >= 4.5f && mediaPeak >= mediaBase - 0.01f)
                     if (!highContrast && theme != AndroidTheme.MaterialYou) {
                         assertNotEquals("$tag body ink separates optically from primary headings",
                             colors.textPrimary.toArgb(), colors.textBody.toArgb())

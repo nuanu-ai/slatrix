@@ -120,18 +120,23 @@ object MessageBodyRenderer {
             else runs.add(Piece(normalized, style))
         }
 
-        /** A line break belongs to the line it ends, so a quote's or code block's lines stay one block. */
+        /** A line break belongs to the line it ends, so a quote's or list's lines stay one block. */
         fun newline(force: Boolean = false) {
             // A paragraph that opens a list item stays on its bullet's line.
             if (runs.lastOrNull()?.style?.marker == true) return
             trimEnd(spacesOnly = true)
             val tail = runs.lastOrNull() ?: return
-            if (force || last != '\n') append("\n", MessageRun("", block = tail.style.block.copy(heading = 0)), literal = true)
+            // A heading ends at its text, and a structural break after <pre> sits outside the code block.
+            val block = tail.style.block.copy(code = false, codeBlockId = 0, codeLanguage = null, heading = 0)
+            if (force || last != '\n') append("\n", MessageRun("", block = block), literal = true)
         }
 
         fun trimEnd(spacesOnly: Boolean = false) {
             while (runs.isNotEmpty()) {
-                val text = runs.last().text
+                val lastRun = runs.last()
+                // Preserve literal whitespace inside code blocks; only trim prose and synthetic block breaks.
+                if (lastRun.style.block.code && MessageTextStyle.Code in lastRun.style.styles) break
+                val text = lastRun.text
                 while (text.isNotEmpty() && (text.last() == ' ' || !spacesOnly && text.last() in "\n\r")) text.setLength(text.length - 1)
                 if (text.isEmpty()) runs.removeAt(runs.lastIndex) else break
             }
@@ -170,7 +175,7 @@ object MessageBodyRenderer {
                     }
                 }
                 "blockquote" -> next = next.copy(block = next.block.copy(quote = next.block.quote + 1))
-                "br" -> return newline(force = true)
+                "br" -> return if (style.block.code) append("\n", style, literal = true) else newline(force = true)
                 "hr" -> { newline(); append("—", style); return newline() }
                 "img" -> return node.attr("alt").takeIf { it.isNotEmpty() }?.let { append(it, style) } ?: Unit
                 "ul", "ol" -> return list(node, next, depth)
@@ -212,13 +217,15 @@ object MessageBodyRenderer {
             }
             for (raw in classes) {
                 for (token in raw.split(' ', '\t', '\n', '\r')) {
+                    val lower = token.lowercase()
                     val lang = when {
-                        token.startsWith("language-", ignoreCase = true) -> token.substring(9)
-                        token.startsWith("lang-", ignoreCase = true) -> token.substring(5)
+                        lower.startsWith("language-") -> lower.substring(9)
+                        lower.startsWith("lang-") -> lower.substring(5)
                         else -> continue
                     }
-                    val clean = lang.filter { it.isLetterOrDigit() || it in "_+#.-" }.take(24)
-                    if (clean.isNotEmpty()) return clean
+                    if (lang.length in 1..24 && lang.all { it in 'a'..'z' || it in '0'..'9' || it in "+#-._" }) {
+                        return lang
+                    }
                 }
             }
             return null

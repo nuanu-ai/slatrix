@@ -17,6 +17,8 @@ struct MessageBodyRendererTests {
             var quote: Int? = nil
             var list: Int? = nil
             var code: Bool? = nil
+            var language: String? = nil
+            var heading: Int? = nil
             var marker: Bool? = nil
         }
         var name: String
@@ -42,7 +44,9 @@ struct MessageBodyRendererTests {
                 text: run.text, style: style.isEmpty ? nil : style,
                 link: run.link?.absoluteString, mention: run.mention,
                 quote: run.block.quote == 0 ? nil : run.block.quote, list: run.block.list == 0 ? nil : run.block.list,
-                code: run.block.code ? true : nil, marker: run.marker ? true : nil)
+                code: run.block.code ? true : nil, language: run.block.codeLanguage,
+                heading: run.block.heading == 0 ? nil : run.block.heading,
+                marker: run.marker ? true : nil)
         }
         #expect(shown == spec.runs)
     }

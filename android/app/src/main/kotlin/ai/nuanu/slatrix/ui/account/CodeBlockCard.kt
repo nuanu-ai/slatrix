@@ -43,29 +43,35 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** An explicit hyperlink range inside a top-level code block. */
+internal data class CodeLink(val start: Int, val end: Int, val url: String)
+
 /** Segments rendered runs into inline rich content and top-level fenced code blocks so code cards stay distinct. */
 internal sealed interface MessageSegment {
     data class Rich(val runs: List<MessageRun>) : MessageSegment
-    data class CodeBlock(val code: String, val language: String?) : MessageSegment
+    data class CodeBlock(val code: String, val language: String?, val links: List<CodeLink> = emptyList()) : MessageSegment
 
     companion object {
         fun split(runs: List<MessageRun>): List<MessageSegment> {
             if (runs.none(::isTopLevelCode)) return if (runs.isEmpty()) emptyList() else listOf(Rich(runs))
             val segments = mutableListOf<MessageSegment>()
             val prose = mutableListOf<MessageRun>()
-            val codeText = StringBuilder()
-            var codeLanguage: String? = null
+            val codeRuns = mutableListOf<MessageRun>()
             var currentBlockId: Int? = null
+            var codeLanguage: String? = null
 
             fun flushProse(stripTrailing: Boolean) {
                 if (prose.isEmpty()) return
@@ -85,21 +91,30 @@ internal sealed interface MessageSegment {
 
             fun flushCode() {
                 if (currentBlockId == null) return
-                val raw = codeText.toString()
+                val captured = codeRuns.toList()
                 val lang = codeLanguage
                 currentBlockId = null
-                codeText.setLength(0)
+                codeRuns.clear()
                 codeLanguage = null
-                if (raw.isNotEmpty()) segments += CodeBlock(raw, lang)
+                if (captured.isEmpty()) return
+                // If a code block contains explicit mentions, keep it on the rich renderer so mention pills stay interactive.
+                if (captured.any { it.mention != null }) {
+                    segments += Rich(captured)
+                    return
+                }
+                val text = StringBuilder()
+                val links = mutableListOf<CodeLink>()
+                for (run in captured) {
+                    val start = text.length
+                    text.append(run.text)
+                    val end = text.length
+                    if (run.link != null && end > start) links += CodeLink(start, end, run.link)
+                }
+                if (text.isNotEmpty()) segments += CodeBlock(text.toString(), lang, links)
             }
 
             for (run in runs) {
                 if (isTopLevelCode(run)) {
-                    // Synthetic block-end newlines emitted by MessageBodyRenderer carry no Code style.
-                    if (MessageTextStyle.Code !in run.styles && run.text == "\n") {
-                        flushCode()
-                        continue
-                    }
                     val id = run.block.codeBlockId
                     if (currentBlockId == null) {
                         flushProse(stripTrailing = true)
@@ -110,7 +125,7 @@ internal sealed interface MessageSegment {
                         currentBlockId = id
                         codeLanguage = run.block.codeLanguage
                     }
-                    codeText.append(run.text)
+                    codeRuns += run
                 } else {
                     flushCode()
                     prose += run
@@ -122,7 +137,8 @@ internal sealed interface MessageSegment {
         }
 
         private fun isTopLevelCode(run: MessageRun): Boolean =
-            run.block.code && run.block.quote == 0 && run.block.list == 0
+            run.block.code && (run.block.codeBlockId > 0 || MessageTextStyle.Code in run.styles) &&
+                run.block.quote == 0 && run.block.list == 0
     }
 }
 
@@ -143,9 +159,19 @@ internal object CodeSyntaxHighlighter {
         "ps1", "py", "python", "r", "rb", "ruby", "sh", "shell", "toml", "yaml", "yml", "zsh",
     )
 
-    fun highlight(code: String, language: String?, colors: AppColors): AnnotatedString {
+    /** Languages where double-slash and slash-star are operators or file globs rather than C-style comments. */
+    private val hashOnlyCommentLanguages = hashCommentLanguages - "nix"
+
+    fun highlight(
+        code: String,
+        language: String?,
+        colors: AppColors,
+        links: List<CodeLink> = emptyList(),
+    ): AnnotatedString {
         if (code.isEmpty()) return AnnotatedString("")
-        val allowHashComments = language?.lowercase() in hashCommentLanguages
+        val normalizedLanguage = language?.lowercase()
+        val allowHashComments = normalizedLanguage in hashCommentLanguages
+        val allowCComments = normalizedLanguage == null || normalizedLanguage !in hashOnlyCommentLanguages
         val keywordWeight = if (colors.underlineLinks) FontWeight.SemiBold else null
         return buildAnnotatedString {
             val length = code.length
@@ -164,8 +190,8 @@ internal object CodeSyntaxHighlighter {
                 val c = code[cursor]
                 val next = cursor + 1
 
-                // Line comments: // ... or language-scoped # ...
-                val isSlashComment = c == '/' && next < length && code[next] == '/'
+                // Line comments: // ... (C-family) or language-scoped # ...
+                val isSlashComment = allowCComments && c == '/' && next < length && code[next] == '/'
                 val isHashComment = allowHashComments && c == '#' &&
                     (cursor == 0 || code[cursor - 1].let { it == '\n' || it == ' ' || it == '\t' })
                 if (isSlashComment || isHashComment) {
@@ -178,8 +204,8 @@ internal object CodeSyntaxHighlighter {
                     continue
                 }
 
-                // Block comments: /* ... */
-                if (c == '/' && next < length && code[next] == '*') {
+                // Block comments: /* ... */ (C-family and Nix; disabled for shell globs and Python).
+                if (allowCComments && c == '/' && next < length && code[next] == '*') {
                     flushPlain(cursor)
                     val start = cursor
                     cursor = next + 1
@@ -250,6 +276,18 @@ internal object CodeSyntaxHighlighter {
                 cursor = next
             }
             flushPlain(length)
+
+            val linkStyle = TextLinkStyles(
+                SpanStyle(
+                    color = colors.accent,
+                    textDecoration = TextDecoration.Underline,
+                ),
+            )
+            for (link in links) {
+                val start = link.start.coerceIn(0, length)
+                val end = link.end.coerceIn(0, length)
+                if (end > start) addLink(LinkAnnotation.Url(link.url, linkStyle), start, end)
+            }
         }
     }
 
@@ -260,17 +298,20 @@ internal object CodeSyntaxHighlighter {
 @Composable
 internal fun CodeBlockCard(
     messageId: String,
+    revision: Any,
+    blockIndex: Int,
     code: String,
     language: String?,
     baseStyle: TextStyle,
     modifier: Modifier = Modifier,
+    links: List<CodeLink> = emptyList(),
 ) {
     val colors = SlatrixTheme.colors
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    var copied by remember(messageId, code) { mutableStateOf(false) }
+    var copied by remember(messageId, revision, blockIndex, language, code) { mutableStateOf(false) }
 
-    LaunchedEffect(copied, messageId, code) {
+    LaunchedEffect(copied, messageId, revision, blockIndex, language, code) {
         if (copied) {
             delay(UiMetrics.CodeCopyResetMillis)
             copied = false
@@ -278,8 +319,8 @@ internal fun CodeBlockCard(
     }
 
     val displayCode = remember(code) { if (code.endsWith('\n')) code.dropLast(1) else code }
-    val highlighted = remember(displayCode, language, colors) {
-        CodeSyntaxHighlighter.highlight(displayCode, language, colors)
+    val highlighted = remember(displayCode, language, colors, links) {
+        CodeSyntaxHighlighter.highlight(displayCode, language, colors, links)
     }
     val codeStyle = baseStyle.copy(
         fontFamily = FontFamily.Monospace,

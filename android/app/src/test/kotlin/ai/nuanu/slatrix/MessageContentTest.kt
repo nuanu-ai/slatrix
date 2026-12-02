@@ -24,7 +24,14 @@ import org.robolectric.Shadows.shadowOf
 import java.io.File
 import androidx.test.core.app.ApplicationProvider
 import android.net.Uri
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.Density
 import androidx.core.content.FileProvider
 import ai.nuanu.slatrix.core.ComposerState
 import ai.nuanu.slatrix.core.ConversationMessage
@@ -52,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -552,30 +560,80 @@ class MessageContentTest {
     }
 
     // capability: message.rich-text
-    @Test fun codeBlocksRenderLanguageCardsWithSyntaxTintingAndStableCopy() {
+    @Test fun codeBlocksRenderLanguageCardsWithSyntaxTintingClipboardCopyAndEditReset() {
         val snippet = "fun greet(name: String) = \"hi\" // 42"
-        val incoming = message(
-            "code",
-            html = "<pre><code class=\"language-kotlin\">$snippet</code></pre>" +
-                "<pre><code class=\"language-python\"># note\nx = 1</code></pre>",
+        val editable = mutableStateOf(
+            message(
+                "code",
+                html = "<pre><code class=\"language-kotlin\">$snippet</code></pre>" +
+                    "<pre><code class=\"language-sh\">open <a href=\"https://example.org/docs\">docs</a></code></pre>",
+            ),
         )
-        val outgoing = message("own", html = "<pre><code class=\"language-sh\">echo ok</code></pre>")
+        val outgoing = message("own", html = "<pre><code class=\"language-python\"># note\nx = 1</code></pre>")
             .copy(own = true, senderId = "@me:example.org", senderName = "Me")
-        show(incoming, outgoing)
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, ConversationState(listOf(editable.value, outgoing), loading = false, hasMore = false,
+                    ownUserId = "@me:example.org"), ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {})
+            }
+        }
 
         compose.onNodeWithText("kotlin", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithText("python", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithText("sh", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("python", useUnmergedTree = true).assertIsDisplayed()
 
         val rendered = compose.onNodeWithText(snippet, useUnmergedTree = true).text()
         assertTrue("Syntax highlighter tints keywords, types, strings, and comments", rendered.spanStyles.size >= 4)
 
-        val beforeHeight = compose.onNodeWithText(snippet, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
-        val copyButton = compose.onAllNodes(hasContentDescription("Copy code"), useUnmergedTree = true)[0]
+        val linkedBlock = compose.onNodeWithText("open docs", useUnmergedTree = true).text()
+        val urls = linkedBlock.getLinkAnnotations(0, linkedBlock.length).filter { it.item is LinkAnnotation.Url }
+        assertEquals(listOf("https://example.org/docs"), urls.map { (it.item as LinkAnnotation.Url).url })
+
+        val copyButton = compose.onNode(hasContentDescription("Copy code") and hasAnySibling(hasText("kotlin")), useUnmergedTree = true)
         copyButton.performClick()
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("Copied code") and hasAnySibling(hasText("kotlin")), useUnmergedTree = true).assertIsDisplayed()
+        val clipboard = ApplicationProvider.getApplicationContext<Context>().getSystemService(ClipboardManager::class.java)
+        assertEquals(snippet, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+        // Editing the message to prepend another block with identical code must reset Copied instead of migrating it.
+        compose.runOnIdle {
+            editable.value = message(
+                "code",
+                html = "<pre><code class=\"language-python\">$snippet</code></pre>" +
+                    "<pre><code class=\"language-kotlin\">$snippet</code></pre>",
+            ).copy(edited = true)
+        }
+        compose.waitForIdle()
+        compose.onAllNodes(hasContentDescription("Copied code"), useUnmergedTree = true).let { nodes ->
+            assertEquals("Editing a message clears stale Copied state across cards", 0, nodes.fetchSemanticsNodes().size)
+        }
+    }
+
+    // capability: message.rich-text
+    @Test fun codeBlockHeaderAndCardHeightStayFixedAtNarrowWidthWithLargeFontOnCopy() {
+        val snippet = "val answer = 42"
+        val msg = message("narrow", html = "<pre><code class=\"language-typescript-configuration\">$snippet</code></pre>")
+        compose.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale = 1.4f)) {
+                SlatrixTheme {
+                    Box(Modifier.width(200.dp).testTag("narrowCodeCard")) {
+                        ai.nuanu.slatrix.ui.account.MessageBody(msg, SlatrixTheme.colors.textBody, null, emptyMap())
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val beforeCard = compose.onNodeWithTag("narrowCodeCard").fetchSemanticsNode().boundsInRoot
+        val beforeLang = compose.onNodeWithText("typescript-configuration", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithContentDescription("Copy code", useUnmergedTree = true).performClick()
+        compose.waitForIdle()
         compose.onNodeWithContentDescription("Copied code", useUnmergedTree = true).assertIsDisplayed()
-        val afterHeight = compose.onNodeWithText(snippet, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
-        assertEquals("Toggling Copy -> Copied must not shift code block height", beforeHeight, afterHeight, 0.5f)
+        val afterCard = compose.onNodeWithTag("narrowCodeCard").fetchSemanticsNode().boundsInRoot
+        val afterLang = compose.onNodeWithText("typescript-configuration", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals("Narrow code card height must stay identical on Copy -> Copied", beforeCard.height, afterCard.height, 0.5f)
+        assertEquals("Language label header height must stay single-line on Copy -> Copied", beforeLang.height, afterLang.height, 0.5f)
     }
 
     private fun message(body: String, html: String? = null) = ConversationMessage(body, "\$$body", "@mira:example.org", "Mira", body,

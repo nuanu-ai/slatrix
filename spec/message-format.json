@@ -66,7 +66,7 @@
       "name": "A heading is a bold line",
       "body": "Title text",
       "html": "<h3>Title</h3><p>text</p>",
-      "runs": [{ "text": "Title", "style": ["bold"] }, { "text": "\ntext" }]
+      "runs": [{ "text": "Title", "style": ["bold"], "heading": 3 }, { "text": "\ntext" }]
     },
     {
       "name": "A rule is a line of its own",
@@ -78,7 +78,19 @@
       "name": "A code block keeps its spaces and line breaks",
       "body": "let x = 1",
       "html": "<pre><code class=\"language-swift\">let x = 1\n    let y = 2</code></pre>",
-      "runs": [{ "text": "let x = 1\n    let y = 2", "style": ["code"], "code": true }]
+      "runs": [{ "text": "let x = 1\n    let y = 2", "style": ["code"], "code": true, "language": "swift" }]
+    },
+    {
+      "name": "A code block accepts lang- and lowercases valid hints",
+      "body": "x",
+      "html": "<pre class=\"lang-C#\"><code>x</code></pre>",
+      "runs": [{ "text": "x", "style": ["code"], "code": true, "language": "c#" }]
+    },
+    {
+      "name": "A code block ignores invalid language hints",
+      "body": "y",
+      "html": "<pre><code class=\"language-bad!tag\">y</code></pre>",
+      "runs": [{ "text": "y", "style": ["code"], "code": true }]
     },
     {
       "name": "Text after a code block starts below it",

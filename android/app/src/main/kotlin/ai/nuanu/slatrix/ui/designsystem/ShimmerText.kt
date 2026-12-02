@@ -26,7 +26,9 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,8 +36,9 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * Quiet live status text with an optional breathing dot and a subtle specular sheen swept inside the draw phase.
- * The base text always renders at full WCAG contrast; when reduced motion is active no infinite animation runs.
+ * Quiet live status text with an optional breathing dot and a contrast-preserving specular sheen swept inside
+ * the draw phase. Light glyphs brighten toward white and dark glyphs deepen toward black so contrast never drops
+ * below the base text color on any theme or surface; when reduced motion is active no infinite animation runs.
  */
 @Composable
 fun ShimmerText(
@@ -48,7 +51,7 @@ fun ShimmerText(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val reduced = scope.coroutineContext.isMotionReduced(context)
-    val sheen = SlatrixTheme.colors.onAccent.copy(alpha = ShimmerSheenAlpha)
+    val sheen = remember(color) { shimmerSheenColor(color) }
     val phase: State<Float> = if (reduced) {
         remember { mutableFloatStateOf(0f) }
     } else {
@@ -123,8 +126,21 @@ fun ShimmerText(
     }
 }
 
+/** Moves light glyphs toward white and dark glyphs toward black so [BlendMode.SrcAtop] strictly preserves or raises WCAG contrast. */
+internal fun shimmerSheenColor(base: Color): Color =
+    if (base.luminance() >= ShimmerLightGlyphThreshold) Color.White.copy(alpha = ShimmerLightSheenAlpha)
+    else Color.Black.copy(alpha = ShimmerDarkSheenAlpha)
+
+/** The effective glyph color at the center of the shimmer sweep when composited onto [base]. */
+internal fun shimmerPeakColor(base: Color): Color {
+    val peakRgb = shimmerSheenColor(base).compositeOver(base.copy(alpha = 1f))
+    return peakRgb.copy(alpha = base.alpha)
+}
+
 private const val ShimmerCycleMillis = 1_800
-private const val ShimmerSheenAlpha = 0.42f
+private const val ShimmerLightGlyphThreshold = 0.35f
+private const val ShimmerLightSheenAlpha = 0.50f
+private const val ShimmerDarkSheenAlpha = 0.42f
 private const val ShimmerBandShare = 0.36f
 private const val DotMinAlpha = 0.48f
 private const val DotMaxAlpha = 1f
