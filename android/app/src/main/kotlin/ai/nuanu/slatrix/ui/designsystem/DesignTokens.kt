@@ -22,7 +22,7 @@ object DesignTokens {
     private fun neutralColors(dark: Boolean): Map<String, Color> = if (dark) {
         mapOf(
             "textPrimary" to Color(0xfff1f2f4),
-            "textBody" to Color(0xfff1f2f4),
+            "textBody" to Color(0xffdcdde2),
             "textSecondary" to Color(0xffaeb1b9),
             "textTertiary" to Color(0xff9a9da5),
             "canvas" to Color(0xff0f1012),
@@ -70,7 +70,7 @@ object DesignTokens {
     } else {
         mapOf(
             "textPrimary" to Color(0xff0f1115),
-            "textBody" to Color(0xff0f1115),
+            "textBody" to Color(0xff23252b),
             "textSecondary" to Color(0xff555961),
             "textTertiary" to Color(0xff696d75),
             "canvas" to Color(0xffffffff),
@@ -120,7 +120,7 @@ object DesignTokens {
     private fun sandOverrides(dark: Boolean): Map<String, Color> = if (dark) {
         mapOf(
             "textPrimary" to Color(0xfff3eee7),
-            "textBody" to Color(0xfff3eee7),
+            "textBody" to Color(0xffddd7ce),
             "textSecondary" to Color(0xffb8afa3),
             "textTertiary" to Color(0xffa69c90),
             "canvas" to Color(0xff161411),
@@ -153,7 +153,7 @@ object DesignTokens {
     } else {
         mapOf(
             "textPrimary" to Color(0xff231f1a),
-            "textBody" to Color(0xff231f1a),
+            "textBody" to Color(0xff312c25),
             "textSecondary" to Color(0xff5b5247),
             "textTertiary" to Color(0xff685e53),
             "canvas" to Color(0xfffdfbf7),
@@ -188,7 +188,7 @@ object DesignTokens {
     private fun aubergineOverrides(dark: Boolean): Map<String, Color> = if (dark) {
         mapOf(
             "textPrimary" to Color(0xfff3eff5),
-            "textBody" to Color(0xfff3eff5),
+            "textBody" to Color(0xffded7e3),
             "textSecondary" to Color(0xffb8adc0),
             "textTertiary" to Color(0xffa699af),
             "canvas" to Color(0xff120f15),
@@ -221,7 +221,7 @@ object DesignTokens {
     } else {
         mapOf(
             "textPrimary" to Color(0xff1a111d),
-            "textBody" to Color(0xff1a111d),
+            "textBody" to Color(0xff2b1f30),
             "textSecondary" to Color(0xff594b5f),
             "textTertiary" to Color(0xff695a70),
             "canvas" to Color(0xfffdfbfe),
@@ -256,7 +256,7 @@ object DesignTokens {
     private fun jadeOverrides(dark: Boolean): Map<String, Color> = if (dark) {
         mapOf(
             "textPrimary" to Color(0xffeef4f1),
-            "textBody" to Color(0xffeef4f1),
+            "textBody" to Color(0xffd7e2dc),
             "textSecondary" to Color(0xffa9bcb5),
             "textTertiary" to Color(0xff96aba3),
             "canvas" to Color(0xff0e1412),
@@ -289,7 +289,7 @@ object DesignTokens {
     } else {
         mapOf(
             "textPrimary" to Color(0xff0f1916),
-            "textBody" to Color(0xff0f1916),
+            "textBody" to Color(0xff1f2d28),
             "textSecondary" to Color(0xff475c54),
             "textTertiary" to Color(0xff556b63),
             "canvas" to Color(0xfffcfefd),
@@ -324,7 +324,7 @@ object DesignTokens {
     private fun oceanOverrides(dark: Boolean): Map<String, Color> = if (dark) {
         mapOf(
             "textPrimary" to Color(0xffedf3f9),
-            "textBody" to Color(0xffedf3f9),
+            "textBody" to Color(0xffd6e0ea),
             "textSecondary" to Color(0xffa8b9cc),
             "textTertiary" to Color(0xff95a9bf),
             "canvas" to Color(0xff0d131b),
@@ -357,7 +357,7 @@ object DesignTokens {
     } else {
         mapOf(
             "textPrimary" to Color(0xff0d1621),
-            "textBody" to Color(0xff0d1621),
+            "textBody" to Color(0xff1e2a38),
             "textSecondary" to Color(0xff47596b),
             "textTertiary" to Color(0xff54687c),
             "canvas" to Color(0xfffbfdff),

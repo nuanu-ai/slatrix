@@ -106,6 +106,53 @@ class SlatrixThemeTest {
                         contrast(onFill.textBody, outCodeBg) >= 4.5f)
                     assertTrue("$tag outgoing inlineCode stays at least as legible as accentFill",
                         contrast(onFill.textBody, outCodeBg) >= contrast(colors.onAccent, colors.accentFill) - 0.01f)
+                    assertTrue("$tag quoteText/bubbleIn=${contrast(colors.quoteText, colors.bubbleIn)}",
+                        contrast(colors.quoteText, colors.bubbleIn) >= 4.5f)
+                    assertTrue("$tag outgoing quoteText/accentFill=${contrast(onFill.quoteText, colors.accentFill)}",
+                        contrast(onFill.quoteText, colors.accentFill) >= 4.5f)
+                    for ((tokenName, syntaxColor) in listOf(
+                        "syntaxKeyword" to colors.syntaxKeyword,
+                        "syntaxType" to colors.syntaxType,
+                        "syntaxString" to colors.syntaxString,
+                        "syntaxNumber" to colors.syntaxNumber,
+                        "syntaxComment" to colors.syntaxComment,
+                    )) {
+                        val ratio = contrast(syntaxColor, colors.codeCard)
+                        assertTrue("$tag $tokenName/codeCard=$ratio", ratio >= 4.5f)
+                    }
+                    val outCardBg = onFill.codeCard.compositeOver(colors.accentFill)
+                    val outHeaderBg = onFill.codeHeader.compositeOver(colors.accentFill)
+                    assertTrue("$tag outgoing codeCard comment contrast=${contrast(onFill.syntaxComment, outCardBg)}",
+                        contrast(onFill.syntaxComment, outCardBg) >= 4.5f)
+                    assertTrue("$tag outgoing codeHeader label contrast=${contrast(onFill.textSecondary, outHeaderBg)}",
+                        contrast(onFill.textSecondary, outHeaderBg) >= 4.5f)
+                    assertTrue("$tag codeHeader label contrast=${contrast(colors.textSecondary, colors.codeHeader)}",
+                        contrast(colors.textSecondary, colors.codeHeader) >= 4.5f)
+                    val headerOverWallpaper = colors.glassHeader.compositeOver(colors.wallpaper)
+                    val headerOverCanvas = colors.glassHeader.compositeOver(colors.canvas)
+                    val accentPeak = shimmerPeakColor(colors.accent)
+                    for ((surfName, bg) in listOf("glassHeader/wallpaper" to headerOverWallpaper, "glassHeader/canvas" to headerOverCanvas)) {
+                        val base = contrast(colors.accent, bg)
+                        val peak = contrast(accentPeak, bg)
+                        assertTrue("$tag shimmer typing $surfName peak=$peak base=$base", peak >= 4.5f && peak >= base - 0.01f)
+                    }
+                    val outSendBase = contrast(onFill.textSecondary.compositeOver(colors.accentFill), colors.accentFill)
+                    val outSendPeak = contrast(shimmerPeakColor(onFill.textSecondary).compositeOver(colors.accentFill), colors.accentFill)
+                    assertTrue("$tag shimmer outgoing Sending peak=$outSendPeak base=$outSendBase",
+                        outSendPeak >= 4.5f && outSendPeak >= outSendBase - 0.01f)
+                    val mediaBg = colors.mediaShade.compositeOver(Color(0xffc0c0c0))
+                    val mediaBase = contrast(colors.onMedia, mediaBg)
+                    val mediaPeak = contrast(shimmerPeakColor(colors.onMedia), mediaBg)
+                    assertTrue("$tag shimmer media Sending peak=$mediaPeak base=$mediaBase",
+                        mediaPeak >= 4.5f && mediaPeak >= mediaBase - 0.01f)
+                    if (!highContrast && theme != AndroidTheme.MaterialYou) {
+                        assertNotEquals("$tag body ink separates optically from primary headings",
+                            colors.textPrimary.toArgb(), colors.textBody.toArgb())
+                    }
+                    if (highContrast) {
+                        assertEquals("$tag high contrast aligns body ink with primary",
+                            colors.textPrimary.toArgb(), colors.textBody.toArgb())
+                    }
                     assertTrue("$tag destructive/canvas", contrast(colors.destructive, colors.canvas) >= 4.5f)
                     val chipBg = colors.dateChip.compositeOver(colors.wallpaper)
                     assertTrue("$tag onDateChip/dateChip", contrast(colors.onDateChip, chipBg) >= 4.5f)

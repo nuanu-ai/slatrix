@@ -18,6 +18,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -223,8 +224,14 @@ fun MessageComposer(placeholder: String, composer: ComposerState, onDraft: (Stri
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (!expanded) attach?.let { Box(Modifier.padding(start = UiMetrics.GapTiny)) { AttachButton { attaching = true } } }
+            val fieldBorder by animateColorAsState(
+                targetValue = if (focused) colors.accent else colors.border,
+                animationSpec = Motion.gentle(),
+                label = "composerBorder",
+            )
             Box(Modifier.weight(1f).padding(horizontal = UiMetrics.GapTiny)
-                .background(colors.raised, MaterialTheme.shapes.extraLarge)) { ReceiveKeyboardMedia(attach) {
+                .background(colors.raised, MaterialTheme.shapes.extraLarge)
+                .border(UiMetrics.Divider, fieldBorder, MaterialTheme.shapes.extraLarge)) { ReceiveKeyboardMedia(attach) {
                 BasicTextField(shown, { next ->
                     val left = ComposerStyles.blockLeft(composer.styles, composer.typing, shown.text, next.text, shown.selection.min)
                         .takeIf { shown.selection.collapsed && onFormat != null }

@@ -17,6 +17,7 @@ import ai.nuanu.slatrix.core.ThreadOrigin
 import ai.nuanu.slatrix.ui.designsystem.Motion
 import ai.nuanu.slatrix.ui.designsystem.isMotionReduced
 import ai.nuanu.slatrix.ui.designsystem.ReadTicks
+import ai.nuanu.slatrix.ui.designsystem.ShimmerText
 import ai.nuanu.slatrix.ui.designsystem.OnAccentFill
 import ai.nuanu.slatrix.ui.designsystem.bubble
 import ai.nuanu.slatrix.ui.designsystem.bubbleShape
@@ -652,8 +653,18 @@ private fun ChatHeader(room: RoomSummary, thread: Boolean, typing: List<String>,
                 Text(if (thread) "Thread" else room.name, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 subtitle?.let {
-                    Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium,
-                        color = if (typing.isNotEmpty()) colors.accent else colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (typing.isNotEmpty()) {
+                        ShimmerText(
+                            text = it,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.accent,
+                            showDot = true,
+                        )
+                    } else {
+                        Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -762,6 +773,7 @@ private fun DayDividerRow(timestamp: Long) {
     val label = remember(timestamp) { dayLabel(timestamp) }
     Box(Modifier.fillMaxWidth().padding(vertical = UiMetrics.GapSmall), contentAlignment = Alignment.Center) {
         Text(label, Modifier.clip(CircleShape).background(colors.dateChip)
+            .border(UiMetrics.Divider, colors.glassEdge, CircleShape)
             .padding(horizontal = UiMetrics.GapMedium, vertical = UiMetrics.GapTiny),
             style = MaterialTheme.typography.labelMedium, color = colors.onDateChip)
     }
@@ -903,11 +915,19 @@ private fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, aft
             } else null
             val time = @Composable { color: Color ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(when (message.sendState) {
-                        MessageSendState.Sent -> remember(message.timestamp) { timeLabel(message.timestamp) }
-                        MessageSendState.Sending -> "Sending…"
-                        MessageSendState.Failed -> "Not sent"
-                    }, style = MaterialTheme.typography.labelSmall, maxLines = 1, color = color)
+                    if (message.sendState == MessageSendState.Sending) {
+                        ShimmerText(
+                            text = "Sending…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = color,
+                        )
+                    } else {
+                        Text(when (message.sendState) {
+                            MessageSendState.Sent -> remember(message.timestamp) { timeLabel(message.timestamp) }
+                            MessageSendState.Sending -> "Sending…"
+                            MessageSendState.Failed -> "Not sent"
+                        }, style = MaterialTheme.typography.labelSmall, maxLines = 1, color = color)
+                    }
                     if (own && message.sendState == MessageSendState.Sent)
                         ReadTicks(message.seen, color, Modifier.padding(start = UiMetrics.TicksGap))
                 }

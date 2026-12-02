@@ -9,7 +9,14 @@ import org.jsoup.nodes.TextNode
 enum class MessageTextStyle { Bold, Italic, Strike, Code, Underline }
 
 /** Where a run sits among a message's blocks, which the row indents and decorates. */
-data class MessageBlock(val quote: Int = 0, val list: Int = 0, val code: Boolean = false)
+data class MessageBlock(
+    val quote: Int = 0,
+    val list: Int = 0,
+    val code: Boolean = false,
+    val codeBlockId: Int = 0,
+    val codeLanguage: String? = null,
+    val heading: Int = 0,
+)
 
 data class MessageRun(
     val text: String,
@@ -91,6 +98,7 @@ object MessageBodyRenderer {
         val runs = mutableListOf<Piece>()
         private var output = 0
         private var visited = 0
+        private var nextCodeBlockId = 0
         private val last: Char? get() = runs.lastOrNull()?.text?.lastOrNull()
 
         fun append(value: String, style: MessageRun, literal: Boolean = false) {
@@ -112,18 +120,23 @@ object MessageBodyRenderer {
             else runs.add(Piece(normalized, style))
         }
 
-        /** A line break belongs to the line it ends, so a quote's or code block's lines stay one block. */
+        /** A line break belongs to the line it ends, so a quote's or list's lines stay one block. */
         fun newline(force: Boolean = false) {
             // A paragraph that opens a list item stays on its bullet's line.
             if (runs.lastOrNull()?.style?.marker == true) return
             trimEnd(spacesOnly = true)
             val tail = runs.lastOrNull() ?: return
-            if (force || last != '\n') append("\n", MessageRun("", block = tail.style.block), literal = true)
+            // A heading ends at its text, and a structural break after <pre> sits outside the code block.
+            val block = tail.style.block.copy(code = false, codeBlockId = 0, codeLanguage = null, heading = 0)
+            if (force || last != '\n') append("\n", MessageRun("", block = block), literal = true)
         }
 
         fun trimEnd(spacesOnly: Boolean = false) {
             while (runs.isNotEmpty()) {
-                val text = runs.last().text
+                val lastRun = runs.last()
+                // Preserve literal whitespace inside code blocks; only trim prose and synthetic block breaks.
+                if (lastRun.style.block.code && MessageTextStyle.Code in lastRun.style.styles) break
+                val text = lastRun.text
                 while (text.isNotEmpty() && (text.last() == ' ' || !spacesOnly && text.last() in "\n\r")) text.setLength(text.length - 1)
                 if (text.isEmpty()) runs.removeAt(runs.lastIndex) else break
             }
@@ -145,7 +158,9 @@ object MessageBodyRenderer {
                 "s", "strike", "del" -> next = next.styled(MessageTextStyle.Strike)
                 "u" -> next = next.styled(MessageTextStyle.Underline)
                 "code", "tt" -> next = next.styled(MessageTextStyle.Code)
-                "pre" -> next = next.styled(MessageTextStyle.Code).copy(block = next.block.copy(code = true))
+                "pre" -> next = next.styled(MessageTextStyle.Code).copy(
+                    block = next.block.copy(code = true, codeBlockId = ++nextCodeBlockId, codeLanguage = extractCodeLanguage(node))
+                )
                 "a" -> {
                     val link = safeLink(node.attr("href"))
                     val id = link?.let(ComposerFormat::mentionedUser)
@@ -160,7 +175,7 @@ object MessageBodyRenderer {
                     }
                 }
                 "blockquote" -> next = next.copy(block = next.block.copy(quote = next.block.quote + 1))
-                "br" -> return newline(force = true)
+                "br" -> return if (style.block.code) append("\n", style, literal = true) else newline(force = true)
                 "hr" -> { newline(); append("—", style); return newline() }
                 "img" -> return node.attr("alt").takeIf { it.isNotEmpty() }?.let { append(it, style) } ?: Unit
                 "ul", "ol" -> return list(node, next, depth)
@@ -169,7 +184,11 @@ object MessageBodyRenderer {
             }
             val block = name in blocks
             if (block) newline()
-            if (name in headings || name == "th") next = next.styled(MessageTextStyle.Bold)
+            if (name in headings) {
+                next = next.styled(MessageTextStyle.Bold).copy(block = next.block.copy(heading = name.substring(1).toIntOrNull() ?: 0))
+            } else if (name == "th") {
+                next = next.styled(MessageTextStyle.Bold)
+            }
             for (child in node.childNodes()) walk(child, next, depth + 1)
             if (name == "td" || name == "th") append("\t", MessageRun(""), literal = true)
             if (block) newline()
@@ -189,6 +208,27 @@ object MessageBodyRenderer {
                 number++
             }
             newline()
+        }
+
+        private fun extractCodeLanguage(node: Element): String? {
+            val classes = buildList {
+                add(node.attr("class"))
+                node.children().firstOrNull { it.normalName() == "code" }?.attr("class")?.let(::add)
+            }
+            for (raw in classes) {
+                for (token in raw.split(' ', '\t', '\n', '\r')) {
+                    val lower = token.lowercase()
+                    val lang = when {
+                        lower.startsWith("language-") -> lower.substring(9)
+                        lower.startsWith("lang-") -> lower.substring(5)
+                        else -> continue
+                    }
+                    if (lang.length in 1..24 && lang.all { it in 'a'..'z' || it in '0'..'9' || it in "+#-._" }) {
+                        return lang
+                    }
+                }
+            }
+            return null
         }
 
         private fun MessageRun.styled(style: MessageTextStyle) = copy(styles = styles + style)
