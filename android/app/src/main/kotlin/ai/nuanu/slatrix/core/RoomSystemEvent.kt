@@ -37,9 +37,13 @@ data class RoomSystemEvent(
     /** Inline segments matching `spec/system-events.json`; returns null in direct messages. */
     fun segments(isDirect: Boolean = false, members: Map<String, String> = emptyMap()): List<Segment>? {
         if (isDirect) return null
-        val actor = Segment.Person(actorId, resolveName(actorId, actorName, actorAmbiguous, members))
+        val actorDisambiguated = actorAmbiguous || isDisambiguated(members[actorId], actorId)
+        val actor = Segment.Person(actorId, resolveName(actorId, actorName, actorDisambiguated, members))
         val targetUserId = targetId ?: actorId
-        val target = Segment.Person(targetUserId, resolveName(targetUserId, targetName, ambiguous = false, members))
+        val rawTarget = targetName ?: if (targetUserId == actorId) actorName else null
+        val targetDisambiguated =
+            (targetUserId == actorId && actorAmbiguous) || isDisambiguated(members[targetUserId], targetUserId)
+        val target = Segment.Person(targetUserId, resolveName(targetUserId, rawTarget, targetDisambiguated, members))
         return when (kind) {
             Kind.Invited -> listOf(actor, Segment.Text(" invited "), target)
             Kind.Joined -> listOf(target, Segment.Text(" joined the channel"))
@@ -130,18 +134,24 @@ data class RoomSystemEvent(
             actorName: String?,
             actorAmbiguous: Boolean = false,
         ): RoomSystemEvent? = when (state) {
-            is OtherState.RoomName -> RoomSystemEvent(
-                kind = Kind.Renamed(normalizeOneLine(state.name)),
-                actorId = actorId,
-                actorName = actorName,
-                actorAmbiguous = actorAmbiguous,
-            )
-            is OtherState.RoomTopic -> RoomSystemEvent(
-                kind = Kind.Topic(normalizeOneLine(state.topic)),
-                actorId = actorId,
-                actorName = actorName,
-                actorAmbiguous = actorAmbiguous,
-            )
+            is OtherState.RoomName -> state.name?.let {
+                // A redacted m.room.name event decodes as null in matrix-rust-sdk; an actual clear carries an empty string.
+                RoomSystemEvent(
+                    kind = Kind.Renamed(normalizeOneLine(it)),
+                    actorId = actorId,
+                    actorName = actorName,
+                    actorAmbiguous = actorAmbiguous,
+                )
+            }
+            is OtherState.RoomTopic -> state.topic?.let {
+                // A redacted m.room.topic event decodes as null; only a non-nil empty/blank string is an intentional clear.
+                RoomSystemEvent(
+                    kind = Kind.Topic(normalizeOneLine(it)),
+                    actorId = actorId,
+                    actorName = actorName,
+                    actorAmbiguous = actorAmbiguous,
+                )
+            }
             else -> null
         }
 
@@ -162,6 +172,9 @@ data class RoomSystemEvent(
             }
             return out.toString().takeIf { it.isNotEmpty() }
         }
+
+        private fun isDisambiguated(memberName: String?, id: String): Boolean =
+            memberName?.endsWith("($id)") == true
 
         private fun resolveName(
             id: String,

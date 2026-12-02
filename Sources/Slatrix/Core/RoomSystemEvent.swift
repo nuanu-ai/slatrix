@@ -76,10 +76,14 @@ struct RoomSystemEvent: Hashable, Sendable {
     ) -> RoomSystemEvent? {
         switch state {
         case .roomName(let name):
+            // A redacted m.room.name event decodes as nil in matrix-rust-sdk; an actual clear carries an empty string.
+            guard let name else { return nil }
             return RoomSystemEvent(
                 kind: .renamed(normalizeOneLine(name)), actorID: actorID, actorName: actorName,
                 actorAmbiguous: actorAmbiguous)
         case .roomTopic(let topic):
+            // A redacted m.room.topic event decodes as nil; only a non-nil empty/blank string is an intentional clear.
+            guard let topic else { return nil }
             return RoomSystemEvent(
                 kind: .topic(normalizeOneLine(topic)), actorID: actorID, actorName: actorName,
                 actorAmbiguous: actorAmbiguous)
@@ -91,13 +95,18 @@ struct RoomSystemEvent: Hashable, Sendable {
     /// Inline segments matching `spec/system-events.json`; returns nil in direct messages.
     func segments(isDirect: Bool = false, members: [String: String] = [:]) -> [Segment]? {
         guard !isDirect else { return nil }
+        let actorDisambiguated = actorAmbiguous || Self.isDisambiguated(members[actorID], id: actorID)
         let actor = Segment.person(
             id: actorID,
-            name: Self.resolveName(id: actorID, raw: actorName, ambiguous: actorAmbiguous, members: members))
+            name: Self.resolveName(id: actorID, raw: actorName, ambiguous: actorDisambiguated, members: members))
         let targetUserID = targetID ?? actorID
+        let rawTarget = targetName ?? (targetUserID == actorID ? actorName : nil)
+        let targetDisambiguated =
+            (targetUserID == actorID && actorAmbiguous) || Self.isDisambiguated(members[targetUserID], id: targetUserID)
         let target = Segment.person(
             id: targetUserID,
-            name: Self.resolveName(id: targetUserID, raw: targetName, ambiguous: false, members: members))
+            name: Self.resolveName(
+                id: targetUserID, raw: rawTarget, ambiguous: targetDisambiguated, members: members))
         switch kind {
         case .invited:
             return [actor, .text(" invited "), target]
@@ -149,6 +158,10 @@ struct RoomSystemEvent: Hashable, Sendable {
         guard let value else { return nil }
         let parts = value.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    private static func isDisambiguated(_ memberName: String?, id: String) -> Bool {
+        memberName?.hasSuffix("(\(id))") == true
     }
 
     private static func resolveName(

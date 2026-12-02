@@ -222,11 +222,29 @@
       "isDirect": false,
       "actorId": "@marina:example.org",
       "actorName": "Marina",
-      "value": null,
+      "value": "",
       "expected": [
         { "person": "@marina:example.org", "text": "Marina" },
         { "text": " cleared the channel topic" }
       ]
+    },
+    {
+      "name": "Redacted room name (null value) stays hidden",
+      "kind": "room_name",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "value": null,
+      "expected": null
+    },
+    {
+      "name": "Redacted room topic (null value) stays hidden",
+      "kind": "room_topic",
+      "isDirect": false,
+      "actorId": "@marina:example.org",
+      "actorName": "Marina",
+      "value": null,
+      "expected": null
     },
     {
       "name": "Direct messages hide membership notices",
@@ -282,6 +300,53 @@
         { "person": "@dmitry:example.org", "text": "Dmitry" },
         { "text": " invited " },
         { "person": "@alex:example.org", "text": "Alex (@alex:example.org)" }
+      ]
+    },
+    {
+      "name": "Self-join preserves sender profile ambiguity and sender name fallback",
+      "kind": "membership",
+      "change": "joined",
+      "isDirect": false,
+      "actorId": "@alex1:example.org",
+      "actorName": "Alex",
+      "actorAmbiguous": true,
+      "targetId": "@alex1:example.org",
+      "targetName": "Alex",
+      "expected": [
+        { "person": "@alex1:example.org", "text": "Alex (@alex1:example.org)" },
+        { "text": " joined the channel" }
+      ]
+    },
+    {
+      "name": "Self-join falls back to sender name when membership target display name is missing",
+      "kind": "membership",
+      "change": "joined",
+      "isDirect": false,
+      "actorId": "@alex1:example.org",
+      "actorName": "Alex",
+      "targetId": "@alex1:example.org",
+      "targetName": null,
+      "expected": [
+        { "person": "@alex1:example.org", "text": "Alex" },
+        { "text": " joined the channel" }
+      ]
+    },
+    {
+      "name": "Disambiguated room member entry preserves suffix when inviting someone with a duplicate display name",
+      "kind": "membership",
+      "change": "invited",
+      "isDirect": false,
+      "actorId": "@dmitry:example.org",
+      "actorName": "Dmitry",
+      "targetId": "@alex1:example.org",
+      "targetName": "Alex",
+      "members": {
+        "@alex1:example.org": "Alex (@alex1:example.org)"
+      },
+      "expected": [
+        { "person": "@dmitry:example.org", "text": "Dmitry" },
+        { "text": " invited " },
+        { "person": "@alex1:example.org", "text": "Alex (@alex1:example.org)" }
       ]
     }
   ]

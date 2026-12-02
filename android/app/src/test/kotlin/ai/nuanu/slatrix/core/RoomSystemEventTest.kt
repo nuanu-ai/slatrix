@@ -22,11 +22,13 @@ class RoomSystemEventTest {
             val case = item.asJsonObject
             val actorId = case["actorId"].asString
             val actorName = case["actorName"].orNull()
+            val actorAmbiguous = case["actorAmbiguous"]?.takeUnless { it.isJsonNull }?.asBoolean == true
             val event = when (case["kind"].asString) {
                 "membership" -> RoomSystemEvent.fromMembership(
                     change = membershipChange(case["change"].orNull()),
                     actorId = actorId,
                     actorName = actorName,
+                    actorAmbiguous = actorAmbiguous,
                     targetId = case["targetId"].orNull() ?: actorId,
                     targetName = case["targetName"].orNull(),
                 )
@@ -34,11 +36,13 @@ class RoomSystemEventTest {
                     state = OtherState.RoomName(case["value"].orNull()),
                     actorId = actorId,
                     actorName = actorName,
+                    actorAmbiguous = actorAmbiguous,
                 )
                 "room_topic" -> RoomSystemEvent.fromState(
                     state = OtherState.RoomTopic(case["value"].orNull()),
                     actorId = actorId,
                     actorName = actorName,
+                    actorAmbiguous = actorAmbiguous,
                 )
                 else -> null
             }

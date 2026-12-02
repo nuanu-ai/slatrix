@@ -1256,6 +1256,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     /// those from `rooms`.
     private(set) var selectedRoom: ChatRoom?
     private func updateSelectedRoom() {
+        let previousDirect = selectedRoom?.id == selectedRoomID ? selectedRoom?.isDirect : nil
         var room = rooms.first { $0.id == selectedRoomID }
         if let current = room {
             if let previous = observedOpenRoomUnread, previous.roomID == current.id,
@@ -1280,6 +1281,11 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         room?.fullyReadEventID = nil
         room?.latest = nil
         if room != selectedRoom { selectedRoom = room }
+        if let id = selectedRoomID, shownTimelineRoomID == id, room?.isDirect != previousDirect,
+            let observer = timelineObserver
+        {
+            showTimeline(observer.snapshot, roomID: id, force: true)
+        }
     }
     private func withdrawReadRooms(from previous: [ChatRoom], to current: [ChatRoom]) {
         guard client != nil, connectionStopTask == nil, !previous.isEmpty else { return }
@@ -1715,6 +1721,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         let observer: TimelineObserver
         let listener: TaskHandle
         var revision = 0
+        var isDirect: Bool?
         var messages: [ChatMessage] = []
         var members: [ChatUser] = []
         var hasMoreHistory = true
@@ -2538,7 +2545,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         timelineHandle = kept.listener
         openState = .ready
         failedOpen = nil
-        messages = kept.messages
+        let currentDirect = rooms.first(where: { $0.id == id })?.isDirect
+        messages = currentDirect == false ? kept.messages : kept.messages.filter { !$0.isSystem }
         members = kept.members
         canMentionRoom = false
         hasMoreHistory = kept.hasMoreHistory
@@ -2553,8 +2561,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         mainProjections = kept.projections
         timelineRevision = kept.revision
         projectedLiveRoomID = id
-        // What arrived while the reader was away.
-        showTimeline(kept.observer.snapshot, roomID: id)
+        shownTimelineRoomID = id
+        // What arrived while the reader was away, or if room classification changed between channel and DM.
+        showTimeline(kept.observer.snapshot, roomID: id, force: kept.isDirect != currentDirect)
         if connectionState == .running { reconcileLiveTimelineSendQueue(roomID: id) }
         if !messages.isEmpty { Performance.finish(.roomTimeline, ["messages": messages.count]) }
         updateSubscriptions(id)
@@ -2881,9 +2890,12 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         showTimeline(observer.snapshot, roomID: id)
     }
 
-    private func showTimeline(_ snapshot: (items: [TimelineItem], revision: Int), roomID: String) {
-        guard snapshot.revision > timelineRevision else { return }
-        timelineRevision = snapshot.revision
+    private func showTimeline(
+        _ snapshot: (items: [TimelineItem], revision: Int), roomID: String, force: Bool = false
+    ) {
+        guard force || snapshot.revision > timelineRevision else { return }
+        timelineRevision = max(timelineRevision, snapshot.revision)
+        shownTimelineRoomID = roomID
         let projected = Performance.measure(.timelineProject, ["items": snapshot.items.count]) {
             project(snapshot.items, roomID: roomID)
         }
@@ -2944,6 +2956,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         if selectedRoomID != id || !messages.isEmpty { shownTimelineID = token }
         if let live = liveTimeline {
             live.revision = timelineRevision
+            live.isDirect = rooms.first(where: { $0.id == live.roomID })?.isDirect
             live.messages = messages
             live.members = members
             live.hasMoreHistory =
@@ -3013,6 +3026,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         threadSelection = UUID()
         timeline = nil
         timelineObserver = nil
+        shownTimelineRoomID = nil
         threadTimeline = nil
         threadSnapshot = nil
         loadedThreadRootID = nil
@@ -3046,6 +3060,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     private var mainProjections: Projections = [:]
     private var threadProjections: Projections = [:]
     @ObservationIgnored private var projectedLiveRoomID: String?
+    @ObservationIgnored private var shownTimelineRoomID: String?
     @ObservationIgnored var prepareVideo: @Sendable (URL, String, UInt64) async -> (VideoInfo, URL?) = {
         await VideoUpload.prepare($0, mimetype: $1, size: $2)
     }
@@ -3111,7 +3126,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         var shownMedia: [String: ShownMedia] = [:]
         var forwardMedia: [String: ForwardMediaRevision] = [:]
         let cached = inThread ? threadProjections : mainProjections
-        let hideSystemEvents = inThread || rooms.first(where: { $0.id == roomID })?.isDirect == true
+        // Hide system notices in threads, DMs, and while room classification is unknown so a DM never flashes them.
+        let hideSystemEvents = inThread || rooms.first(where: { $0.id == roomID })?.isDirect != false
         var projections = Projections(minimumCapacity: items.count)
         var marks: [UnreadMapping.Mark] = []
         marks.reserveCapacity(items.count)
@@ -3445,7 +3461,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     /// Opens a thread's timeline as the pointer rests on its replies, so the pane opens with them. The SDK reads a
     /// thread's replies from the server, which takes a few hundred milliseconds.
     func prepareThread(_ root: ChatMessage) {
-        guard connectionStopTask == nil, !isPreview, selectedRoomID == root.roomID,
+        guard !root.isSystem, connectionStopTask == nil, !isPreview, selectedRoomID == root.roomID,
             preparedThread?.rootID != root.eventID, loadedThreadRootID != root.eventID,
             let room = try? requireRoom(root.roomID)
         else { return }
@@ -3563,7 +3579,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     /// The open thread's root as the conversation shows it, while the conversation holds it.
     private func conversationRoot() -> ChatMessage? {
         guard let rootID = threadOpening?.rootID, let shown = threadMessages.first,
-            let root = messages.last(where: { $0.eventID == rootID && $0.roomID == shown.roomID })
+            let root = messages.last(where: { !$0.isSystem && $0.eventID == rootID && $0.roomID == shown.roomID })
         else { return nil }
         return Self.threadRootCopy(root, id: rootID)
     }
@@ -3603,6 +3619,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         return endReached
     }
     func loadThread(_ root: ChatMessage, openedWith: Int? = nil) async throws {
+        guard !root.isSystem else { return }
         try assertDestination(root.roomID)
         if showRecentThread(root, openedWith: openedWith) { return }
         threadProjections = [:]
@@ -4595,7 +4612,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             target.sessionGeneration == sessionGeneration,
             target.timelineGeneration == selection, target.roomID == selectedRoomID, focusedEventID == nil,
             target.eventID.hasPrefix("$"),
-            messages.last(where: { $0.eventID.hasPrefix("$") })?.eventID == target.eventID,
+            messages.last(where: { !$0.isSystem && $0.eventID.hasPrefix("$") })?.eventID == target.eventID,
             try requireRoom(target.roomID).membership() == .joined
         else { throw CancellationError() }
         return try requireTimeline()

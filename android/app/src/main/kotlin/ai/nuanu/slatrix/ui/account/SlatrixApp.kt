@@ -552,6 +552,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 else { if (open.threadRoot != null) owner?.back(); main?.open(target) }
             }, profile, { notice = it }) {
         fun row(root: String) = timeline.rows.firstOrNull { (it as? ConversationMessage)?.eventId == root } as? ConversationMessage
+        LaunchedEffect(room.direct, conversation) { conversation?.setDirect(room.direct) }
         val messageActions = rememberMessageActions(conversation, composer, main, room)
         LiveChannelScreen(room, timeline, draft, { composer?.edit(it); if (draft.target !is ComposerTarget.Edit) open.typing?.changed(it) }, { composer?.send(); open.typing?.stopped() },
             { owner?.back() }, { conversation?.loadOlder() },

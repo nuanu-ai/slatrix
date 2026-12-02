@@ -802,7 +802,7 @@ struct TimelineTable: NSViewRepresentable {
                         rows.firstIndex { $0.messageEventID == rootID }
                     }
             } else { nil }
-        guard let boundary, held.contains(where: { $0 > boundary && rows[$0].messageEventID != nil }) else {
+        guard let boundary, held.contains(where: { $0 > boundary && rows[$0].anchorEventID != nil }) else {
             return held
         }
         return held.filter { $0 > boundary }
@@ -810,7 +810,7 @@ struct TimelineTable: NSViewRepresentable {
 
     private func screenAnchor() -> String? {
         guard viewport.isAtBottom, let row = visibleRows(excluding: []).first else { return nil }
-        return rows[..<row].last { $0.messageEventID != nil }?.messageEventID ?? rows[row].messageEventID
+        return rows[..<row].last { $0.anchorEventID != nil }?.anchorEventID ?? rows[row].anchorEventID
     }
 
     private func position(excluding excluded: IndexSet = [], standIns: Bool = true) -> Policy.Position {
@@ -876,7 +876,7 @@ struct TimelineTable: NSViewRepresentable {
             return settle(keeping: fallback)
         }
         opened = true
-        let focused = pendingFocus.flatMap { focus in rows.first { $0.messageEventID == focus }?.id }
+        let focused = pendingFocus.flatMap { focus in rows.first { $0.anchorEventID == focus }?.id }
         if focused != nil { landed() }
         let remembered = configuration.live || restoresReadingPosition ? rememberedPosition : nil
         let opening = Policy.opening(
@@ -1131,7 +1131,7 @@ struct TimelineTable: NSViewRepresentable {
     private func afterScroll() {
         guard let configuration else { return }
         closeGap()
-        if let pendingFocus, let row = rows.first(where: { $0.messageEventID == pendingFocus }) {
+        if let pendingFocus, let row = rows.first(where: { $0.anchorEventID == pendingFocus }) {
             landed()
             scrolledByReader = false
             applying = true
@@ -1240,11 +1240,11 @@ struct TimelineTable: NSViewRepresentable {
         }
         guard opened else { return }
         if case .anchored(let id, let offset, _) = position(standIns: false), let row = index[id],
-            let eventID = rows[row].messageEventID
+            let eventID = rows[row].anchorEventID
         {
             TimelineMemory.positions[key] = TimelineMemory.Anchor(eventID: eventID, offset: offset)
         } else if startsAtTop, viewport.top >= 1, let row = visibleRows(excluding: []).first,
-            let eventID = rows[row].messageEventID, let rowFrame = frame(rows[row].id)
+            let eventID = rows[row].anchorEventID, let rowFrame = frame(rows[row].id)
         {
             // A standalone root defaults to top when unremembered, so persist a scrolled-to-bottom offset.
             TimelineMemory.positions[key] = TimelineMemory.Anchor(
@@ -1311,7 +1311,7 @@ struct TimelineTable: NSViewRepresentable {
 
     private var rememberedPosition: Policy.Position? {
         guard let key = configuration?.memoryKey, let anchor = TimelineMemory.positions[key],
-            let row = rows.first(where: { $0.messageEventID == anchor.eventID })
+            let row = rows.first(where: { $0.anchorEventID == anchor.eventID })
         else { return nil }
         return .anchored(rowID: row.id, offset: anchor.offset)
     }
@@ -1453,7 +1453,17 @@ struct TimelineTable: NSViewRepresentable {
 }
 
 extension TimelineEntry {
+    /// Real message event ID for read receipts and Activity seen tracking — excludes system notices so viewing only
+    /// a tall notice never marks offscreen messages above it as read.
     fileprivate var messageEventID: String? {
+        switch kind {
+        case .message(let entry): entry.message.eventID
+        default: nil
+        }
+    }
+
+    /// Stable event ID for scroll anchoring, remembered positions, and jumps (includes channel system notices).
+    fileprivate var anchorEventID: String? {
         switch kind {
         case .message(let entry): entry.message.eventID
         case .system(let entry): entry.message.eventID

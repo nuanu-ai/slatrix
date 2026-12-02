@@ -1774,6 +1774,10 @@ extension TimelineHostedTests {
         harness.scrollView?.onPointer?(NSPoint(x: frame.midX, y: frame.midY))
         harness.layout()
         #expect(toolbar(harness) == nil)
+        // PaneReport excludes system notices so viewing only a notice never marks offscreen messages above it as read.
+        await settle(harness) { !harness.reports.isEmpty }
+        let report = try #require(harness.reports.last)
+        #expect(report.newestInView == "$m1" && report.laidOut == "$m1")
     }
 
     @Test("Live scrolling clears hover immediately and suppresses toolbar churn until momentum ends")

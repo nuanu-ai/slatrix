@@ -19,6 +19,7 @@ private struct SystemEventSpec: Decodable {
         var isDirect: Bool
         var actorId: String
         var actorName: String?
+        var actorAmbiguous: Bool?
         var targetId: String?
         var targetName: String?
         var value: String?
@@ -85,11 +86,16 @@ struct RoomSystemEventTests {
             case "membership":
                 RoomSystemEvent.fromMembership(
                     change: Self.membershipChange(row.change), actorID: row.actorId, actorName: row.actorName,
-                    targetID: row.targetId ?? row.actorId, targetName: row.targetName)
+                    actorAmbiguous: row.actorAmbiguous ?? false, targetID: row.targetId ?? row.actorId,
+                    targetName: row.targetName)
             case "room_name":
-                RoomSystemEvent.fromState(.roomName(name: row.value), actorID: row.actorId, actorName: row.actorName)
+                RoomSystemEvent.fromState(
+                    .roomName(name: row.value), actorID: row.actorId, actorName: row.actorName,
+                    actorAmbiguous: row.actorAmbiguous ?? false)
             case "room_topic":
-                RoomSystemEvent.fromState(.roomTopic(topic: row.value), actorID: row.actorId, actorName: row.actorName)
+                RoomSystemEvent.fromState(
+                    .roomTopic(topic: row.value), actorID: row.actorId, actorName: row.actorName,
+                    actorAmbiguous: row.actorAmbiguous ?? false)
             default:
                 nil
             }
@@ -229,6 +235,29 @@ struct RoomSystemEventTests {
         await service.selectRoom(dm.id())
         #expect(service.messages.map(\.eventID) == ["$m1", "$m2"])
         #expect(service.messages.allSatisfy { !$0.isSystem })
+
+        // Unknown room classification hides notices until the summary arrives, and a live flip to DM removes them.
+        let unknown = FakeOpenRoom("!late:example.org", cached: [before, invite])
+        let lateService = MatrixService.scratch()
+        lateService.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [unknown]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@dmitry:example.org", name: "Dmitry"))
+        await lateService.selectRoom(unknown.id())
+        #expect(lateService.messages.map(\.eventID) == ["$m1"])
+        lateService.rooms = [ChatRoom(id: unknown.id(), name: "Design", isDirect: false)]
+        #expect(lateService.messages.map(\.eventID) == ["$m1", "$sys"])
+        // System notices are never opened as a thread root.
+        let systemRow = try #require(lateService.messages.last)
+        try await lateService.loadThread(systemRow)
+        #expect(lateService.threadMessages.isEmpty)
+        // Marking the channel read succeeds when a system notice follows the latest real message.
+        let readTarget = ReadReceiptTarget(
+            accountID: "@dmitry:example.org", sessionGeneration: lateService.notificationSessionID,
+            timelineGeneration: lateService.timelineSelectionID, roomID: unknown.id(), eventID: "$m1")
+        try await lateService.markVisibleRead(readTarget, retries: []) { true }
+        // Flipping the room to a DM removes notices immediately without needing a new timeline revision.
+        lateService.rooms = [ChatRoom(id: unknown.id(), name: "Alexey", isDirect: true)]
+        #expect(lateService.messages.map(\.eventID) == ["$m1"])
     }
 
     @MainActor

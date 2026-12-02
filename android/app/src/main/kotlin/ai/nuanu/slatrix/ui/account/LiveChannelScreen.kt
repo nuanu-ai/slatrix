@@ -192,7 +192,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     if (!newLine.decided && ready && state.rows.any { it is ConversationMessage && it.eventId != null && it.eventId == state.firstUnread }) {
         newLine.at = state.firstUnread
     }
-    if (!newLine.decided && ready && state.rows.isNotEmpty()) {
+    if (!newLine.decided && ready && state.rows.any { it is ConversationMessage }) {
         newLine.decided = true
         newLine.start = newLine.at.takeIf { state.startsAtUnread && state.highlight == null }
         newLine.back = place?.takeIf { (id) -> newLine.start == null && state.highlight == null && state.rows.any { it.id == id } }
@@ -335,9 +335,15 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         if (!state.focused || !jumped) return@LaunchedEffect
         snapshotFlow { list.layoutInfo.inViewport().any { it.index <= 1 } }.distinctUntilChanged().collect { visible ->
             if (!visible) return@collect
-            // The oldest message on screen; the list is reversed, so it has the highest index.
+            // The oldest visible event on screen; the list is reversed, so it has the highest index.
             val top = list.layoutInfo.inViewport().maxOfOrNull { it.index } ?: return@collect
-            loadNewer((top downTo 1).firstNotNullOfOrNull { (rows.asReversed().getOrNull(it - 1) as? ConversationMessage)?.eventId })
+            loadNewer((top downTo 1).firstNotNullOfOrNull { row ->
+                when (val item = rows.asReversed().getOrNull(row - 1)) {
+                    is ConversationMessage -> item.eventId
+                    is SystemNotice -> item.eventId
+                    else -> null
+                }
+            })
         }
     }
     val loadOlder by rememberUpdatedState(onLoadOlder)

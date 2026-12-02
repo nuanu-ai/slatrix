@@ -313,7 +313,9 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
             ?.let { TimelineSnapshot(snapshotRows(it.rows, requested.threadRoot != null), it.ownUserId) }
             ?: snapshots[key]
             ?: return requested
-        return requested.copy(cachedRows = snapshot.rows, cachedOwnUserId = snapshot.ownUserId)
+        val rows = if (requested.room.direct) snapshot.rows.filterNot { it is SystemNotice }.dropLastWhile { it is DayDivider }
+            else snapshot.rows
+        return requested.copy(cachedRows = rows, cachedOwnUserId = snapshot.ownUserId)
     }
 
     private fun attachKept(requested: OpenChannel): OpenChannel {

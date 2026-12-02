@@ -2212,7 +2212,9 @@ struct RootView: View {
                     }
                 }
                 // A jump to a thread reply opens its thread beside the conversation, as Slack does.
-                let replyRoot = replyRootID.flatMap { root in matrix.messages.first { $0.eventID == root } }
+                let replyRoot = replyRootID.flatMap { root in
+                    matrix.messages.first { !$0.isSystem && $0.eventID == root }
+                }
                 if let targetThread = thread ?? replyRoot ?? leftThread {
                     if !(shownThread && threadReadyID == targetThread.eventID) {
                         await loadThread(

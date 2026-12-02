@@ -677,6 +677,51 @@ class MessageContentTest {
         assertEquals(listOf("@dmitry:example.org", "@alexey:example.org"), openedPeople)
     }
 
+    // capability: conversation.system-events
+    @Test fun noticeOnlyOpeningBatchDoesNotSuppressNewLineForUnreadMessagesInNextBatch() {
+        val notice = SystemNotice(
+            id = "sys-1",
+            eventId = "\$sys",
+            timestamp = 1_700_000_000_000L,
+            event = RoomSystemEvent(
+                kind = RoomSystemEvent.Kind.Invited,
+                actorId = "@dmitry:example.org",
+                actorName = "Dmitry",
+                targetId = "@alexey:example.org",
+                targetName = "Alexey",
+            ),
+        )
+        val state = mutableStateOf(
+            ConversationState(
+                rows = listOf(notice),
+                loading = false,
+                hasMore = true,
+                ownUserId = "@me:example.org",
+                startsAtUnread = true,
+            ),
+        )
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(
+                    room,
+                    state.value,
+                    ComposerState(loading = false),
+                    {}, {}, {}, {}, {}, {}, {}, {},
+                )
+            }
+        }
+        compose.onNodeWithText("Dmitry invited Alexey", useUnmergedTree = true).assertIsDisplayed()
+
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                rows = listOf(notice, message("unread")),
+                firstUnread = "\$unread",
+                hasMore = false,
+            )
+        }
+        compose.onNodeWithText("New").assertIsDisplayed()
+    }
+
     private fun message(body: String, html: String? = null) = ConversationMessage(body, "\$$body", "@mira:example.org", "Mira", body,
         html, 1_700_000_000_000L, MessageKind.Text, MessageSendState.Sent, false, "M", 0)
 }

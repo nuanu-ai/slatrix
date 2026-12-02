@@ -314,7 +314,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     @Volatile private var retryPage: () -> Unit = { loadOlder() }
     @Volatile private var stopped = false
     @Volatile private var blankPages = 0
-    @Volatile private var isDirect = false
+    @Volatile private var isDirect: Boolean? = null
+    private var lastSdkDirect: Boolean? = null
     /**
      * The server's count for each recent thread, by its root, for the channel to show on a root whose own summary counts
      * fewer. The SDK counts only replies it has seen, so on a phone that slept through some a root would show too few, or
@@ -343,6 +344,14 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
         fun holds(eventId: String?) = eventId != null && items.any { (it as? ConversationMessage)?.eventId == eventId }
 
+        fun holdsAnchor(eventId: String?) = eventId != null && items.any { item ->
+            when (item) {
+                is ConversationMessage -> item.eventId == eventId
+                is SystemNotice -> isDirect == false && item.eventId == eventId
+                else -> false
+            }
+        }
+
         fun close() {
             handle?.let { runCatching { it.cancel() }; it.close() }
             timeline.close()
@@ -352,7 +361,10 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     // Atomic, so its cleanup closes the room even when the conversation closes before it starts.
     private val updating = operations.launch(start = CoroutineStart.ATOMIC) {
         try {
-            isDirect = quietly { room.isDirect() } == true
+            quietly { room.isDirect() }?.let { direct ->
+                lastSdkDirect = direct
+                if (isDirect == null) isDirect = direct
+            }
             open(when {
                 view == ConversationView.Pins -> TimelineFocus.PinnedEvents
                 threadRoot != null -> TimelineFocus.Thread(threadRoot)
@@ -377,12 +389,18 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 if (source !== shown && source !== pending) continue
                 // asEvent blocks on the SDK, so a batch is mapped off the main thread.
                 val (rows, unread) = withContext(Dispatchers.Default) {
+                    quietly { room.isDirect() }?.let { direct ->
+                        if (direct != lastSdkDirect) {
+                            lastSdkDirect = direct
+                            isDirect = direct
+                        }
+                    }
                     batch.forEach { source.apply(it) }
                     source.rows() to source.unread().takeIf { threadRoot == null }
                 }
                 var swapped = false
                 if (source === pending) {
-                    if (pendingAnchor != null && !source.holds(pendingAnchor)) continue
+                    if (pendingAnchor != null && !source.holdsAnchor(pendingAnchor)) continue
                     shown?.close()
                     shown = source
                     pending = null
@@ -713,7 +731,13 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     }
 
     private fun newestEvent(): String? =
-        mutableState.value.rows.asReversed().firstNotNullOfOrNull { (it as? ConversationMessage)?.eventId }
+        mutableState.value.rows.asReversed().firstNotNullOfOrNull { row ->
+            when (row) {
+                is ConversationMessage -> row.eventId
+                is SystemNotice -> row.eventId
+                is DayDivider -> null
+            }
+        }
 
     /** False once the timeline failed to open or stopped updating, so only reopening the room can help. */
     fun retry(): Boolean {
@@ -1052,6 +1076,24 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             state.copy(rows = updatedRows, highlight = null, startsAtUnread = false, seekingTarget = false).counted()
         }
         if (needsReset) operations.launch { readLock.withLock { heldUnread = false; lastRead = null } }
+        operations.launch {
+            val direct = quietly { room.isDirect() } ?: return@launch
+            if (direct != lastSdkDirect || direct != isDirect) {
+                lastSdkDirect = direct
+                isDirect = direct
+                shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+            }
+        }
+    }
+
+    /** Reconciles direct-message classification when room summary metadata changes while this timeline stays open. */
+    fun setDirect(direct: Boolean) {
+        if (!lifetime.isActive) return
+        operations.launch {
+            if (isDirect == direct) return@launch
+            isDirect = direct
+            shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+        }
     }
 
     /** Highlights [eventId] where it is when the live rows on screen hold it, so a jump within the conversation doesn't reload it. */
@@ -1153,6 +1195,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     continue
                 }
                 is SystemNotice -> {
+                    if (isDirect != false) continue
                     divider?.let(rows::add)
                     divider = null
                     rows.add(row)
@@ -1258,7 +1301,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         val eventId = (event.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId
         val content = (event.content as? TimelineItemContent.MsgLike)?.content
         if (content == null) {
-            if (threadRoot != null || view != ConversationView.Timeline || isDirect) return null
+            if (threadRoot != null || view != ConversationView.Timeline) return null
             val system = RoomSystemEvent.from(event.content, event.sender, event.senderProfile) ?: return null
             return SystemNotice(item.uniqueId().id, eventId.takeIf { event.isRemote }, event.timestamp.long, system)
         }
