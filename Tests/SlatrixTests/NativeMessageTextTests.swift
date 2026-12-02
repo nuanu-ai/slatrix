@@ -462,6 +462,16 @@ struct NativeMessageTextTests {
         for neighbor in [text.range(of: "לפני"), text.range(of: "אחרי")] {
             #expect(!glyphs(storage, neighbor).intersects(fill))
         }
+
+        // A single-glyph RTL code span still detects RTL from its neighbors and keeps the tight edge against punctuation.
+        let singleRuns = MessageBodyRenderer().render(body: "", formattedBody: "<p>שלום <code>א</code>. כן</p>").runs
+        let singleStorage = laidOut(singleRuns)
+        let singleFill = try #require(pills(singleStorage).first)
+        let singleText = singleStorage.string as NSString
+        let period = glyphs(singleStorage, singleText.range(of: "."))
+        let letter = glyphs(singleStorage, singleText.range(of: "א"))
+        #expect(singleFill.minX > period.midX)
+        #expect((singleFill.maxX - letter.maxX) > (letter.minX - singleFill.minX))
     }
 
     @Test("A message of only emoji shows them larger than text, but a preview keeps them at text size")

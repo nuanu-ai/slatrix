@@ -109,8 +109,22 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                     let trailing = Self.sidePadding(at: NSMaxRange(words), direction: 1, storage: storage, font: font)
                     let startGlyph = glyphIndexForCharacter(at: words.location)
                     let endGlyph = glyphIndexForCharacter(at: NSMaxRange(words) - 1)
-                    let isRTL =
-                        startGlyph != endGlyph && location(forGlyphAt: startGlyph).x > location(forGlyphAt: endGlyph).x
+                    let isRTL: Bool =
+                        if startGlyph != endGlyph {
+                            location(forGlyphAt: startGlyph).x > location(forGlyphAt: endGlyph).x
+                        } else if words.location > 0,
+                            case let prevGlyph = glyphIndexForCharacter(at: words.location - 1),
+                            NSLocationInRange(prevGlyph, line)
+                        {
+                            location(forGlyphAt: prevGlyph).x > location(forGlyphAt: startGlyph).x
+                        } else if NSMaxRange(words) < storage.length,
+                            case let nextGlyph = glyphIndexForCharacter(at: NSMaxRange(words)),
+                            NSLocationInRange(nextGlyph, line)
+                        {
+                            location(forGlyphAt: nextGlyph).x < location(forGlyphAt: startGlyph).x
+                        } else {
+                            false
+                        }
                     let leftPad = isRTL ? trailing : leading
                     let rightPad = isRTL ? leading : trailing
                     let minX = max(fragment.minX, box.minX - leftPad)

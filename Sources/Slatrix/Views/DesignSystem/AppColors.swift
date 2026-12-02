@@ -29,6 +29,7 @@ struct AppColors {
         let accent: Color
         let accentNS: NSColor
         let focusRing: Color
+        let focusBorder: Color
         let destructive: Color
         let mentionText: Color
         let mentionTextNS: NSColor
@@ -140,6 +141,19 @@ struct AppColors {
                 }()
             }
 
+        let focusBorderColor: Color =
+            if highContrast {
+                focusRingColor
+            } else {
+                {
+                    let control = Self.nsColor(hex: neutrals.control)
+                    let soft = Self.composite(accentNS.withAlphaComponent(dark ? 0.58 : 0.72), over: control)
+                    let adjusted = Self.ensuringContrast(
+                        soft, against: control, toward: dark ? .white : .black, minimum: 3.0)
+                    return Color(nsColor: adjusted)
+                }()
+            }
+
         let destructiveColor: Color = {
             let baseHex: UInt32 = dark ? (highContrast ? 0xff8078 : 0xff6961) : (highContrast ? 0xb50012 : 0xd70015)
             guard isSidebarContext, let surface = neutrals.sidebarSurface, surface.colored else {
@@ -173,6 +187,7 @@ struct AppColors {
             accent: accentColor,
             accentNS: accentNS,
             focusRing: focusRingColor,
+            focusBorder: focusBorderColor,
             destructive: destructiveColor,
             mentionText: mentionTextColor,
             mentionTextNS: mentionTextNS,
@@ -466,6 +481,8 @@ struct AppColors {
     /// ring on colored sidebars and under Increase contrast so keyboard focus never fades into the surface.
     static var focusRing: Color { Color(nsColor: .keyboardFocusIndicatorColor) }
     var focusRing: Color { derived.focusRing }
+    /// Calm 1 pt accent hairline for a focused composer, contrast-checked to >= 3:1 over `control`.
+    var focusBorder: Color { derived.focusBorder }
 
     // MARK: Accent and status
 
@@ -552,7 +569,7 @@ struct AppColors {
     func fileEdge(_ kind: FileKind) -> Color { file(kind).opacity(dark ? 0.24 : 0.18) }
     /// Vector symbol tint inside a file type tile, lifted in dark mode and deepened in light mode for contrast.
     func fileGlyph(_ kind: FileKind) -> Color {
-        Color(hex: Self.mix(dark ? 0xffffff : 0x000000, dark ? 0.28 : 0.16, over: Self.fileHex(kind)))
+        Color(hex: Self.mix(dark ? 0xffffff : 0x000000, dark ? 0.28 : 0.20, over: Self.fileHex(kind)))
     }
 }
 

@@ -208,8 +208,7 @@ struct MessageComposer: View {
         .overlay(
             shape.strokeBorder(
                 editor.isFocused
-                    ? (colors.highContrast
-                        ? colors.focusRing : (colors.dark ? colors.accent.opacity(0.45) : colors.accentLine))
+                    ? colors.focusBorder
                     : (colors.highContrast ? colors.borderStrong : colors.border),
                 lineWidth: 1)
         )

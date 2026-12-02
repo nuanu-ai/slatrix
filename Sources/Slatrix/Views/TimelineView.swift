@@ -793,7 +793,8 @@ struct MessageRow: View {
                     // One line: a wrap would grow the row on hover.
                     Text(hovered ? gutterTime : "").font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
                         .fixedSize()
-                        .foregroundStyle(colors.textTertiary).frame(width: m.avatar, alignment: .trailing)
+                        .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
+                        .frame(width: m.avatar, alignment: .trailing)
                         .overlay(alignment: .trailing) {
                             if grouped, !hovered, let status = effectiveWaitStatus {
                                 SendingClock(since: message.timestamp, status: status)
@@ -819,7 +820,7 @@ struct MessageRow: View {
                                     .foregroundStyle(colors.textPrimary)
                             }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help("View profile")
                             Text(time).font(m.font(.subheadline)).monospacedDigit()
-                                .foregroundStyle(colors.textTertiary)
+                                .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
                             if let seen, !pendingSend {
                                 ReadTicks(read: seen.read).help(seen.tooltip ?? "")
                             }

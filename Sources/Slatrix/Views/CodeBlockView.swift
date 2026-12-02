@@ -322,7 +322,10 @@ private struct CodeBlockHeader: View {
                 // Keep both labels in one ZStack so Copy → Copied never widens the button or wraps the header.
                 ZStack(alignment: .trailing) {
                     label(symbol: "doc.on.doc", title: "Copy", semibold: false)
-                        .foregroundStyle(hoveringCopy ? colors.textPrimary : colors.textTertiary)
+                        .foregroundStyle(
+                            hoveringCopy
+                                ? colors.textPrimary : (cardHovered ? colors.textSecondary : colors.textTertiary)
+                        )
                         .opacity(copied ? 0 : 1)
                     label(symbol: "checkmark", title: "Copied", semibold: true)
                         .foregroundStyle(colors.success)
@@ -333,7 +336,6 @@ private struct CodeBlockHeader: View {
                 .overlay(buttonShape.strokeBorder(hoveringCopy ? colors.border : .clear, lineWidth: 1))
             }
             .buttonStyle(.row)
-            .opacity(cardHovered || hoveringCopy || copied ? 1 : 0.72)
             .onHover { hoveringCopy = $0 }
             .animation(Motion.overlay, value: cardHovered)
             .animation(Motion.overlay, value: copied)
