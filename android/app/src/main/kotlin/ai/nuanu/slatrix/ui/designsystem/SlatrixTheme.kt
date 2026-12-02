@@ -85,9 +85,41 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
     val onMedia = roles.getValue("onMedia")
     // Text tints for message blocks, as the Mac draws them.
     val inlineCode = roles["inlineCode"] ?: textBody.copy(alpha = 0.08f)
+    val inlineCodeEdge = if (underlineLinks) Color.Transparent else textBody.copy(alpha = InlineCodeEdgeAlpha)
     val codeBlock = textBody.copy(alpha = 0.04f)
     val codeBlockEdge = textBody.copy(alpha = 0.16f)
     val quoteBar = textBody.copy(alpha = 0.25f)
+    /** Slightly calmer ink for blockquotes on neutral bubbles; stays full [textBody] on your own accent bubble for contrast. */
+    val quoteText = if (underlineLinks) textBody else lerp(textBody, textSecondary, QuoteTextMute)
+    /** Structured code card surfaces: recessed against neutral bubbles, darkened translucently inside your own bubble. */
+    val codeCard = when {
+        underlineLinks -> inlineCode
+        dark -> canvas
+        else -> raised
+    }
+    val codeHeader = when {
+        underlineLinks -> roles["codeHeader"] ?: inlineCode
+        dark -> lerp(canvas, raised, CodeHeaderBlend)
+        else -> lerp(raised, sunken, CodeHeaderBlend)
+    }
+    /** Theme-aware syntax colors for code cards; stay high-contrast monochrome inside your own accent bubble. */
+    val syntaxKeyword = when {
+        underlineLinks -> textPrimary
+        dark -> lerp(DesignTokens.fileColors.getValue("video"), Color.White, SyntaxDarkLift)
+        else -> lerp(DesignTokens.fileColors.getValue("video"), Color.Black, SyntaxLightShade)
+    }
+    val syntaxType = if (underlineLinks) textPrimary else accent
+    val syntaxString = when {
+        underlineLinks -> textPrimary
+        dark -> lerp(DesignTokens.fileColors.getValue("spreadsheet"), Color.White, SyntaxDarkLift)
+        else -> lerp(DesignTokens.fileColors.getValue("spreadsheet"), Color.Black, SyntaxLightShade)
+    }
+    val syntaxNumber = when {
+        underlineLinks -> textPrimary
+        dark -> lerp(warning, Color.White, SyntaxNumberAdjust)
+        else -> lerp(warning, Color.Black, SyntaxNumberAdjust)
+    }
+    val syntaxComment = textSecondary
 
     /** A person's color, from the shared avatar colors; in dark it is lightened so their name reads on a dark bubble. */
     fun person(colorIndex: Int): Color = DesignTokens.avatarColors[colorIndex].let { if (dark) lerp(it, Color.White, PersonLift) else it }
@@ -116,6 +148,7 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
             "mentionText" to on, "mentionFill" to pillShade.copy(alpha = 0.18f),
             "mentionYouText" to on, "mentionYouFill" to pillShade.copy(alpha = 0.3f),
             "inlineCode" to pillShade.copy(alpha = 0.16f),
+            "codeHeader" to pillShade.copy(alpha = 0.24f),
             "reaction" to rule, "bubbleIn" to fill,
         ), dark, underlineLinks = true)
     }
@@ -125,6 +158,12 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
         const val FileTileTintAlpha = 0.14f
         const val FileIconDarkLift = 0.38f
         const val FileIconLightShade = 0.18f
+        const val InlineCodeEdgeAlpha = 0.10f
+        const val QuoteTextMute = 0.25f
+        const val CodeHeaderBlend = 0.45f
+        const val SyntaxDarkLift = 0.44f
+        const val SyntaxLightShade = 0.28f
+        const val SyntaxNumberAdjust = 0.14f
     }
 }
 
@@ -153,7 +192,7 @@ private fun wallpaperRoles(dark: Boolean, scheme: ColorScheme): Map<String, Colo
     val wash = if (dark) WashAccentDark else WashAccentLight
     return DesignTokens.colors(AndroidTheme.Neutral, dark) + mapOf(
         "textPrimary" to scheme.onSurface,
-        "textBody" to scheme.onSurface,
+        "textBody" to lerp(scheme.onSurface, scheme.onSurfaceVariant, 0.14f),
         "textSecondary" to scheme.onSurfaceVariant,
         "textTertiary" to scheme.onSurfaceVariant,
         "presenceAway" to scheme.onSurfaceVariant,

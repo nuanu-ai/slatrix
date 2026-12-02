@@ -551,6 +551,33 @@ class MessageContentTest {
         assertEquals(FontStyle.Italic, text.spanStyles.single().item.fontStyle)
     }
 
+    // capability: message.rich-text
+    @Test fun codeBlocksRenderLanguageCardsWithSyntaxTintingAndStableCopy() {
+        val snippet = "fun greet(name: String) = \"hi\" // 42"
+        val incoming = message(
+            "code",
+            html = "<pre><code class=\"language-kotlin\">$snippet</code></pre>" +
+                "<pre><code class=\"language-python\"># note\nx = 1</code></pre>",
+        )
+        val outgoing = message("own", html = "<pre><code class=\"language-sh\">echo ok</code></pre>")
+            .copy(own = true, senderId = "@me:example.org", senderName = "Me")
+        show(incoming, outgoing)
+
+        compose.onNodeWithText("kotlin", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("python", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("sh", useUnmergedTree = true).assertIsDisplayed()
+
+        val rendered = compose.onNodeWithText(snippet, useUnmergedTree = true).text()
+        assertTrue("Syntax highlighter tints keywords, types, strings, and comments", rendered.spanStyles.size >= 4)
+
+        val beforeHeight = compose.onNodeWithText(snippet, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
+        val copyButton = compose.onAllNodes(hasContentDescription("Copy code"), useUnmergedTree = true)[0]
+        copyButton.performClick()
+        compose.onNodeWithContentDescription("Copied code", useUnmergedTree = true).assertIsDisplayed()
+        val afterHeight = compose.onNodeWithText(snippet, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
+        assertEquals("Toggling Copy -> Copied must not shift code block height", beforeHeight, afterHeight, 0.5f)
+    }
+
     private fun message(body: String, html: String? = null) = ConversationMessage(body, "\$$body", "@mira:example.org", "Mira", body,
         html, 1_700_000_000_000L, MessageKind.Text, MessageSendState.Sent, false, "M", 0)
 }

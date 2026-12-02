@@ -50,6 +50,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -151,7 +152,14 @@ internal data class TextPill(val start: Int, val end: Int, val kind: PillKind, v
 
 internal data class StyledMessageText(val text: AnnotatedString, val pills: List<TextPill>)
 
-internal data class PillRect(val left: Float, val top: Float, val right: Float, val bottom: Float, val color: Color)
+internal data class PillRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val color: Color,
+    val outlined: Boolean = false,
+)
 
 private fun pillIdentity(run: MessageRun, me: String?): Pair<String, PillKind>? = when {
     run.mention != null -> "m:${run.mention}" to if (run.mention == me || run.mention == "@room") PillKind.MentionYou else PillKind.Mention
@@ -162,6 +170,7 @@ private fun pillIdentity(run: MessageRun, me: String?): Pair<String, PillKind>? 
 private fun buildStyledText(
     lines: List<Line>,
     colors: AppColors,
+    baseSize: TextUnit,
     codeSize: TextUnit,
     emote: Boolean,
     edited: Boolean,
@@ -172,6 +181,7 @@ private fun buildStyledText(
     val pills = mutableListOf<TextPill>()
     fun spanStyleFor(run: MessageRun, yours: Boolean): SpanStyle {
         val code = MessageTextStyle.Code in run.styles
+        val heading = run.block.heading
         val decorations = listOfNotNull(
             TextDecoration.LineThrough.takeIf { MessageTextStyle.Strike in run.styles },
             TextDecoration.Underline.takeIf {
@@ -179,16 +189,23 @@ private fun buildStyledText(
                     run.link != null && run.mention == null && colors.underlineLinks
             },
         )
+        val size = when {
+            code -> codeSize
+            heading == 1 -> baseSize * Heading1Scale
+            heading == 2 -> baseSize * Heading2Scale
+            else -> TextUnit.Unspecified
+        }
         return SpanStyle(
             color = when {
                 run.mention != null -> if (yours) colors.mentionYouText else colors.mentionText
                 run.link != null -> colors.accent
+                heading > 0 -> colors.textPrimary
                 else -> Color.Unspecified
             },
-            fontWeight = FontWeight.Bold.takeIf { MessageTextStyle.Bold in run.styles },
+            fontWeight = FontWeight.Bold.takeIf { MessageTextStyle.Bold in run.styles || heading > 0 },
             fontStyle = FontStyle.Italic.takeIf { MessageTextStyle.Italic in run.styles },
             fontFamily = FontFamily.Monospace.takeIf { code },
-            fontSize = if (code) codeSize else TextUnit.Unspecified,
+            fontSize = size,
             textDecoration = decorations.takeIf { it.isNotEmpty() }?.let(TextDecoration::combine),
         )
     }
@@ -332,7 +349,7 @@ internal fun computePillRects(layout: TextLayoutResult, pills: List<TextPill>, w
                 val clampedLeft = (run.left - padLeft).coerceAtLeast(0f)
                 val clampedRight = (run.right + padRight).coerceAtMost(maxWidth)
                 if (clampedRight > clampedLeft) {
-                    rects += PillRect(clampedLeft, top, clampedRight, bottom, pill.color)
+                    rects += PillRect(clampedLeft, top, clampedRight, bottom, pill.color, outlined = pill.kind == PillKind.Code)
                 }
             }
         }
@@ -342,6 +359,13 @@ internal fun computePillRects(layout: TextLayoutResult, pills: List<TextPill>, w
 
 private const val PillVerticalInsetRatio = 0.05f
 private const val BidiMergeTolerancePx = 1.5f
+private const val Heading1Scale = 1.12f
+private const val Heading2Scale = 1.06f
+
+private sealed interface RenderedSegment {
+    data class Rich(val groups: List<Pair<MessageBlock, List<Piece>>>) : RenderedSegment
+    data class CodeBlock(val code: String, val language: String?) : RenderedSegment
+}
 
 /** A message's text as Slack shows it: formatting, links, mention pills, quotes, lists and code blocks. */
 @Composable
@@ -363,28 +387,51 @@ fun MessageBody(message: ConversationMessage, color: Color, me: String?, names: 
     }
     val hasMentions = remember(message.runs) { message.runs.any { it.mention != null } }
     val mentionNames = if (hasMentions) names else emptyMap()
-    val groups = remember(message.runs, mentionNames) { groups(MessageBodyRenderer.named(message.runs, mentionNames)) }
+    val segments = remember(message.runs, mentionNames) {
+        MessageSegment.split(MessageBodyRenderer.named(message.runs, mentionNames)).map { segment ->
+            when (segment) {
+                is MessageSegment.Rich -> RenderedSegment.Rich(groups(segment.runs))
+                is MessageSegment.CodeBlock -> RenderedSegment.CodeBlock(segment.code, segment.language)
+            }
+        }
+    }
     // The marker fills the list indent, so a wrapped line starts under the item's first word, as on the Mac.
     val indent = with(LocalDensity.current) { (textStyle.fontSize * UiMetrics.ListIndentScale).toDp() }
     // Slack ends an edited message's last line with a quiet "(edited)", or puts it under a code block.
-    val editedBelow = message.edited && groups.lastOrNull()?.first?.code == true
+    val editedBelow = message.edited && when (val last = segments.lastOrNull()) {
+        is RenderedSegment.CodeBlock -> true
+        is RenderedSegment.Rich -> last.groups.lastOrNull()?.first?.code == true
+        null -> false
+    }
     Column(verticalArrangement = Arrangement.spacedBy(UiMetrics.GapTiny)) {
-        groups.forEachIndexed { index, (block, pieces) ->
-            val content = @Composable {
-                MessagePieces(pieces, colors, color, textStyle, indent, me, message.kind == MessageKind.Emote,
-                    message.edited && !editedBelow && index == groups.lastIndex, onMention,
-                    endsMessage = index == groups.lastIndex && !block.code && !editedBelow)
+        segments.forEachIndexed { segIndex, segment ->
+            when (segment) {
+                is RenderedSegment.CodeBlock -> CodeBlockCard(
+                    messageId = message.id,
+                    code = segment.code,
+                    language = segment.language,
+                    baseStyle = textStyle,
+                )
+                is RenderedSegment.Rich -> segment.groups.forEachIndexed { groupIndex, (block, pieces) ->
+                    val isFinal = segIndex == segments.lastIndex && groupIndex == segment.groups.lastIndex
+                    val groupColor = if (block.quote > 0 && color == colors.textBody) colors.quoteText else color
+                    val content = @Composable {
+                        MessagePieces(pieces, colors, groupColor, textStyle, indent, me, message.kind == MessageKind.Emote,
+                            message.edited && !editedBelow && isFinal, onMention,
+                            endsMessage = isFinal && !block.code && !editedBelow)
+                    }
+                    val text = @Composable {
+                        if (block.code) Surface(Modifier.padding(start = indent * block.list).fillMaxWidth(), shape = MaterialTheme.shapes.small,
+                            color = colors.codeBlock, border = BorderStroke(UiMetrics.Divider, colors.codeBlockEdge)) {
+                            Box(Modifier.padding(UiMetrics.GapSmall)) { content() }
+                        } else content()
+                    }
+                    if (block.quote > 0) Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapMedium)) {
+                        Box(Modifier.width(UiMetrics.QuoteBar).fillMaxHeight().background(colors.quoteBar, MaterialTheme.shapes.extraSmall))
+                        text()
+                    } else text()
+                }
             }
-            val text = @Composable {
-                if (block.code) Surface(Modifier.padding(start = indent * block.list).fillMaxWidth(), shape = MaterialTheme.shapes.small,
-                    color = colors.codeBlock, border = BorderStroke(UiMetrics.Divider, colors.codeBlockEdge)) {
-                    Box(Modifier.padding(UiMetrics.GapSmall)) { content() }
-                } else content()
-            }
-            if (block.quote > 0) Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapMedium)) {
-                Box(Modifier.width(UiMetrics.QuoteBar).fillMaxHeight().background(colors.quoteBar, MaterialTheme.shapes.extraSmall))
-                text()
-            } else text()
         }
         if (editedBelow) Text("(edited)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
     }
@@ -416,8 +463,8 @@ private fun MessagePieces(pieces: List<Piece>, colors: AppColors, color: Color, 
                 is Piece.Text -> piece.lines
                 is Piece.Item -> piece.lines
             }
-            val styled = remember(lines, colors, codeSize, emote, edited, last, caption.fontSize, me, onMention) {
-                buildStyledText(lines, colors, codeSize, emote, edited && last, caption.fontSize, me, onMention)
+            val styled = remember(lines, colors, style.fontSize, codeSize, emote, edited, last, caption.fontSize, me, onMention) {
+                buildStyledText(lines, colors, style.fontSize, codeSize, emote, edited && last, caption.fontSize, me, onMention)
             }
             when (piece) {
                 is Piece.Text -> PillText(styled, top.then(ends), style, color) { if (last) laidOut[0] = it }
@@ -434,6 +481,7 @@ private fun MessagePieces(pieces: List<Piece>, colors: AppColors, color: Color, 
 private fun PillText(styled: StyledMessageText, modifier: Modifier, style: TextStyle, color: Color,
     onLayout: (TextLayoutResult) -> Unit) {
     val pillCorner = MaterialTheme.shapes.extraSmall
+    val pillBorder = SlatrixTheme.colors.inlineCodeEdge
     var drawLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val drawPills = if (styled.pills.isEmpty()) Modifier else Modifier.drawBehind {
         val layout = drawLayout ?: return@drawBehind
@@ -442,13 +490,27 @@ private fun PillText(styled: StyledMessageText, modifier: Modifier, style: TextS
         val radius = pillCorner.topStart.toPx(size, this)
         val cornerRadius = CornerRadius(radius, radius)
         val wrapPad = UiMetrics.LineGap.toPx()
+        val strokePx = UiMetrics.Hairline.toPx()
+        val halfStroke = strokePx / 2f
         for (rect in computePillRects(layout, styled.pills, wrapPad)) {
+            val width = rect.right - rect.left
+            val height = rect.bottom - rect.top
             drawRoundRect(
                 color = rect.color,
                 topLeft = Offset(rect.left, rect.top),
-                size = Size(rect.right - rect.left, rect.bottom - rect.top),
+                size = Size(width, height),
                 cornerRadius = cornerRadius,
             )
+            if (rect.outlined && pillBorder.alpha > 0f && width > strokePx && height > strokePx) {
+                val insetRadius = (radius - halfStroke).coerceAtLeast(0f)
+                drawRoundRect(
+                    color = pillBorder,
+                    topLeft = Offset(rect.left + halfStroke, rect.top + halfStroke),
+                    size = Size(width - strokePx, height - strokePx),
+                    cornerRadius = CornerRadius(insetRadius, insetRadius),
+                    style = Stroke(width = strokePx),
+                )
+            }
         }
     }
     Text(

@@ -106,7 +106,16 @@ object UiMetrics {
     val SheetIcon = 24.dp
     val ActionTile = 86.dp
     /** The accent rule beside a quoted message. */
-    val QuoteBar = 3.dp
+    val QuoteBar = 2.5.dp
+    /** Live typing dot beside [ShimmerText]. */
+    val ShimmerDot = 5.dp
+    /** Structured code block card spacing and copy confirmation timing. */
+    val CodeHeaderVertical = 6.dp
+    val CodeCopyPadH = 8.dp
+    val CodeCopyPadV = 3.dp
+    val CodeBodyHorizontal = 12.dp
+    val CodeBodyVertical = 10.dp
+    const val CodeCopyResetMillis = 1_300L
     /** About five @ suggestions before the list scrolls. */
     val MentionListHeight = 240.dp
     /** Reaction chips, snug around the emoji and faces, as Slack Android's. */
@@ -130,7 +139,7 @@ object UiMetrics {
     /** A list's indent, in multiples of the text size, as on the Mac. */
     const val ListIndentScale = 1.6f
     /** Code reads a little smaller than the text around it, as on the Mac. */
-    const val CodeTextScale = 0.9f
+    const val CodeTextScale = 0.89f
 }
 
 /** Defers reading [PaddingValues] until layout so animated bars never recompose the content behind them. */

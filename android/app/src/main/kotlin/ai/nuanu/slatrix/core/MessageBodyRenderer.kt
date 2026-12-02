@@ -9,7 +9,14 @@ import org.jsoup.nodes.TextNode
 enum class MessageTextStyle { Bold, Italic, Strike, Code, Underline }
 
 /** Where a run sits among a message's blocks, which the row indents and decorates. */
-data class MessageBlock(val quote: Int = 0, val list: Int = 0, val code: Boolean = false)
+data class MessageBlock(
+    val quote: Int = 0,
+    val list: Int = 0,
+    val code: Boolean = false,
+    val codeBlockId: Int = 0,
+    val codeLanguage: String? = null,
+    val heading: Int = 0,
+)
 
 data class MessageRun(
     val text: String,
@@ -91,6 +98,7 @@ object MessageBodyRenderer {
         val runs = mutableListOf<Piece>()
         private var output = 0
         private var visited = 0
+        private var nextCodeBlockId = 0
         private val last: Char? get() = runs.lastOrNull()?.text?.lastOrNull()
 
         fun append(value: String, style: MessageRun, literal: Boolean = false) {
@@ -118,7 +126,7 @@ object MessageBodyRenderer {
             if (runs.lastOrNull()?.style?.marker == true) return
             trimEnd(spacesOnly = true)
             val tail = runs.lastOrNull() ?: return
-            if (force || last != '\n') append("\n", MessageRun("", block = tail.style.block), literal = true)
+            if (force || last != '\n') append("\n", MessageRun("", block = tail.style.block.copy(heading = 0)), literal = true)
         }
 
         fun trimEnd(spacesOnly: Boolean = false) {
@@ -145,7 +153,9 @@ object MessageBodyRenderer {
                 "s", "strike", "del" -> next = next.styled(MessageTextStyle.Strike)
                 "u" -> next = next.styled(MessageTextStyle.Underline)
                 "code", "tt" -> next = next.styled(MessageTextStyle.Code)
-                "pre" -> next = next.styled(MessageTextStyle.Code).copy(block = next.block.copy(code = true))
+                "pre" -> next = next.styled(MessageTextStyle.Code).copy(
+                    block = next.block.copy(code = true, codeBlockId = ++nextCodeBlockId, codeLanguage = extractCodeLanguage(node))
+                )
                 "a" -> {
                     val link = safeLink(node.attr("href"))
                     val id = link?.let(ComposerFormat::mentionedUser)
@@ -169,7 +179,11 @@ object MessageBodyRenderer {
             }
             val block = name in blocks
             if (block) newline()
-            if (name in headings || name == "th") next = next.styled(MessageTextStyle.Bold)
+            if (name in headings) {
+                next = next.styled(MessageTextStyle.Bold).copy(block = next.block.copy(heading = name.substring(1).toIntOrNull() ?: 0))
+            } else if (name == "th") {
+                next = next.styled(MessageTextStyle.Bold)
+            }
             for (child in node.childNodes()) walk(child, next, depth + 1)
             if (name == "td" || name == "th") append("\t", MessageRun(""), literal = true)
             if (block) newline()
@@ -189,6 +203,25 @@ object MessageBodyRenderer {
                 number++
             }
             newline()
+        }
+
+        private fun extractCodeLanguage(node: Element): String? {
+            val classes = buildList {
+                add(node.attr("class"))
+                node.children().firstOrNull { it.normalName() == "code" }?.attr("class")?.let(::add)
+            }
+            for (raw in classes) {
+                for (token in raw.split(' ', '\t', '\n', '\r')) {
+                    val lang = when {
+                        token.startsWith("language-", ignoreCase = true) -> token.substring(9)
+                        token.startsWith("lang-", ignoreCase = true) -> token.substring(5)
+                        else -> continue
+                    }
+                    val clean = lang.filter { it.isLetterOrDigit() || it in "_+#.-" }.take(24)
+                    if (clean.isNotEmpty()) return clean
+                }
+            }
+            return null
         }
 
         private fun MessageRun.styled(style: MessageTextStyle) = copy(styles = styles + style)
