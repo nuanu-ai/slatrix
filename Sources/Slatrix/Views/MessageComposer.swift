@@ -173,8 +173,11 @@ struct MessageComposer: View {
                             )
                             .contentShape(RoundedRectangle(cornerRadius: m.radius))
                     }
-                    .buttonStyle(.icon)
-                    .foregroundStyle(showFormattingBar ? colors.textPrimary : muted)
+                    .buttonStyle(
+                        .icon(
+                            cornerRadius: m.radius,
+                            restForeground: showFormattingBar ? colors.textPrimary : muted)
+                    )
                     .help("Formatting").accessibilityLabel("Formatting")
                     .accessibilityAddTraits(showFormattingBar ? .isSelected : [])
                     iconButton("at", label: "Mention someone") {
@@ -205,11 +208,13 @@ struct MessageComposer: View {
         .overlay(
             shape.strokeBorder(
                 editor.isFocused
-                    ? colors.focusRing
+                    ? (colors.highContrast
+                        ? colors.focusRing : (colors.dark ? colors.accent.opacity(0.45) : colors.accentLine))
                     : (colors.highContrast ? colors.borderStrong : colors.border),
                 lineWidth: 1)
         )
-        .elevation(editor.isFocused ? .e1 : nil, cornerRadius: m.composerRadius)
+        .surfaceSheen(cornerRadius: m.composerRadius, active: !editor.isFocused)
+        .elevation(editor.isFocused ? .floating : nil, cornerRadius: m.composerRadius, drawsBorder: false)
         .animation(Motion.overlay, value: editor.isFocused)
         // Only the composer box itself disables on `inputDisabled`; floating accessories (reply Retry/Cancel, draft
         // status, toasts) stay live above it.
@@ -359,12 +364,14 @@ struct MessageComposer: View {
     private func formatButton(
         _ icon: String, label: String, keys: String, on: Bool, action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let corner = m(6)
+        return Button(action: action) {
             Image(systemName: icon).font(m.font(.body)).frame(width: m.iconButton, height: m.iconButton)
-                .background(on ? colors.selection : .clear, in: Circle())
-                .contentShape(Rectangle())
+                .background(on ? colors.selection : .clear, in: RoundedRectangle(cornerRadius: corner))
+                .contentShape(RoundedRectangle(cornerRadius: corner))
         }
-        .buttonStyle(.icon).foregroundStyle(on ? colors.textPrimary : muted).help("\(label) (\(keys))")
+        .buttonStyle(.icon(cornerRadius: corner, restForeground: on ? colors.textPrimary : muted))
+        .help("\(label) (\(keys))")
         .accessibilityLabel(label).accessibilityAddTraits(on ? .isSelected : [])
     }
 
@@ -405,18 +412,17 @@ struct MessageComposer: View {
     private var compact: Bool { appearance.density == .compact }
 
     private var attachButton: some View {
-        iconButton("plus", label: "Attach files", circular: true) { chooseFiles() }.disabled(
+        iconButton("plus", label: "Attach files", bold: true) { chooseFiles() }.disabled(
             sending || isEditing || preparingAttachments)
     }
 
-    private func iconButton(_ icon: String, label: String, circular: Bool = false, action: @escaping () -> Void)
+    private func iconButton(_ icon: String, label: String, bold: Bool = false, action: @escaping () -> Void)
         -> some View
     {
         Button(action: action) {
-            Image(systemName: icon).font(m.font(circular ? .body : .reading, circular ? .semibold : .regular))
+            Image(systemName: icon).font(m.font(bold ? .body : .reading, bold ? .semibold : .regular))
                 .frame(width: m.iconButton, height: m.iconButton)
-                .background(circular ? colors.sunken : Color.clear, in: Circle()).contentShape(Circle())
-        }.buttonStyle(.icon).foregroundStyle(muted).help(label).accessibilityLabel(label)
+        }.buttonStyle(.icon(cornerRadius: m.radius, restForeground: muted)).help(label).accessibilityLabel(label)
     }
 
     private var attachmentStrip: some View {

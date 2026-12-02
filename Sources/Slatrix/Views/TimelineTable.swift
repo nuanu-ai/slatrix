@@ -1388,11 +1388,15 @@ struct TimelineTable: NSViewRepresentable {
             MessageRow.topInset(m, grouped: entry.grouped, compact: compact, followsAttachment: entry.followsAttachment)
         )
         let y = min(max(top.y + inset - size.height, visible.minY + m.sp4), visible.maxY - size.height)
-        let target = NSPoint(x: top.x - m.conversationInset(thread: context.isThread) - size.width, y: y)
+        let x = max(visible.minX + m.sp4, top.x - m.conversationInset(thread: context.isThread) - size.width)
+        let target = NSPoint(x: x, y: y)
         let wasHidden = toolbar.isHidden
         toolbar.isHidden = false
+        toolbar.clipsToBounds = false
         let duration = Motion.overlayDuration
         if wasHidden && duration > 0 {
+            toolbar.wantsLayer = true
+            toolbar.layer?.masksToBounds = false
             toolbar.alphaValue = 0
             toolbar.frame.origin = NSPoint(x: target.x, y: target.y + m(3))
             NSAnimationContext.runAnimationGroup { animation in
@@ -1400,6 +1404,19 @@ struct TimelineTable: NSViewRepresentable {
                 animation.timingFunction = Motion.curve
                 toolbar.animator().alphaValue = 1
                 toolbar.animator().frame.origin = target
+            }
+            if let layer = toolbar.layer {
+                let cx = size.width / 2
+                let cy = size.height / 2
+                var start = CATransform3DMakeTranslation(cx, cy, 0)
+                start = CATransform3DScale(start, 0.98, 0.98, 1)
+                start = CATransform3DTranslate(start, -cx, -cy, 0)
+                let scale = CABasicAnimation(keyPath: "transform")
+                scale.fromValue = NSValue(caTransform3D: start)
+                scale.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                scale.duration = duration
+                scale.timingFunction = Motion.curve
+                layer.add(scale, forKey: "slatrix.toolbar.scale")
             }
         } else {
             toolbar.alphaValue = 1
@@ -1782,11 +1799,11 @@ struct TimelineDayDivider: View {
         let colors = appearance.colors
         HStack(spacing: m.sp12) {
             Rectangle().fill(colors.border.opacity(0.7)).frame(height: 1)
-            Text(label).font(m.font(.subheadline, .medium)).foregroundStyle(colors.textSecondary)
+            Text(label).font(m.font(.subheadline, .medium)).foregroundStyle(colors.textTertiary)
                 .padding(.horizontal, m(10))
                 .frame(height: m(18))
                 .background(colors.canvas, in: Capsule())
-                .overlay(Capsule().strokeBorder(colors.border, lineWidth: 1))
+                .overlay(Capsule().strokeBorder(colors.border.opacity(0.75), lineWidth: 1))
             Rectangle().fill(colors.border.opacity(0.7)).frame(height: 1)
         }
         // 18 above the 18 pt capsule (36 pt total), plus 2 below where a compact row brings only 2 of its own.

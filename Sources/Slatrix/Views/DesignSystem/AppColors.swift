@@ -460,6 +460,8 @@ struct AppColors {
     var selection: Color { ink.opacity((dark ? 0.1 : 0.07) * neutrals.lines) }
     /// Words a search matched, in a result.
     var highlight: Color { Color(hex: 0xffcc00).opacity(dark ? 0.3 : 0.4) }
+    /// Calm accent wash behind a message jumped to (search result, reply quote, pin) as it fades back to the canvas.
+    var jumpHighlight: Color { (dark ? accent : accentFill).opacity(dark ? 0.14 : 0.10) }
     /// The keyboard focus ring around buttons, rows and fields: the system's in normal mode, or a contrast-checked
     /// ring on colored sidebars and under Increase contrast so keyboard focus never fades into the surface.
     static var focusRing: Color { Color(nsColor: .keyboardFocusIndicatorColor) }

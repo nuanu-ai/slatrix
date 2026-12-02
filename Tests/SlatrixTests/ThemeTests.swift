@@ -252,6 +252,19 @@ struct ThemeTests {
             #expect(
                 contrast(over(colors.focusRing, colors.canvas), colors.canvas) >= 3.0,
                 "\(theme) \(variant) accent=\(name) focusRing")
+            let jumpSurface = over(colors.jumpHighlight, colors.canvas)
+            #expect(
+                contrast(colors.textPrimary, jumpSurface) >= 4.5,
+                "\(theme) \(variant) accent=\(name) textPrimary/jumpHighlight")
+            #expect(
+                contrast(colors.textBody, jumpSurface) >= 4.5,
+                "\(theme) \(variant) accent=\(name) textBody/jumpHighlight")
+            #expect(
+                contrast(colors.textSecondary, jumpSurface) >= 4.5,
+                "\(theme) \(variant) accent=\(name) textSecondary/jumpHighlight")
+            #expect(
+                contrast(colors.mentionYouText, over(colors.mentionYouFill, jumpSurface)) >= 4.5,
+                "\(theme) \(variant) accent=\(name) mentionYou/jumpHighlight")
             let sidebar = colors.onSidebar
             let bases = [colors.sidebar, colors.sidebarEnd].flatMap { [over($0, .black), over($0, .white)] }
             for base in bases {

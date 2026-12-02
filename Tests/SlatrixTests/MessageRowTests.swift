@@ -441,10 +441,15 @@ struct MessageRowTests {
         }
         let rest = size(hovering: false, offered: 700)
         let hovered = size(hovering: true, offered: 700)
+        let narrow = size(hovering: false, offered: 170)
         #expect(rest.width <= ThreadRepliesBar.maxWidth + 1)
         #expect(hovered.width <= ThreadRepliesBar.maxWidth + 1)
         #expect(abs(rest.width - hovered.width) < 0.5, "Hovering must not shrink the hit area under the pointer")
         #expect(abs(rest.height - hovered.height) < 0.5)
+        #expect(rest.height >= 26 - 0.5)
+        #expect(
+            abs(narrow.height - rest.height) < 0.5,
+            "Narrow panes must truncate the trailing timestamp rather than wrapping the reply count onto two lines")
     }
 
     @Test("Hovered MessageRow paints full-bleed opaque rowHover so wallpaper behind it never bleeds through")

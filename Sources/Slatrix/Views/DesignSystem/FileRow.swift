@@ -65,22 +65,24 @@ struct FileRow<Menu: View>: View {
     private var actions: some View {
         let colors = appearance.colors
         let side = MessageToolbar.button
-        return HStack(spacing: 0) {
+        let buttonCorner = m(6)
+        return HStack(spacing: m(1)) {
             if downloading {
                 DelayedProgress().frame(width: m(side), height: m(side))
             } else if let onDownload {
                 IconButton(
-                    symbol: "arrow.down.to.line", label: "Download", role: .body, side: side, action: onDownload
+                    symbol: "arrow.down.to.line", label: "Download", role: .body, side: side,
+                    cornerRadius: buttonCorner, brightensOnHover: true, action: onDownload
                 )
                 .focused($focus, equals: .download)
             }
             SwiftUI.Menu(content: menu) {
                 Image(systemName: "ellipsis").font(m.font(.body)).frame(width: m(side), height: m(side))
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: m(side)).help("More actions")
+            }.menuStyle(.button).buttonStyle(.icon(cornerRadius: buttonCorner)).menuIndicator(.hidden)
+                .help("More actions")
                 .focused($focus, equals: .menu)
-        }.foregroundStyle(colors.textSecondary).padding(.horizontal, m.sp2).frame(height: m(side))
-            .background(colors.overlay, in: RoundedRectangle(cornerRadius: m.radius))
-            .elevation(.e1, cornerRadius: m.radius)
+        }.foregroundStyle(colors.textSecondary).padding(m(3))
+            .floatingToolbarSurface(cornerRadius: m(9))
     }
 }
 

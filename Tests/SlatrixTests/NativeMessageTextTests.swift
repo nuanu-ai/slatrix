@@ -152,6 +152,26 @@ struct NativeMessageTextTests {
         #expect(text.attribute(.mentionPill, at: 6, effectiveRange: nil) == nil)
         #expect(text.attribute(.link, at: 0, effectiveRange: nil) as? URL == profile)
         #expect(text.attribute(.underlineStyle, at: 0, effectiveRange: nil) == nil)
+        let mentionFont = text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        let plainFont = NSFont.systemFont(ofSize: 15, weight: .regular)
+        let mediumFont = NSFont.systemFont(ofSize: 15, weight: .medium)
+        #expect(mentionFont == mediumFont && mentionFont != plainFont)
+
+        // Pill geometry: 5 pt-scaled radius, foreground-derived border, tight edge before punctuation, and gap between adjacent pills.
+        let punctuated = laidOut([
+            MessageBodyRun(text: "Hi "), mention("Alice"), MessageBodyRun(text: ": "), mention("Bob"),
+            MessageBodyRun(text: " "), mention("Cara"),
+        ])
+        let layout = punctuated.layoutManagers[0] as! PillLayoutManager
+        let found = layout.pills(forCharacterRange: NSRange(location: 0, length: punctuated.length))
+        #expect(found.count == 3)
+        let aliceGlyphs = glyphs(punctuated, (punctuated.string as NSString).range(of: "@Alice"))
+        let colonGlyphs = glyphs(punctuated, (punctuated.string as NSString).range(of: ":"))
+        #expect(found[0].radius > 15 * 4.5 / 14)
+        #expect(found[0].rect.maxX < colonGlyphs.midX)
+        #expect((aliceGlyphs.minX - found[0].rect.minX) > (found[0].rect.maxX - aliceGlyphs.maxX))
+        #expect(found[1].rect.maxX < found[2].rect.minX)
+        #expect(found[0].border.alphaComponent > 0.2 && found[0].border != found[0].fill)
     }
 
     private func style(_ text: NSAttributedString, at index: Int) -> NSParagraphStyle? {
@@ -642,7 +662,7 @@ struct NativeMessageTextTests {
         "CodeSyntaxHighlighter preserves raw source text, scopes # comments by language, and scales linearly")
     func syntaxHighlighterPreservesTextAndTintsTokens() {
         let colors = AppColors(dark: true)
-        let source = "let size = NSSize(width: 42, height: 10) // \"note\""
+        let source = "let size = sizeThatFits(NSSize(width: 42, height: 10)) // \"note\""
         let attributed = CodeSyntaxHighlighter.attributed(
             source, language: "swift", colors: colors, font: Metrics().codeFont)
         #expect(String(attributed.characters) == source)
@@ -652,6 +672,7 @@ struct NativeMessageTextTests {
             return text[range].foregroundColor
         }
         #expect(color(of: "let", in: attributed) == colors.fileGlyph(.video))
+        #expect(color(of: "sizeThatFits", in: attributed) == colors.fileGlyph(.image))
         #expect(color(of: "NSSize", in: attributed) == colors.accent)
         #expect(color(of: "42", in: attributed) == colors.warning)
         #expect(color(of: "// \"note\"", in: attributed) == colors.textSecondary)

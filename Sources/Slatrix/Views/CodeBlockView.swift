@@ -103,6 +103,7 @@ enum CodeSyntaxHighlighter {
         let baseColor = colors.textBody
         let keywordColor = colors.fileGlyph(.video)
         let typeColor = colors.accent
+        let functionColor = colors.fileGlyph(.image)
         let stringColor = colors.success
         let numberColor = colors.warning
         let commentColor = colors.textSecondary
@@ -231,6 +232,10 @@ enum CodeSyntaxHighlighter {
                     flushPlain(upTo: start)
                     append(slice, color: typeColor)
                     plainStart = cursor
+                } else if cursor < end && code[cursor] == "(" {
+                    flushPlain(upTo: start)
+                    append(slice, color: functionColor)
+                    plainStart = cursor
                 }
                 continue
             }
@@ -257,6 +262,7 @@ struct CodeBlockView: View {
 
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
+    @State private var hoveringCard = false
 
     /// Visually drops a single POSIX line terminator at the end of the rendered card while `onCopy` always copies `code` verbatim.
     private var displayCode: String {
@@ -267,7 +273,8 @@ struct CodeBlockView: View {
         let colors = appearance.colors
         let shape = RoundedRectangle(cornerRadius: m(10))
         VStack(alignment: .leading, spacing: 0) {
-            CodeBlockHeader(code: code, language: language, messageID: messageID, onCopy: onCopy)
+            CodeBlockHeader(
+                code: code, language: language, messageID: messageID, cardHovered: hoveringCard, onCopy: onCopy)
             Rectangle().fill(colors.border).frame(height: 1)
             CodeBlockContent(
                 code: displayCode, language: language, dark: colors.dark, theme: colors.theme,
@@ -275,9 +282,11 @@ struct CodeBlockView: View {
             )
             .equatable()
         }
-        .background(colors.raised, in: shape)
+        .background(colors.rowHover, in: shape)
         .overlay(shape.strokeBorder(colors.border, lineWidth: 1))
+        .surfaceSheen(cornerRadius: m(10))
         .clipShape(shape)
+        .onHover { hoveringCard = $0 }
     }
 }
 
@@ -286,6 +295,7 @@ private struct CodeBlockHeader: View {
     let code: String
     let language: String?
     let messageID: String?
+    let cardHovered: Bool
     let onCopy: (String) -> Void
 
     @Environment(\.metrics) private var m
@@ -296,10 +306,11 @@ private struct CodeBlockHeader: View {
 
     var body: some View {
         let colors = appearance.colors
+        let buttonShape = RoundedRectangle(cornerRadius: m(6))
         HStack(spacing: m.sp8) {
             Text(language ?? "code")
                 .font(m.font(.subheadline, .medium, design: .monospaced))
-                .foregroundStyle(colors.textSecondary)
+                .foregroundStyle(colors.textTertiary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
@@ -311,19 +322,20 @@ private struct CodeBlockHeader: View {
                 // Keep both labels in one ZStack so Copy → Copied never widens the button or wraps the header.
                 ZStack(alignment: .trailing) {
                     label(symbol: "doc.on.doc", title: "Copy", semibold: false)
-                        .foregroundStyle(hoveringCopy ? colors.textPrimary : colors.textSecondary)
+                        .foregroundStyle(hoveringCopy ? colors.textPrimary : colors.textTertiary)
                         .opacity(copied ? 0 : 1)
                     label(symbol: "checkmark", title: "Copied", semibold: true)
                         .foregroundStyle(colors.success)
                         .opacity(copied ? 1 : 0)
                 }
                 .padding(.horizontal, m(7)).padding(.vertical, m.sp2)
-                .background(
-                    hoveringCopy ? colors.hover : .clear,
-                    in: RoundedRectangle(cornerRadius: m(6)))
+                .background(hoveringCopy ? colors.hover : .clear, in: buttonShape)
+                .overlay(buttonShape.strokeBorder(hoveringCopy ? colors.border : .clear, lineWidth: 1))
             }
             .buttonStyle(.row)
+            .opacity(cardHovered || hoveringCopy || copied ? 1 : 0.72)
             .onHover { hoveringCopy = $0 }
+            .animation(Motion.overlay, value: cardHovered)
             .animation(Motion.overlay, value: copied)
             .animation(Motion.overlay, value: hoveringCopy)
             .help("Copy code")
