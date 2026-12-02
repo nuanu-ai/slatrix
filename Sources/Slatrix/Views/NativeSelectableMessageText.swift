@@ -262,7 +262,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         let isProbe = proposal.width == nil
         let width = max(1, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? Self.fallbackWidth)
         let layoutWidth = floor(width)
-        let line = ceil(fontSize + 3)
+        let line = CGFloat(ceil(fontSize + 3))
         // Stacks probe with a zero width; laying text out a glyph per line would be the costliest layout of all.
         guard layoutWidth >= fontSize * 2 else { return CGSize(width: width, height: line) }
         // Check cached widths and single-line short-circuit BEFORE mutating the text container, so SwiftUI probes and
