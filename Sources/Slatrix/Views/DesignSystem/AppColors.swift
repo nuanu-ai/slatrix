@@ -41,7 +41,7 @@ struct AppColors {
 
     /// What a theme changes: its surfaces, its text, and the ink its lines, wells and hovers are drawn in.
     private struct Neutrals {
-        var text, secondary, tertiary, canvas, rowHover, raised, surfaceCard, sidebar, overlay, control: UInt32
+        var text, body, secondary, tertiary, canvas, rowHover, raised, surfaceCard, sidebar, overlay, control: UInt32
         var ink: UInt32
         /// How much stronger lines and the selection are than the default theme's.
         var lines = 1.0
@@ -53,39 +53,39 @@ struct AppColors {
             switch (theme == .sand, dark, highContrast) {
             // Warm paper.
             case (true, false, false):
-                (text, secondary, tertiary) = (0x231f1a, 0x60574c, 0x6e655a)
+                (text, body, secondary, tertiary) = (0x231f1a, 0x302b24, 0x60574c, 0x6e655a)
                 (canvas, rowHover, raised, surfaceCard) = (0xfdfbf7, 0xf7f3eb, 0xf2ece2, 0xfffdfa)
                 (sidebar, overlay, control, ink) = (0xf2ece2, 0xfffdfa, 0xffffff, 0x3c2814)
             case (true, false, true):
-                (text, secondary, tertiary) = (0x000000, 0x3e372f, 0x574f45)
+                (text, body, secondary, tertiary) = (0x000000, 0x000000, 0x3e372f, 0x574f45)
                 (canvas, rowHover, raised, surfaceCard) = (0xfdfbf7, 0xf7f3eb, 0xf2ece2, 0xfffdfa)
                 (sidebar, overlay, control, ink) = (0xf2ece2, 0xfffdfa, 0xffffff, 0x3c2814)
                 lines = 2
             case (true, true, false):
-                (text, secondary, tertiary) = (0xf2ede6, 0xaaa195, 0x9b9286)
+                (text, body, secondary, tertiary) = (0xf2ede6, 0xdbd5cc, 0xaaa195, 0x9b9286)
                 (canvas, rowHover, raised, surfaceCard) = (0x171512, 0x1f1c18, 0x27231e, 0x27231e)
                 (sidebar, overlay, control, ink) = (0x221f1a, 0x2e2a24, 0x26221d, 0xfff0dc)
             case (true, true, true):
-                (text, secondary, tertiary) = (0xffffff, 0xccc5bc, 0xb5ada2)
+                (text, body, secondary, tertiary) = (0xffffff, 0xffffff, 0xccc5bc, 0xb5ada2)
                 (canvas, rowHover, raised, surfaceCard) = (0x050403, 0x13110e, 0x1e1a16, 0x1e1a16)
                 (sidebar, overlay, control, ink) = (0x161310, 0x27231d, 0x181512, 0xfff0dc)
                 lines = 2
             // Neutral graphite base shared by Glass, Neutral, Aubergine, Jade and Ocean.
             case (false, false, false):
-                (text, secondary, tertiary) = (0x1d1d1f, 0x58585e, 0x6c6c72)
+                (text, body, secondary, tertiary) = (0x1d1d1f, 0x2b2b30, 0x58585e, 0x6c6c72)
                 (canvas, rowHover, raised, surfaceCard) = (0xffffff, 0xf6f6f8, 0xf2f2f5, 0xffffff)
                 (sidebar, overlay, control, ink) = (0xf3f3f5, 0xfbfbfd, 0xffffff, 0x000000)
             case (false, false, true):
-                (text, secondary, tertiary) = (0x000000, 0x3d3d42, 0x55555b)
+                (text, body, secondary, tertiary) = (0x000000, 0x000000, 0x3d3d42, 0x55555b)
                 (canvas, rowHover, raised, surfaceCard) = (0xffffff, 0xf5f5f7, 0xf0f0f2, 0xffffff)
                 (sidebar, overlay, control, ink) = (0xf0f0f2, 0xffffff, 0xffffff, 0x000000)
                 lines = 2
             case (false, true, false):
-                (text, secondary, tertiary) = (0xf5f5f7, 0x9e9ea5, 0x8e8e94)
+                (text, body, secondary, tertiary) = (0xf5f5f7, 0xdcdce2, 0x9e9ea5, 0x8e8e94)
                 (canvas, rowHover, raised, surfaceCard) = (0x141416, 0x1b1b1f, 0x222227, 0x222227)
                 (sidebar, overlay, control, ink) = (0x1d1d20, 0x27272d, 0x1f1f22, 0xffffff)
             case (false, true, true):
-                (text, secondary, tertiary) = (0xffffff, 0xc7c7cc, 0xaeaeb2)
+                (text, body, secondary, tertiary) = (0xffffff, 0xffffff, 0xc7c7cc, 0xaeaeb2)
                 (canvas, rowHover, raised, surfaceCard) = (0x000000, 0x101012, 0x19191d, 0x19191d)
                 (sidebar, overlay, control, ink) = (0x141416, 0x222226, 0x161618, 0xffffff)
                 lines = 2
@@ -182,6 +182,7 @@ struct AppColors {
         colors.dark = true
         colors.accentBase = .white
         colors.neutrals.text = 0xffffff
+        colors.neutrals.body = 0xffffff
         colors.neutrals.ink = 0xffffff
         colors.neutrals.canvas = surface.start
         colors.neutrals.rowHover = Self.mix(0xffffff, 0.08, over: surface.start)
@@ -255,8 +256,8 @@ struct AppColors {
 
     /// Names, titles and headings.
     var textPrimary: Color { Color(hex: neutrals.text) }
-    /// Message bodies and running text.
-    var textBody: Color { textPrimary }
+    /// Message bodies and running text, stepping subtly calmer than titles in normal contrast.
+    var textBody: Color { Color(hex: neutrals.body) }
     /// Times, descriptions, section titles, secondary lines.
     var textSecondary: Color { Color(hex: neutrals.secondary) }
     /// Icons at rest, placeholders, disabled text and hints.

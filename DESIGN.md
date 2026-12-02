@@ -78,11 +78,13 @@ All sizes come from `TextRole` and `Metrics`, scaling uniformly with window zoom
 
 Message bodies and the composer share reading line spacing, paragraph spacing, and line-breaking rules in `MessageBlocks`:
 
+- `textBody` steps subtly calmer than `textPrimary` in normal contrast (`#dcdce2` vs `#f5f5f7` in dark neutral themes, `#2b2b30` vs `#1d1d1f` in light, and `#dbd5cc` / `#302b24` in Sand) so author names and headings anchor the timeline while long threads stay comfortable to read. Increase contrast returns `textBody` to full `textPrimary`.
 - Reading line spacing scales with `fontSize` (`fontSize * 0.27`, producing ~21 pt lines at 14 pt).
 - Non-code paragraphs carry `paragraphSpacing` (`fontSize * 0.25`, `3.5 pt` at 14 pt) so explicit line breaks (`\n`) separate cleanly from soft-wrapped lines inside the same paragraph.
 - Non-code paragraphs enable `lineBreakStrategy = .pushOut` so macOS avoids leaving single-word orphans at the end of wrapped lines.
 - Rendered messages collapse blank lines between non-code paragraphs to `0.5 * fontSize` (`7 pt` at 14 pt) with zero extra `paragraphSpacing`, giving multi-paragraph posts clear air while the composer keeps full editable blank lines for caret placement.
-- Code blocks keep `0` internal paragraph spacing, standard line breaking, and intact blank lines.
+- Message headings carry subtle `-0.02 em` optical kerning in `textPrimary`; inline code uses `0.89x` reading size (`~12.5 pt` at `14 pt`) with a `0.5 pt` inset hairline around its pill; quotes use a crisp `0.18x` (`~2.5 pt`) vertical bar with softened body/secondary ink.
+- Top-level fenced code blocks render as structured `CodeBlockView` cards on `colors.raised` with a `1px` `colors.border` hairline, a quiet header bar showing the Matrix HTML `language-*` label and a `Copy → ✓` button, and subtle theme-aware syntax tinting using semantic `AppColors` roles. Code nested inside quotes or lists, and line-limited previews, stay inline with intact blank lines.
 
 File names in `FileCard`, `FileRow`, and staged composer tiles stay visually subordinate to sender names: `.body` (`13 pt`) Medium for the filename and `.caption` (`12 pt`) muted text for type and size metadata.
 
@@ -103,17 +105,20 @@ Hovered message rows paint a full-bleed opaque `colors.rowHover` band edge to ed
 Components inside message rows hug their content instead of stretching into half-empty rectangles across wide windows:
 
 - `FileCard` fits its content between `240 pt` minimum and `348 pt` maximum width (clamped to narrow panes), with a `36 pt` tinted `FileTypeIcon`, middle-truncated `.body` Medium filename, `.caption` metadata, `colors.surfaceCard` fill, and a `1px` border (`colors.border` at rest, `colors.borderStrong` on hover). Hovering reveals quiet trailing Download and More controls inside reserved horizontal padding so they never collide with the filename or shift row geometry.
-- `ThreadRepliesBar` fits its content up to `340 pt` maximum width without a greedy spacer, placing the trailing chevron `8 pt` after "View thread". Hovering fills the bar with opaque `colors.overlay` and a `1px` `colors.border` hairline at constant height (`minHeight: 24 pt`).
-- `MessageToolbar` uses an `8 pt` corner radius (`m.radius`) on `colors.overlay` with `.elevation(.e1, cornerRadius: m.radius)`. A `1px` vertical `colors.border` divider (`16 pt` tall) separates the three quick-reaction emojis from the monochrome SF Symbol actions.
+- `ThreadRepliesBar` fits its content up to `340 pt` maximum width without a greedy spacer, placing the trailing chevron `8 pt` after "View thread". Hovering fills the bar with opaque `colors.overlay` and a `1px` `colors.border` hairline at constant height (`minHeight: 24 pt`), crossfading the label and nudging the chevron `2.5 pt` right over `Motion.overlay`.
+- `TimelineDayDivider` sets the date label inside an `18 pt` hairline capsule on `colors.canvas` flanked by muted divider lines, preserving the `36 pt` comfortable (`38 pt` compact) divider rhythm.
+- `MessageComposer` uses concentric geometry (`m.composerRadius` `14 pt` outer shell with `m.radius` `8 pt` inner send/format buttons and editing banner at a `6 pt` inset). Focus shifts the `1px` border from `colors.border` to contrast-checked `colors.focusRing` with a subtle `.e1` elevation lift over `Motion.overlay` instead of a wide blue halo.
+- `MessageToolbar` uses an `8 pt` corner radius (`m.radius`) on `colors.overlay` with `.elevation(.e1, cornerRadius: m.radius)`, easing in on initial hover with a `3 pt` upward lift over `Motion.overlayDuration` while snapping cleanly between adjacent rows. A `1px` vertical `colors.border` divider (`16 pt` tall) separates the three quick-reaction emojis from the monochrome SF Symbol actions.
 - Cards in side panes and settings (`PinnedMessagesView`, `PreferencesView`) sit on `colors.raised` with `m.radiusLarge` (`12 pt`) corners and a `1px` `colors.border` hairline.
 
 ## Motion
 
-Motion stays quiet and respects macOS Reduce Motion. Every token in `Motion` returns `nil` when `accessibilityDisplayShouldReduceMotion` is enabled:
+Motion stays quiet and respects macOS Reduce Motion. Every token in `Motion` uses a crisp exponential ease-out (`cubic-bezier(0.16, 1, 0.3, 1)`) and returns `nil` when `accessibilityDisplayShouldReduceMotion` is enabled:
 
-- `Motion.overlay` (`120 ms` ease-out): popovers, menus, toasts, floating composer accessories, and hover control reveals.
-- `Motion.content` (`120 ms` ease-out): late-arriving images fading over placeholders, typing indicator updates, and composer height changes when edit, formatting, or attachment strips toggle.
-- `Motion.pane` (`150 ms` ease-out): sidebar and side pane open/close transitions.
-- `Motion.highlight` (`1 s` ease-out): jump-to-message highlight fading out after landing.
+- `Motion.overlay` (`120 ms` exponential ease-out): popovers, menus, toasts, hover toolbar entry, `ThreadRepliesBar` hover crossfade, `CodeBlockView` Copy feedback, composer focus lift, and floating jump pill (`6 pt` offset).
+- `Motion.content` (`120 ms` exponential ease-out): late-arriving images fading over placeholders, typing indicator updates, and composer height changes when edit, formatting, or attachment strips toggle.
+- `Motion.pane` (`150 ms` exponential ease-out): sidebar and side pane open/close transitions.
+- `Motion.highlight` (`1 s` exponential ease-out): jump-to-message highlight fading out after landing.
+- Live typing in `ChannelHeader` renders through `ShimmerText` (a quiet breathing accent dot with a sweeping gradient mask), falling back to static text under Reduce Motion.
 
 Row hover, selection changes, tab switches, and ordinary button clicks are instant. Never introduce bouncy springs or durations longer than `150 ms` for routine desktop chrome.

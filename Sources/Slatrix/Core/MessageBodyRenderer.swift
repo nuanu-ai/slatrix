@@ -15,6 +15,10 @@ struct MessageBlock: Hashable, Sendable {
     var list = 0
     /// Inside `<pre>`.
     var code = false
+    /// Distinct non-zero identifier per `<pre>` element so adjacent code blocks stay separate.
+    var codeBlockID = 0
+    /// Language hint from `<pre><code class="language-...">`, sanitized and lowercased.
+    var codeLanguage: String? = nil
     /// 1 to 6 inside `<h1>` to `<h6>`. Only the Mac draws it, so the shared cases leave it out.
     var heading = 0
 }
@@ -431,6 +435,7 @@ final class MessageBodyRenderer: @unchecked Sendable {
         var runs: [MessageBodyRun] = []
         var outputUnits = 0
         var visitedNodes = 0
+        var nextCodeBlockID = 0
         var containsSpoilers = false
         var lastCharacter: Character? { runs.last?.text.last }
 
@@ -583,10 +588,19 @@ final class MessageBodyRenderer: @unchecked Sendable {
         case "i", "em": next.style.insert(.italic)
         case "s", "strike", "del": next.style.insert(.strike)
         case "u": next.style.insert(.underline)
-        case "code", "tt": next.style.insert(.code)
+        case "code", "tt":
+            next.style.insert(.code)
+            if next.block.code, next.block.codeLanguage == nil, let lang = codeLanguage(from: element) {
+                next.block.codeLanguage = lang
+            }
         case "pre":
             next.style.insert(.code)
             next.block.code = true
+            if next.block.codeBlockID == 0 {
+                builder.nextCodeBlockID += 1
+                next.block.codeBlockID = builder.nextCodeBlockID
+            }
+            if let lang = codeLanguage(from: element) { next.block.codeLanguage = lang }
         case "a":
             next.link = element.attribute(forName: "href").flatMap { safeLink($0.stringValue ?? "") }
             if let id = mentionedUser(next.link) {
@@ -650,5 +664,22 @@ final class MessageBodyRenderer: @unchecked Sendable {
         }
         if name == "td" || name == "th" { try builder.append("\t", context: Context(), literal: true) }
         if block { try builder.newline() }
+    }
+
+    private static func codeLanguage(from element: XMLElement) -> String? {
+        guard let raw = element.attribute(forName: "class")?.stringValue else { return nil }
+        for token in raw.split(whereSeparator: \.isWhitespace) {
+            let lower = token.lowercased()
+            let prefix = lower.hasPrefix("language-") ? "language-" : lower.hasPrefix("lang-") ? "lang-" : nil
+            guard let prefix else { continue }
+            let name = String(lower.dropFirst(prefix.count))
+            guard !name.isEmpty, name.count <= 24,
+                name.unicodeScalars.allSatisfy({
+                    ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9") || "+#-._".unicodeScalars.contains($0)
+                })
+            else { continue }
+            return name
+        }
+        return nil
     }
 }

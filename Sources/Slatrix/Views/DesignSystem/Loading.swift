@@ -112,3 +112,79 @@ struct AfterLoadingDelay<Content: View>: View {
             }
     }
 }
+
+/// Live status text (such as typing) with a quiet breathing dot and sweeping highlight overlay; static under Reduce Motion.
+struct ShimmerText: View {
+    let text: String
+    @Environment(\.metrics) private var m
+    @Environment(\.accessibilityReduceMotion) private var environmentReduced
+    @ThemeColors private var colors
+    @State private var sweep: CGFloat = -1
+    @State private var pulse = false
+
+    private var reduced: Bool { environmentReduced || Motion.isReduced }
+
+    var body: some View {
+        HStack(spacing: m(6)) {
+            if !reduced {
+                Circle()
+                    .fill(colors.accent)
+                    .frame(width: m(5), height: m(5))
+                    .opacity(pulse ? 0.95 : 0.4)
+                    .scaleEffect(pulse ? 1 : 0.85)
+            }
+            // Base text always renders at full WCAG AA contrast; the shimmer only lifts a soft band over it.
+            Text(text)
+                .font(m.font(.caption))
+                .foregroundStyle(colors.textSecondary)
+                .overlay {
+                    if !reduced {
+                        Text(text)
+                            .font(m.font(.caption))
+                            .foregroundStyle(colors.textPrimary)
+                            .mask {
+                                GeometryReader { proxy in
+                                    let width = max(proxy.size.width, m(60))
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: .clear, location: 0),
+                                            .init(color: .black.opacity(0.85), location: 0.5),
+                                            .init(color: .clear, location: 1),
+                                        ],
+                                        startPoint: .leading, endPoint: .trailing
+                                    )
+                                    .frame(width: width * 0.65)
+                                    .offset(x: sweep * width)
+                                }
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+        }
+        .onAppear { syncAnimation() }
+        .onChange(of: reduced) { syncAnimation() }
+        .onDisappear { stopAnimation() }
+    }
+
+    private func syncAnimation() {
+        guard !reduced else { return stopAnimation() }
+        sweep = -0.7
+        pulse = false
+        withAnimation(.linear(duration: 2.1).repeatForever(autoreverses: false)) {
+            sweep = 1.1
+        }
+        withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
+            pulse = true
+        }
+    }
+
+    private func stopAnimation() {
+        var reset = Transaction()
+        reset.disablesAnimations = true
+        withTransaction(reset) {
+            sweep = -0.7
+            pulse = false
+        }
+    }
+}

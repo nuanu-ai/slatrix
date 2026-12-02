@@ -37,6 +37,7 @@ struct ThemeTests {
         ]
         for surface in surfaces {
             #expect(contrast(colors.textPrimary, surface) >= 4.5, "\(theme) dark=\(dark) hc=\(highContrast)")
+            #expect(contrast(colors.textBody, surface) >= 4.5, "\(theme) dark=\(dark) hc=\(highContrast) textBody")
             #expect(contrast(colors.textSecondary, surface) >= 4.5, "\(theme) dark=\(dark) hc=\(highContrast)")
         }
         for surface in [
@@ -113,11 +114,28 @@ struct ThemeTests {
             abs(boostedStrong - normalStrong * 2) < 0.005,
             "\(theme) dark=\(dark): borderStrong alpha \(boostedStrong) should double \(normalStrong)")
         #expect(contrast(boosted.textPrimary, boosted.canvas) > contrast(normal.textPrimary, normal.canvas))
+        #expect(contrast(boosted.textBody, boosted.canvas) > contrast(normal.textBody, normal.canvas))
         #expect(contrast(boosted.textSecondary, boosted.canvas) > contrast(normal.textSecondary, normal.canvas))
         if dark {
             #expect(luminance(boosted.canvas) < luminance(normal.canvas))
             #expect(luminance(boosted.canvas) <= 0.003)
         }
+    }
+
+    @Test(
+        "Body prose steps down subtly from primary titles in normal mode and maximizes under Increase contrast",
+        arguments: ColorTheme.allCases, [false, true])
+    func bodyProseHierarchy(theme: ColorTheme, dark: Bool) {
+        let accent = AppColors.resolve(.systemBlue, dark: dark)
+        let normal = AppColors(dark: dark, accent: accent, theme: theme, highContrast: false)
+        let boosted = AppColors(dark: dark, accent: accent, theme: theme, highContrast: true)
+        let normalPrimary = contrast(normal.textPrimary, normal.canvas)
+        let normalBody = contrast(normal.textBody, normal.canvas)
+        #expect(normalBody < normalPrimary, "\(theme) dark=\(dark): body prose should sit calmer than titles")
+        #expect(normalBody >= 12.0, "\(theme) dark=\(dark): body prose keeps crisp high readability")
+        #expect(
+            abs(contrast(boosted.textBody, boosted.canvas) - contrast(boosted.textPrimary, boosted.canvas)) < 0.01,
+            "\(theme) dark=\(dark): Increase contrast maximizes body ink alongside titles")
     }
 
     // capability: app.themes

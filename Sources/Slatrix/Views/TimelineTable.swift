@@ -1186,8 +1186,23 @@ struct TimelineTable: NSViewRepresentable {
             MessageRow.topInset(m, grouped: entry.grouped, compact: compact, followsAttachment: entry.followsAttachment)
         )
         let y = min(max(top.y + inset - size.height, visible.minY + m.sp4), visible.maxY - size.height)
-        toolbar.frame.origin = NSPoint(x: top.x - m.conversationInset(thread: context.isThread) - size.width, y: y)
+        let target = NSPoint(x: top.x - m.conversationInset(thread: context.isThread) - size.width, y: y)
+        let wasHidden = toolbar.isHidden
         toolbar.isHidden = false
+        let duration = Motion.overlayDuration
+        if wasHidden && duration > 0 {
+            toolbar.alphaValue = 0
+            toolbar.frame.origin = NSPoint(x: target.x, y: target.y + m(3))
+            NSAnimationContext.runAnimationGroup { animation in
+                animation.duration = duration
+                animation.timingFunction = Motion.curve
+                toolbar.animator().alphaValue = 1
+                toolbar.animator().frame.origin = target
+            }
+        } else {
+            toolbar.alphaValue = 1
+            toolbar.frame.origin = target
+        }
     }
 
     /// Slack's tooltip over the reaction under the pointer, naming who reacted.
@@ -1527,12 +1542,16 @@ struct TimelineDayDivider: View {
     var body: some View {
         let colors = appearance.colors
         HStack(spacing: m.sp12) {
-            Rectangle().fill(colors.border).frame(height: 1)
-            Text(label).font(m.font(.subheadline, .semibold)).foregroundStyle(colors.textSecondary)
-            Rectangle().fill(colors.border).frame(height: 1)
+            Rectangle().fill(colors.border.opacity(0.7)).frame(height: 1)
+            Text(label).font(m.font(.subheadline, .medium)).foregroundStyle(colors.textSecondary)
+                .padding(.horizontal, m(10))
+                .frame(height: m(18))
+                .background(colors.canvas, in: Capsule())
+                .overlay(Capsule().strokeBorder(colors.border, lineWidth: 1))
+            Rectangle().fill(colors.border.opacity(0.7)).frame(height: 1)
         }
-        // 20 above the day and 4 below: a sender's own 12 clears that, a compact row's 2 needs 2 more.
-        .frame(height: m.sp16).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m.sp20)
+        // 18 above the 18 pt capsule (36 pt total), plus 2 below where a compact row brings only 2 of its own.
+        .frame(height: m(18)).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m(18))
         .padding(.bottom, appearance.density == .compact ? m.sp2 : 0)
         .accessibilityAddTraits(.isHeader)
     }

@@ -367,4 +367,19 @@ struct MessageBodyRendererTests {
     func jumbomoji(body: String, html: String?, large: Bool) {
         #expect(render(html, body: body).isJumbomoji == large)
     }
+
+    @Test("Fenced code blocks preserve sanitized Matrix HTML language classes and drop unsafe ones")
+    func codeBlockLanguage() {
+        let swift = render("<pre><code class=\"language-Swift\">let x = 1</code></pre>").runs
+        #expect(swift.first { $0.block.code }?.block.codeLanguage == "swift")
+
+        let cpp = render("<pre><code class=\"hljs lang-c++\">int main() {}</code></pre>").runs
+        #expect(cpp.first { $0.block.code }?.block.codeLanguage == "c++")
+
+        let unsafe = render("<pre><code class=\"language-swift;drop\">x</code></pre>").runs
+        #expect(unsafe.first { $0.block.code }?.block.codeLanguage == nil)
+
+        let plain = render("<pre><code>plain</code></pre>").runs
+        #expect(plain.first { $0.block.code }?.block.codeLanguage == nil)
+    }
 }

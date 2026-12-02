@@ -83,13 +83,16 @@ struct ChannelHeader: View {
                                 Image(systemName: room.channelSymbol).font(m.font(.body, .medium))
                                     .foregroundStyle(colors.textSecondary)
                             }
-                            Text(room.name).font(m.font(.title3, .semibold)).foregroundStyle(colors.textPrimary)
+                            Text(room.name).font(m.font(.title3, .semibold)).tracking(-0.2)
+                                .foregroundStyle(colors.textPrimary)
                             Image(systemName: "chevron.down").font(m.font(.subheadline, .semibold))
                                 .foregroundStyle(colors.textSecondary)
                         }
                         // Who is typing shows under the name, as Telegram shows it, in place of the topic.
-                        if let line = typing ?? (room.topic.isEmpty ? nil : room.topic) {
-                            Text(line).font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+                        if let typing {
+                            ShimmerText(text: typing)
+                        } else if !room.topic.isEmpty {
+                            Text(room.topic).font(m.font(.caption)).foregroundStyle(colors.textSecondary)
                         }
                     }.lineLimit(1).truncationMode(.tail).animation(Motion.content, value: typing)
                 }

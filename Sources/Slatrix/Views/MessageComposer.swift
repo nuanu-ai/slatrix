@@ -99,16 +99,21 @@ struct MessageComposer: View {
     private var mentionMatches: [MentionSearch.Candidate] { mention?.candidates ?? [] }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: m.radiusLarge)
+        let shape = RoundedRectangle(cornerRadius: m.composerRadius)
         VStack(alignment: .leading, spacing: 0) {
             if isEditing {
+                let banner = RoundedRectangle(cornerRadius: m.radius)
                 HStack(spacing: m.sp8) {
-                    RoundedRectangle(cornerRadius: m.sp2).fill(colors.accent).frame(width: m(3), height: m.sp16)
-                    Text("Editing message").font(m.font(.caption, .medium))
+                    RoundedRectangle(cornerRadius: m.sp2).fill(colors.accent).frame(width: m(2.5), height: m(14))
+                    Text("Editing message").font(m.font(.caption, .medium)).foregroundStyle(colors.textPrimary)
                     Spacer()
                     CloseButton(label: "Cancel editing") { onCancelEdit?() }.help("Cancel editing (Escape)")
-                }.padding(.horizontal, m.sp12).padding(.top, m.sp8).padding(.bottom, m.sp4)
-                    .transition(.opacity)
+                }
+                .padding(.horizontal, m(10)).padding(.vertical, m(6))
+                .background(colors.hover, in: banner)
+                .overlay(banner.strokeBorder(colors.border, lineWidth: 1))
+                .padding(.horizontal, m(6)).padding(.top, m(6))
+                .transition(.opacity)
             }
             if showFormattingBar {
                 ScrollView(.horizontal) {
@@ -162,8 +167,11 @@ struct MessageComposer: View {
                     } label: {
                         Text("Aa").font(m.font(.body, .semibold))
                             .frame(width: m.iconButton, height: m.iconButton)
-                            .background(showFormattingBar ? colors.selection : .clear, in: Circle())
-                            .contentShape(Circle())
+                            .background(
+                                showFormattingBar ? colors.selection : .clear,
+                                in: RoundedRectangle(cornerRadius: m.radius)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: m.radius))
                     }
                     .buttonStyle(.icon)
                     .foregroundStyle(showFormattingBar ? colors.textPrimary : muted)
@@ -196,15 +204,13 @@ struct MessageComposer: View {
         .animation(Motion.content, value: [isEditing, showFormattingBar, !attachments.isEmpty])
         .overlay(
             shape.strokeBorder(
-                editor.isFocused ? colors.accentFill : colors.borderStrong, lineWidth: editor.isFocused ? 1 : 0.5)
+                editor.isFocused
+                    ? colors.focusRing
+                    : (colors.highContrast ? colors.borderStrong : colors.border),
+                lineWidth: 1)
         )
-        .overlay {
-            if editor.isFocused {
-                RoundedRectangle(cornerRadius: m.radiusLarge + m(3))
-                    .strokeBorder(colors.accentFill.opacity(0.3), lineWidth: m(3)).padding(-m(3))
-                    .allowsHitTesting(false)
-            }
-        }
+        .elevation(editor.isFocused ? .e1 : nil, cornerRadius: m.composerRadius)
+        .animation(Motion.overlay, value: editor.isFocused)
         // Only the composer box itself disables on `inputDisabled`; floating accessories (reply Retry/Cancel, draft
         // status, toasts) stay live above it.
         .disabled(inputDisabled)
@@ -768,16 +774,20 @@ private struct ComposerSendButtonStyle: ButtonStyle {
 
         var body: some View {
             let colors = appearance.colors
+            let shape = RoundedRectangle(cornerRadius: m.radius)
             configuration.label
                 .foregroundStyle(active ? colors.onAccent : colors.textTertiary)
-                .background(active ? colors.accentFill : colors.sunken, in: Circle())
+                .background(active ? colors.accentFill : colors.sunken, in: shape)
                 .overlay {
                     if active && (hovering || configuration.isPressed) {
-                        Circle().fill(colors.scrim.opacity(configuration.isPressed ? 0.5 : 0.25))
+                        shape.fill(colors.scrim.opacity(configuration.isPressed ? 0.5 : 0.25))
                     }
                 }
-                .contentShape(Circle())
-                .focusRing(keyboardFocused(focusedWithin), cornerRadius: m.iconButton / 2)
+                .scaleEffect(active && configuration.isPressed && !Motion.isReduced ? 0.93 : 1)
+                .animation(Motion.overlay, value: active)
+                .animation(Motion.overlay, value: configuration.isPressed)
+                .contentShape(shape)
+                .focusRing(keyboardFocused(focusedWithin), cornerRadius: m.radius)
                 .onHover { hovering = $0 }
         }
     }

@@ -570,4 +570,106 @@ struct NativeMessageTextTests {
         layout.ensureLayout(for: container)
         #expect(ceil(layout.usedRect(for: container).height) <= text.frame.height + 0.5)
     }
+
+    @Test("Optical typography gives headings tight tracking, quotes calmer ink, and inline code compact mono sizing")
+    func opticalTypography() throws {
+        let text = NativeSelectableMessageText.attributed(
+            [
+                MessageBodyRun(text: "Heading\n", style: .bold, block: MessageBlock(heading: 2)),
+                MessageBodyRun(text: "Quoted line\n", block: MessageBlock(quote: 1)),
+                MessageBodyRun(text: "Body with "),
+                MessageBodyRun(text: "code", style: .code),
+            ], fontSize: 14, textColor: NSColor(AppColors(dark: true).textBody),
+            quoteColor: NSColor(AppColors(dark: true).textSecondary),
+            linkColor: NSColor(AppColors(dark: true).accent))
+        let string = text.string as NSString
+        let headingLoc = string.range(of: "Heading").location
+        let quoteLoc = string.range(of: "Quoted").location
+        let bodyLoc = string.range(of: "Body").location
+        let codeLoc = string.range(of: "code").location
+
+        let headingKern = try #require(text.attribute(.kern, at: headingLoc, effectiveRange: nil) as? Double)
+        #expect(headingKern < 0)
+        #expect(text.attribute(.kern, at: bodyLoc, effectiveRange: nil) == nil)
+
+        let quoteColor = try #require(text.attribute(.foregroundColor, at: quoteLoc, effectiveRange: nil) as? NSColor)
+        let bodyColor = try #require(text.attribute(.foregroundColor, at: bodyLoc, effectiveRange: nil) as? NSColor)
+        #expect(quoteColor != bodyColor)
+
+        let codeFont = try #require(text.attribute(.font, at: codeLoc, effectiveRange: nil) as? NSFont)
+        #expect(codeFont.pointSize < 13.0 && codeFont.pointSize >= 12.0)
+    }
+
+    @Test("MessageBodySegment splits top-level fenced code blocks out of prose while keeping nested code inline")
+    func segmentsSplitTopLevelCodeBlocks() throws {
+        let rendered = MessageBodyRenderer().render(
+            body: "",
+            formattedBody:
+                "<p>Intro</p><pre><code class=\"language-swift\">let a = 1\nlet b = 2</code></pre><p>Outro</p>")
+        let segments = MessageBodySegment.split(rendered.runs)
+        try #require(segments.count == 3)
+        if case .text(let before) = segments[0] {
+            #expect(before.map(\.text).joined() == "Intro")
+        } else {
+            Issue.record("Expected leading prose segment")
+        }
+        #expect(segments[1] == .codeBlock(code: "let a = 1\nlet b = 2", language: "swift"))
+        if case .text(let after) = segments[2] {
+            #expect(after.map(\.text).joined() == "Outro")
+        } else {
+            Issue.record("Expected trailing prose segment")
+        }
+
+        // Adjacent code blocks stay separate cards and preserve literal leading whitespace/blank lines.
+        let adjacent = MessageBodyRenderer().render(
+            body: "", formattedBody: "<pre><code>a</code></pre><pre><code>\n  b</code></pre>")
+        let adjacentSegments = MessageBodySegment.split(adjacent.runs)
+        #expect(
+            adjacentSegments == [
+                .codeBlock(code: "a", language: nil),
+                .codeBlock(code: "\n  b", language: nil),
+            ])
+
+        // Code blocks nested inside quotes or lists stay inline so quote bars and list markers remain intact.
+        let nested = MessageBodyRenderer().render(
+            body: "", formattedBody: "<blockquote><pre><code>quoted code</code></pre></blockquote>")
+        let nestedSegments = MessageBodySegment.split(nested.runs)
+        try #require(nestedSegments.count == 1)
+        if case .codeBlock = nestedSegments[0] { Issue.record("Nested code block should remain inline") }
+    }
+
+    @Test(
+        "CodeSyntaxHighlighter preserves raw source text, scopes # comments by language, and scales linearly")
+    func syntaxHighlighterPreservesTextAndTintsTokens() {
+        let colors = AppColors(dark: true)
+        let source = "let size = NSSize(width: 42, height: 10) // \"note\""
+        let attributed = CodeSyntaxHighlighter.attributed(
+            source, language: "swift", colors: colors, font: Metrics().codeFont)
+        #expect(String(attributed.characters) == source)
+
+        func color(of token: String, in text: AttributedString) -> Color? {
+            guard let range = text.range(of: token) else { return nil }
+            return text[range].foregroundColor
+        }
+        #expect(color(of: "let", in: attributed) == colors.fileGlyph(.video))
+        #expect(color(of: "NSSize", in: attributed) == colors.accent)
+        #expect(color(of: "42", in: attributed) == colors.warning)
+        #expect(color(of: "// \"note\"", in: attributed) == colors.textSecondary)
+
+        // Swift `#if` is not treated as a comment, while Python `# note` is.
+        let swiftDirective = CodeSyntaxHighlighter.attributed(
+            "#if DEBUG", language: "swift", colors: colors, font: Metrics().codeFont)
+        #expect(color(of: "#if", in: swiftDirective) != colors.textSecondary)
+        let pythonComment = CodeSyntaxHighlighter.attributed(
+            "# note", language: "python", colors: colors, font: Metrics().codeFont)
+        #expect(color(of: "# note", in: pythonComment) == colors.textSecondary)
+
+        // Single-pass index scanning stays linear even on large non-ASCII code blocks.
+        let large = String(repeating: "é 1\n", count: 12_000)
+        let start = ContinuousClock.now
+        let highlighted = CodeSyntaxHighlighter.attributed(large, colors: colors, font: Metrics().codeFont)
+        let elapsed = ContinuousClock.now - start
+        #expect(String(highlighted.characters).count == large.count)
+        #expect(elapsed < .seconds(2), "Syntax highlighting took \(elapsed)")
+    }
 }
