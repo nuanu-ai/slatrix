@@ -168,7 +168,33 @@ struct TimelineTable: NSViewRepresentable {
 
 @MainActor final class TimelineTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private typealias Policy = TimelineScrollPolicy
-    private static let cellID = NSUserInterfaceItemIdentifier("timeline-row")
+    /// Groups rows by structural view shape so recycled cells update text in place instead of tearing down and
+    /// rebuilding SwiftUI subtrees (code cards, reaction rows, thread bars, avatars) mid-scroll.
+    private static func cellID(for entry: TimelineEntry) -> NSUserInterfaceItemIdentifier {
+        switch entry.kind {
+        case .spacer: return NSUserInterfaceItemIdentifier("timeline-spacer")
+        case .end: return NSUserInterfaceItemIdentifier("timeline-end")
+        case .day: return NSUserInterfaceItemIdentifier("timeline-day")
+        case .unread: return NSUserInterfaceItemIdentifier("timeline-unread")
+        case .replies: return NSUserInterfaceItemIdentifier("timeline-replies")
+        case .welcome: return NSUserInterfaceItemIdentifier("timeline-welcome")
+        case .loading: return NSUserInterfaceItemIdentifier("timeline-loading")
+        case .message(let row):
+            if row.message.isRedacted || row.message.kind == "m.room.encrypted" {
+                return NSUserInterfaceItemIdentifier("timeline-msg-special")
+            }
+            var mask = 0
+            if row.grouped { mask |= 1 }
+            if !row.message.reactions.isEmpty { mask |= 2 }
+            if (row.message.replyCount ?? 0) > 0 { mask |= 4 }
+            if row.message.attachment != nil { mask |= 8 }
+            if row.message.replyPreview != nil { mask |= 16 }
+            if row.message.formattedBody?.contains("<pre") == true || row.message.body.contains("```") {
+                mask |= 32
+            }
+            return NSUserInterfaceItemIdentifier("timeline-msg-\(mask)")
+        }
+    }
     private struct Settings: Hashable {
         var zoom: CGFloat
         var density: MessageDensity
@@ -207,16 +233,27 @@ struct TimelineTable: NSViewRepresentable {
     private var pointer: NSPoint?
     /// Heights of this table's rows the table has been given, by row ID; the rest are estimates.
     private var known: [String: CGFloat] = [:]
+    /// The column width each cached height in `known` was measured at, so a resize re-measures only visible rows
+    /// immediately and lets offscreen rows refresh lazily without evicting cells or flashing selections.
+    private var knownWidth: [String: CGFloat] = [:]
     private var prefetching = false
     private var scrollingUp = true
     private var lastTop: CGFloat = 0
     private var applying = false
     /// The reader's finger is on the trackpad, or its momentum and bounce are still running.
     private var liveScrolling = false
+    /// An animated "Jump to recent" scroll is in flight; mid-flight bounds changes must not settle and cancel it.
+    private var scrollToBottomToken: Int?
+    private var nextScrollToBottomToken = 0
+    /// The host window is in a live resize drag.
+    private var isLiveResizing = false
     /// Whether the reader moved the view since the table last put it somewhere.
     private var scrolledByReader = false
     private var atOlderMessage = false
     private var reported: (Bool, Bool, Bool?, PaneReport)?
+    private var reportedFlags: (Bool, Bool, Bool?)?
+    /// Trailing debounce so pausing mid-drag over an unread item still publishes `PaneReport` without firing every frame.
+    private var liveScrollReportTask: DispatchWorkItem?
     /// Where the reader was before the scroll view laid out its clip, which a new size has already moved.
     private var tiling: Policy.Position?
     /// While the table waits for its first rows.
@@ -255,6 +292,8 @@ struct TimelineTable: NSViewRepresentable {
         scrollView.willTile = { [weak self] in self?.tiling = self?.opened == true ? self?.position() : nil }
         scrollView.onTile = { [weak self] in self?.viewportResized() }
         scrollView.onPointer = { [weak self] point in self?.pointerMoved(point) }
+        scrollView.onLiveResize = { [weak self] active in self?.liveResizeChanged(active) }
+        scrollView.onUserScroll = { [weak self] in self?.scrollToBottomToken = nil }
         return scrollView
     }
 
@@ -300,7 +339,10 @@ struct TimelineTable: NSViewRepresentable {
         }
         apply(configuration.entries)
         if opened, let previous, previous.pagesLanded != configuration.pagesLanded { checkHistory() }
-        if let previous, previous.readKey != configuration.readKey { reported = nil }
+        if let previous, previous.readKey != configuration.readKey {
+            reported = nil
+            reportedFlags = nil
+        }
         // A jump within rows already shown changes none of them.
         if opened, pendingFocus != nil || reported == nil { afterScroll() }
     }
@@ -367,6 +409,7 @@ struct TimelineTable: NSViewRepresentable {
                 for case .insert(let offset, _, _) in difference.insertions {
                     // A new timeline numbers its rows afresh: a height kept under this ID was another message's.
                     known[next[offset].id] = nil
+                    knownWidth[next[offset].id] = nil
                     rows.insert(next[offset], at: offset)
                     table.insertRows(at: [offset], withAnimation: [])
                 }
@@ -382,11 +425,13 @@ struct TimelineTable: NSViewRepresentable {
             var changed = IndexSet()
             if settingsChanged {
                 known = [:]
+                knownWidth = [:]
                 toolbarEntry = nil
             }
             for row in rows.indices where rows[row] != next[row] || settingsChanged {
                 rows[row] = next[row]
                 known[rows[row].id] = nil
+                knownWidth[rows[row].id] = nil
                 changed.insert(row)
             }
             if !changed.isEmpty {
@@ -409,6 +454,8 @@ struct TimelineTable: NSViewRepresentable {
 
     /// Updates the cell's row in place unless it already shows exactly this.
     private func show(_ entry: TimelineEntry, in cell: TimelineCell) {
+        let id = Self.cellID(for: entry)
+        if cell.identifier != id { cell.identifier = id }
         let hovered = entry.id == hoveredID
         let row = TimelineRow(entry: entry, hovered: hovered, context: configuration?.context ?? TimelineRowContext())
         guard row != cell.row else { return }
@@ -424,9 +471,14 @@ struct TimelineTable: NSViewRepresentable {
         cell.show(row, commands: commands)
     }
 
-    private func dequeue() -> TimelineCell {
-        table.makeView(withIdentifier: Self.cellID, owner: nil) as? TimelineCell ?? spares.popLast()
-            ?? Self.recycled.popLast() ?? TimelineCell(identifier: Self.cellID)
+    private func dequeue(for entry: TimelineEntry) -> TimelineCell {
+        let id = Self.cellID(for: entry)
+        if let cell = table.makeView(withIdentifier: id, owner: nil) as? TimelineCell { return cell }
+        if let cell = spares.popLast() ?? Self.recycled.popLast() {
+            cell.identifier = id
+            return cell
+        }
+        return TimelineCell(identifier: id)
     }
 
     /// The next timeline, usually another room, shows its rows in these cells: updating a row's views in place costs
@@ -462,8 +514,9 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let cell = prepared.removeValue(forKey: rows[row].id) ?? dequeue()
-        show(rows[row], in: cell)
+        let entry = rows[row]
+        let cell = prepared.removeValue(forKey: entry.id) ?? dequeue(for: entry)
+        show(entry, in: cell)
         return cell
     }
 
@@ -478,13 +531,14 @@ struct TimelineTable: NSViewRepresentable {
     @discardableResult private func prepare(_ row: Int) -> Bool {
         let entry = rows[row]
         let shown = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? TimelineCell
-        let cell = shown ?? prepared[entry.id] ?? dequeue()
+        let cell = shown ?? prepared[entry.id] ?? dequeue(for: entry)
         if shown == nil { prepared[entry.id] = cell }
         show(entry, in: cell)
         let previous = known[entry.id]
         // Measure the cell that will be shown; another timeline or a reused cell can have different local state.
         let height = max(1, ceil(cell.height(width: width)))
         known[entry.id] = height
+        knownWidth[entry.id] = width
         if shown == nil { cell.frame = NSRect(x: 0, y: 0, width: width, height: height) }
         return previous != height
     }
@@ -551,15 +605,17 @@ struct TimelineTable: NSViewRepresentable {
         }
     }
 
-    /// Measures the estimated rows on screen, keeping `position` (or the first measured row on screen) where it is.
-    /// Rows near the screen are measured ahead, between frames.
+    /// Measures the estimated or stale-width rows on screen, keeping `position` (or the first measured row on screen)
+    /// where it is. Rows near the screen are measured ahead, between frames while idle.
     private func settle(keeping position: Policy.Position?) {
         defer { prefetchSoon() }
         while true {
             let shown = table.rows(in: scrollView.contentView.bounds)
             let pending = IndexSet(
                 (Range(shown) ?? 0..<0).filter {
-                    rows[$0].kind != .spacer && rows[$0].kind != .end && known[rows[$0].id] == nil
+                    let id = rows[$0].id
+                    return rows[$0].kind != .spacer && rows[$0].kind != .end
+                        && (known[id] == nil || knownWidth[id] != width)
                 })
             guard !pending.isEmpty else { return }
             let anchor = position ?? self.position(excluding: pending)
@@ -571,7 +627,7 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     private func prefetchSoon() {
-        guard !prefetching else { return }
+        guard !prefetching, !liveScrolling, !isLiveResizing else { return }
         prefetching = true
         // Once the frame in progress is on screen: Core Animation commits it as the run loop is about to wait, and the
         // timer wakes it again at once.
@@ -585,10 +641,10 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     /// Prepares the cells of rows within `Self.ahead` screens of the viewport, nearest first, for a few milliseconds
-    /// a pass, so scrolling finds them built and measured and no frame waits on many at once.
+    /// a pass while idle, so scrolling finds them built and measured and no frame waits on many at once.
     private func prefetch() {
         prefetching = false
-        guard opened, viewportHeight > 0, !leaving else { return }
+        guard opened, viewportHeight > 0, !leaving, !liveScrolling, !isLiveResizing else { return }
         let bounds = scrollView.contentView.bounds
         // Ahead of the reader, and a little behind in case they turn back.
         let ahead = viewportHeight * Self.ahead
@@ -605,7 +661,9 @@ struct TimelineTable: NSViewRepresentable {
             case .spacer, .end, .loading: return false
             default: break
             }
-            return prepared[rows[$0].id]?.entry != rows[$0]
+            let id = rows[$0].id
+            let needsHeight = known[id] == nil || knownWidth[id] != width
+            return (needsHeight || prepared[id]?.entry != rows[$0])
                 && table.view(atColumn: 0, row: $0, makeIfNecessary: false) == nil
         }.sorted { abs($0 - shown.location) < abs($1 - shown.location) }
         guard !pending.isEmpty else { return }
@@ -635,15 +693,32 @@ struct TimelineTable: NSViewRepresentable {
             let height = max(1, ceil(cell.height(width: width)))
             guard height != measured else { return }
             known[id] = height
+            knownWidth[id] = width
             preservingPosition { self.noteHeights([row]) }
         }
     }
 
-    /// Every row is re-estimated at a new width; the settle that follows measures the ones near the viewport.
+    /// Measures visible rows at the new width in place without discarding cached heights first, keeping visible cells
+    /// mounted and selections steady. Offscreen rows keep their previous heights until idle prefetch or scroll reaches
+    /// them, avoiding full-table height churn on every pixel of a resize.
     private func remeasure() {
-        known = [:]
         guard !rows.isEmpty else { return }
-        preservingPosition(keeping: tiling) { noteHeights(IndexSet(integersIn: 0..<rows.count)) }
+        preservingPosition(keeping: tiling) {
+            let shown = Range(table.rows(in: scrollView.contentView.bounds)) ?? 0..<0
+            var changed = IndexSet()
+            var measured = 0
+            let interval = Performance.begin(.rowsMeasure)
+            for row in shown {
+                switch rows[row].kind {
+                case .spacer, .end: continue
+                default: break
+                }
+                if prepare(row) { changed.insert(row) }
+                measured += 1
+            }
+            Performance.end(interval, ["rows": measured])
+            if !changed.isEmpty { noteHeights(changed) }
+        }
     }
 
     /// Without an explicit zero duration the table animates row heights, drawing rows where they no longer are.
@@ -869,6 +944,8 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     func stopLoading() {
+        liveScrollReportTask?.cancel()
+        liveScrollReportTask = nil
         if let loading { Performance.end(loading) }
         loading = nil
     }
@@ -876,7 +953,7 @@ struct TimelineTable: NSViewRepresentable {
     private func scroll(to position: Policy.Position) {
         // A row the reader has mostly scrolled past is off screen to the settle that follows, so an estimate of its
         // height would move everything after it.
-        if case .anchored(let id, _, _) = position, known[id] == nil, let row = index[id] {
+        if case .anchored(let id, _, _) = position, known[id] == nil || knownWidth[id] != width, let row = index[id] {
             prepare(row)
             noteHeights([row])
         }
@@ -893,16 +970,58 @@ struct TimelineTable: NSViewRepresentable {
         scrollView.reflectScrolledClipView(clip)
     }
 
+    /// Measures any unmeasured or stale-width rows in the trailing viewport at the bottom before animated scrolling so
+    /// the destination origin lands cleanly even right after a window resize.
+    private func prepareBottomWindow() {
+        guard width > 0, viewportHeight > 0, !rows.isEmpty else { return }
+        var covered: CGFloat = 0
+        var changed = IndexSet()
+        for row in rows.indices.reversed() {
+            switch rows[row].kind {
+            case .spacer: continue
+            case .end:
+                covered += tableView(table, heightOfRow: row)
+                continue
+            default: break
+            }
+            let id = rows[row].id
+            if known[id] == nil || knownWidth[id] != width {
+                if prepare(row) { changed.insert(row) }
+            }
+            covered += known[id] ?? tableView(table, heightOfRow: row)
+            if covered >= viewportHeight { break }
+        }
+        if !changed.isEmpty {
+            noteHeights(changed)
+            table.tile()
+        }
+    }
+
     private func scrollToBottom(animated: Bool) {
+        prepareBottomWindow()
         let viewport = viewport
         let top = max(0, viewport.contentHeight - viewport.height) - insets.top
+        let token: Int?
+        if animated {
+            nextScrollToBottomToken += 1
+            token = nextScrollToBottomToken
+            scrollToBottomToken = token
+        } else {
+            scrollToBottomToken = nil
+            token = nil
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animated ? 0.15 : 0
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             scrollView.contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: top))
         } completionHandler: { [weak self] in
-            guard let self else { return }
-            self.scrollView.reflectScrolledClipView(self.scrollView.contentView)
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let finished = token == nil || self.scrollToBottomToken == token
+                if self.scrollToBottomToken == token { self.scrollToBottomToken = nil }
+                self.scrollView.reflectScrolledClipView(self.scrollView.contentView)
+                if finished, self.opened { self.preservingPosition(keeping: .bottom) {} }
+            }
         }
     }
 
@@ -957,15 +1076,35 @@ struct TimelineTable: NSViewRepresentable {
         }
     }
 
-    @objc private func liveScrollStarted() { liveScrolling = true }
+    @objc private func liveScrollStarted() {
+        liveScrolling = true
+        scrollToBottomToken = nil
+        clearHover()
+    }
 
     @objc private func liveScrollEnded() {
         liveScrolling = false
+        liveScrollReportTask?.cancel()
+        liveScrollReportTask = nil
         afterScroll()
+        prefetchSoon()
+    }
+
+    private func liveResizeChanged(_ active: Bool) {
+        guard isLiveResizing != active else { return }
+        isLiveResizing = active
+        if active {
+            clearHover()
+        } else {
+            afterScroll()
+            prefetchSoon()
+        }
     }
 
     @objc private func boundsChanged() {
-        guard !applying, visible.size == NSSize(width: width, height: viewportHeight) else { return }
+        guard !applying, scrollToBottomToken == nil, visible.size == NSSize(width: width, height: viewportHeight) else {
+            return
+        }
         // The reader moved: a linked message that has not loaded yet no longer takes over the view.
         pendingFocus = nil
         scrolledByReader = true
@@ -993,19 +1132,59 @@ struct TimelineTable: NSViewRepresentable {
             applying = false
             if !configuration.context.isThread { Performance.finishOnScreen(.roomOpen, ["rows": rows.count]) }
         }
-        updateHover()
+        if !liveScrolling && !isLiveResizing { updateHover() }
         let viewport = viewport
-        let state = (
+        let flags = (
             viewport.isAtBottom,
             opened
                 && Policy.showsJumpToLatest(viewport, live: configuration.live, scrolledByReader: scrolledByReader),
-            opened ? viewport.top > 0.5 : nil,
-            report
+            opened ? viewport.top > 0.5 : nil
         )
-        if reported.map({ $0 != state }) ?? true {
-            reported = state
-            // SwiftUI state; never changed from inside its own update or layout.
-            DispatchQueue.main.async { configuration.onScroll(state.0, state.1, state.2, state.3) }
+        // During trackpad momentum, only dispatch SwiftUI state updates immediately when chrome flags (bottom / jump
+        // button / scrolled edge) flip; a 150 ms trailing debounce still reports read-state if the reader pauses with
+        // a scrollbar thumb held down, without firing on every 120 Hz scroll frame.
+        if liveScrolling {
+            liveScrollReportTask?.cancel()
+            liveScrollReportTask = nil
+            if reportedFlags.map({ $0 != flags }) ?? true {
+                reportedFlags = flags
+                let state = (flags.0, flags.1, flags.2, report)
+                reported = state
+                DispatchQueue.main.async { configuration.onScroll(state.0, state.1, state.2, state.3) }
+            } else {
+                let work = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.liveScrolling, let configuration = self.configuration else { return }
+                        self.liveScrollReportTask = nil
+                        let viewport = self.viewport
+                        let state = (
+                            viewport.isAtBottom,
+                            self.opened
+                                && Policy.showsJumpToLatest(
+                                    viewport, live: configuration.live, scrolledByReader: self.scrolledByReader),
+                            self.opened ? viewport.top > 0.5 : nil,
+                            self.report
+                        )
+                        if self.reported.map({ $0 != state }) ?? true {
+                            self.reportedFlags = (state.0, state.1, state.2)
+                            self.reported = state
+                            configuration.onScroll(state.0, state.1, state.2, state.3)
+                        }
+                    }
+                }
+                liveScrollReportTask = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+            }
+        } else {
+            liveScrollReportTask?.cancel()
+            liveScrollReportTask = nil
+            let state = (flags.0, flags.1, flags.2, report)
+            if reported.map({ $0 != state }) ?? true {
+                reportedFlags = flags
+                reported = state
+                // SwiftUI state; never changed from inside its own update or layout.
+                DispatchQueue.main.async { configuration.onScroll(state.0, state.1, state.2, state.3) }
+            }
         }
         checkHistory()
     }
@@ -1084,7 +1263,9 @@ struct TimelineTable: NSViewRepresentable {
             key.sessionID == configuration.context.matrix?.notificationSessionID
         else { return }
         var heights: [String: (fingerprint: Int, height: CGFloat)] = [:]
-        for (id, height) in known { if let row = index[id] { heights[id] = (fingerprint(rows[row]), height) } }
+        for (id, height) in known where knownWidth[id] == width {
+            if let row = index[id] { heights[id] = (fingerprint(rows[row]), height) }
+        }
         TimelineMemory.heights.removeAll { $0.key == key }
         TimelineMemory.heights.append((key, heights))
         // The open conversations, their threads and the recent timelines kept live.
@@ -1096,7 +1277,10 @@ struct TimelineTable: NSViewRepresentable {
         guard let key = configuration?.memoryKey, let held = TimelineMemory.heights.first(where: { $0.key == key })
         else { return }
         for row in rows {
-            if let kept = held.rows[row.id], kept.fingerprint == fingerprint(row) { known[row.id] = kept.height }
+            if let kept = held.rows[row.id], kept.fingerprint == fingerprint(row) {
+                known[row.id] = kept.height
+                knownWidth[row.id] = width
+            }
         }
     }
 
@@ -1126,7 +1310,25 @@ struct TimelineTable: NSViewRepresentable {
 
     // MARK: Hover
 
+    private func clearHover() {
+        pointer = nil
+        tooltip.hide()
+        guard let id = hoveredID else {
+            toolbar.isHidden = true
+            return
+        }
+        let previous = index[id]
+        hoveredID = nil
+        reactionFrames = [:]
+        toolbar.isHidden = true
+        if let previous { refresh(previous) }
+    }
+
     private func pointerMoved(_ point: NSPoint?) {
+        if liveScrolling || isLiveResizing {
+            clearHover()
+            return
+        }
         // Under a modal or drawer, or over the header's/composer's glass, the pointer does not hover rows.
         let point = covered ? nil : point.flatMap { visible.contains(table.convert($0, from: nil)) ? $0 : nil }
         pointer = point
@@ -1242,6 +1444,10 @@ final class TimelineScrollView: NSScrollView {
     var willTile: (() -> Void)?
     var onTile: (() -> Void)?
     var onPointer: ((NSPoint?) -> Void)?
+    var onLiveResize: ((Bool) -> Void)?
+    /// Fired on direct wheel input so discrete scroll wheels cancel an in-flight animated jump to recent.
+    var onUserScroll: (() -> Void)?
+    private weak var observedWindow: NSWindow?
     /// True while a modal, drawer, or covering pane sits above this timeline.
     var isCovered = false {
         didSet {
@@ -1277,6 +1483,11 @@ final class TimelineScrollView: NSScrollView {
         if !trackingAreas.contains(tracking) { addTrackingArea(tracking) }
     }
 
+    override func scrollWheel(with event: NSEvent) {
+        onUserScroll?()
+        super.scrollWheel(with: event)
+    }
+
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         guard !isCovered else { return }
@@ -1299,8 +1510,34 @@ final class TimelineScrollView: NSScrollView {
     // Takes the hover, and any tooltip over the window, along when the timeline goes.
     override func viewWillMove(toWindow window: NSWindow?) {
         super.viewWillMove(toWindow: window)
-        if window == nil { onPointer?(nil) }
+        if let observedWindow {
+            NotificationCenter.default.removeObserver(
+                self, name: NSWindow.willStartLiveResizeNotification, object: observedWindow)
+            NotificationCenter.default.removeObserver(
+                self, name: NSWindow.didEndLiveResizeNotification, object: observedWindow)
+            self.observedWindow = nil
+        }
+        if window == nil {
+            onLiveResize?(false)
+            onPointer?(nil)
+        }
     }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        observedWindow = window
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowWillStartLiveResize),
+            name: NSWindow.willStartLiveResizeNotification, object: window)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowDidEndLiveResize),
+            name: NSWindow.didEndLiveResizeNotification, object: window)
+        if window.inLiveResize { onLiveResize?(true) }
+    }
+
+    @objc private func windowWillStartLiveResize() { onLiveResize?(true) }
+    @objc private func windowDidEndLiveResize() { onLiveResize?(false) }
 }
 
 final class TimelineToolbarView: NSHostingView<HoveredMessageToolbar?> {
@@ -1328,6 +1565,8 @@ final class TimelineCell: NSView {
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         self.identifier = identifier
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         host.sizingOptions = []
         // A row never sits under the toolbar, and following the safe area would update every row on every scroll.
         host.safeAreaRegions = []

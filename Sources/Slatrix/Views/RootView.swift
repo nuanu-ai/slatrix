@@ -66,7 +66,10 @@ struct RootView: View {
     /// The dragged thread and details pane width at 100% zoom; 0 until dragged, for each pane's own width.
     @AppStorage("layout.paneWidth") private var preferredPaneWidth = 0.0
     @State private var widths = PaneWidths()
-    @State private var arrangement = SidebarLayout.arrangement(availableWidth: 1_440)
+    /// Only flips when the active `(paneOpen, sidebarHidden)` layout actually crosses a fold/cover threshold, so
+    /// resizing across unused pane thresholds never rebuilds `RootView`.
+    @State private var effectiveArrangement = EffectiveArrangement(
+        availableWidth: 1_440, paneOpen: false, sidebarHidden: false)
     /// Preferences, ⌘K and the shortcuts list, shown in the window like Slack's. Not read by this body, so opening
     /// one re-renders only the modal host, not the whole window.
     @State private var modals = InWindowModal()
@@ -150,9 +153,33 @@ struct RootView: View {
     /// 14-point buttons 20 points apart.
     private var windowButtonsWidth: CGFloat { (m.paneHeader - 14) / 2 + 54 }
     static let searchWidth: CGFloat = 180
+    private struct EffectiveArrangement: Equatable {
+        var sidebarFits: Bool
+        var paneFits: Bool
+
+        init(availableWidth: CGFloat, paneOpen: Bool, sidebarHidden: Bool) {
+            let arrangement = SidebarLayout.arrangement(availableWidth: availableWidth)
+            sidebarFits = paneOpen ? arrangement.sidebarFitsBesidePane : arrangement.sidebarFits
+            if paneOpen {
+                let collapsed = sidebarHidden || !sidebarFits
+                paneFits = collapsed ? arrangement.paneFitsAlone : arrangement.paneFitsBesideSidebar
+            } else {
+                paneFits = true
+            }
+        }
+    }
+    private var currentArrangement: SidebarLayout.Arrangement {
+        // Touch `effectiveArrangement` so SwiftUI re-evaluates `RootView` only when an active threshold crosses,
+        // while reading the live `@ObservationIgnored` width so opening a pane sees the current size immediately.
+        _ = effectiveArrangement
+        return SidebarLayout.arrangement(availableWidth: widths.available / m.zoom)
+    }
     private var paneOpen: Bool { profilePane != nil || (room != nil && (threadRoot != nil || channelPanel != nil)) }
     /// Whether an open pane sits beside the conversation; otherwise it takes the conversation's place.
-    private var paneBeside: Bool { sidebarCollapsed ? arrangement.paneFitsAlone : arrangement.paneFitsBesideSidebar }
+    private var paneBeside: Bool {
+        let a = currentArrangement
+        return sidebarCollapsed ? a.paneFitsAlone : a.paneFitsBesideSidebar
+    }
     private var paneCovers: Bool { paneOpen && !paneBeside }
     /// A thread in the conversation's place.
     private var threadCovers: Bool { paneCovers && profilePane == nil && threadRoot != nil }
@@ -176,43 +203,88 @@ struct RootView: View {
     /// The rail and sidebar leave for a drawer: hidden by hand, or no room beside a readable conversation and an
     /// open pane.
     private var sidebarCollapsed: Bool {
-        sidebarHidden || !(paneOpen ? arrangement.sidebarFitsBesidePane : arrangement.sidebarFits)
+        let a = currentArrangement
+        return sidebarHidden || !(paneOpen ? a.sidebarFitsBesidePane : a.sidebarFits)
     }
-    // The widths below read `widths`, which changes with every step of a resize, so only the frames and controls
-    // that need a width call them; the window's body reads `arrangement`, which changes only at a threshold.
+    // The widths below write discrete resolved values into `widths`, so views only redraw when their own resolved
+    // width or threshold actually changes rather than on every pixel of a window resize.
+    private struct WidthInputs: Equatable {
+        var available: CGFloat
+        var zoom: CGFloat
+        var paneOpen: Bool
+        var sidebarCollapsed: Bool
+        var preferredSidebar: Double
+        var preferredPane: Double
+    }
     /// The thread or details pane width at 100% zoom, nil when it covers the conversation.
-    private func paneWidth(_ widths: PaneWidths) -> CGFloat? {
+    private func paneWidth(_ widths: PaneWidths, sidebarCollapsed collapsed: Bool? = nil) -> CGFloat? {
         guard paneOpen else { return nil }
         return SidebarLayout.paneWidth(
-            preferred: widths.pane ?? CGFloat(preferredPaneWidth), ideal: Self.paneWidth,
-            availableWidth: widths.available / m.zoom, sidebarShown: !sidebarCollapsed)
+            preferred: widths.paneDrag ?? CGFloat(preferredPaneWidth), ideal: Self.paneWidth,
+            availableWidth: widths.available / m.zoom, sidebarShown: !(collapsed ?? sidebarCollapsed))
     }
     /// Pane width plus its divider, at 100% zoom.
-    private func occupiedPaneWidth(_ widths: PaneWidths) -> CGFloat {
-        paneWidth(widths).map { $0 + SidebarLayout.handleWidth } ?? 0
+    private func occupiedPaneWidth(_ widths: PaneWidths, sidebarCollapsed collapsed: Bool? = nil) -> CGFloat {
+        paneWidth(widths, sidebarCollapsed: collapsed).map { $0 + SidebarLayout.handleWidth } ?? 0
     }
-    private func sidebarWidth(_ widths: PaneWidths) -> CGFloat {
+    private func sidebarWidth(_ widths: PaneWidths, sidebarCollapsed collapsed: Bool? = nil) -> CGFloat {
         m(
             SidebarLayout.effective(
-                preferred: widths.sidebar ?? SidebarLayout.validatedPreferred(preferredSidebarWidth),
-                availableWidth: widths.available / m.zoom, inspectorWidth: occupiedPaneWidth(widths)))
+                preferred: widths.sidebarDrag ?? SidebarLayout.validatedPreferred(preferredSidebarWidth),
+                availableWidth: widths.available / m.zoom,
+                inspectorWidth: occupiedPaneWidth(widths, sidebarCollapsed: collapsed)))
     }
-    private func searchFits(_ widths: PaneWidths) -> Bool {
+    private func searchFits(_ widths: PaneWidths, sidebarCollapsed collapsed: Bool? = nil) -> Bool {
+        let isCollapsed = collapsed ?? sidebarCollapsed
         let available = widths.available / m.zoom
         // Beside the sidebar, or after the window buttons and the button that brings it back.
         let leading =
-            sidebarCollapsed
+            isCollapsed
             ? (windowButtonsWidth + m.control + m.sp12) / m.zoom
-            : (sidebarWidth(widths) + m.sidebarInset) / m.zoom + SidebarLayout.handleWidth
+            : (sidebarWidth(widths, sidebarCollapsed: isCollapsed) + m.sidebarInset) / m.zoom
+                + SidebarLayout.handleWidth
         return SidebarLayout.searchFits(
-            availableWidth: available, toolbarWidth: available - leading - occupiedPaneWidth(widths))
+            availableWidth: available,
+            toolbarWidth: available - leading - occupiedPaneWidth(widths, sidebarCollapsed: isCollapsed))
+    }
+    /// The width a right pane would take if shown at the current window width, kept current even while closed so
+    /// opening a pane at a narrower width starts at its settled width on frame one.
+    private func candidatePaneWidth(_ widths: PaneWidths) -> CGFloat {
+        let available = widths.available / m.zoom
+        let sidebarShown =
+            !(sidebarHidden || !SidebarLayout.arrangement(availableWidth: available).sidebarFitsBesidePane)
+        return SidebarLayout.paneWidth(
+            preferred: widths.paneDrag ?? CGFloat(preferredPaneWidth), ideal: Self.paneWidth,
+            availableWidth: available, sidebarShown: sidebarShown) ?? Self.paneWidth
+    }
+    private func syncWidths(sidebarCollapsed collapsed: Bool? = nil) {
+        let nextSidebar = sidebarWidth(widths, sidebarCollapsed: collapsed)
+        if abs(widths.resolvedSidebarWidth - nextSidebar) > 0.01 {
+            widths.resolvedSidebarWidth = nextSidebar
+        }
+        let nextPane = m(paneWidth(widths, sidebarCollapsed: collapsed) ?? candidatePaneWidth(widths))
+        if abs(widths.resolvedPaneWidth - nextPane) > 0.01 {
+            widths.resolvedPaneWidth = nextPane
+        }
+        let nextSearch = searchFits(widths, sidebarCollapsed: collapsed)
+        if widths.resolvedSearchFits != nextSearch {
+            widths.resolvedSearchFits = nextSearch
+        }
     }
     private var layoutMeasurement: some View {
         GeometryReader { geometry in
-            Color.clear.onChange(of: geometry.size.width / m.zoom, initial: true) { _, width in
-                widths.available = geometry.size.width
-                let next = SidebarLayout.arrangement(availableWidth: width)
-                if next != arrangement { arrangement = next }
+            let inputs = WidthInputs(
+                available: geometry.size.width, zoom: m.zoom, paneOpen: paneOpen,
+                sidebarCollapsed: sidebarCollapsed, preferredSidebar: preferredSidebarWidth,
+                preferredPane: preferredPaneWidth)
+            Color.clear.onChange(of: inputs, initial: true) { _, nextInputs in
+                widths.available = nextInputs.available
+                let available = nextInputs.available / nextInputs.zoom
+                let nextEffective = EffectiveArrangement(
+                    availableWidth: available, paneOpen: nextInputs.paneOpen, sidebarHidden: sidebarHidden)
+                if nextEffective != effectiveArrangement { effectiveArrangement = nextEffective }
+                let collapsed = sidebarHidden || !nextEffective.sidebarFits
+                syncWidths(sidebarCollapsed: collapsed)
             }
         }
     }
@@ -810,11 +882,12 @@ struct RootView: View {
                             sidebar().padding([.leading, .vertical], m.sidebarInset).transition(.move(edge: .leading))
                             WithWidths(widths) { widths in
                                 ResizeHandle(
-                                    currentWidth: sidebarWidth(widths), onChange: resizeSidebar,
+                                    currentWidth: widths.resolvedSidebarWidth, onChange: resizeSidebar,
                                     onCommit: commitSidebarWidth,
                                     onReset: {
-                                        widths.sidebar = nil
+                                        widths.sidebarDrag = nil
                                         preferredSidebarWidth = Double(SidebarLayout.defaultWidth)
+                                        syncWidths()
                                     })
                             }
                         }
@@ -861,14 +934,15 @@ struct RootView: View {
                                         pane: .trailing,
                                         label: profilePane != nil
                                             ? "Profile width" : threadRoot != nil ? "Thread width" : "Details width",
-                                        currentWidth: m(paneWidth(widths) ?? Self.paneWidth), onChange: resizePane,
+                                        currentWidth: widths.resolvedPaneWidth, onChange: resizePane,
                                         onCommit: commitPaneWidth,
                                         onReset: {
-                                            widths.pane = nil
+                                            widths.paneDrag = nil
                                             preferredPaneWidth = 0
+                                            syncWidths()
                                         })
                                 }
-                                Sized(widths, width: { m(paneWidth($0) ?? Self.paneWidth) }) {
+                                Sized(widths, width: \.resolvedPaneWidth) {
                                     inspector(room).layoutIsolated()
                                 }
                             }
@@ -990,22 +1064,26 @@ struct RootView: View {
         let limit = SidebarLayout.effective(
             preferred: SidebarLayout.maximumWidth, availableWidth: widths.available / m.zoom,
             inspectorWidth: occupiedPaneWidth(widths))
-        widths.sidebar = min(limit, max(SidebarLayout.minimumWidth, width / m.zoom))
+        widths.sidebarDrag = min(limit, max(SidebarLayout.minimumWidth, width / m.zoom))
+        syncWidths()
     }
     private func resizePane(_ width: CGFloat) {
         guard width.isFinite else { return }
-        widths.pane = min(SidebarLayout.maximumPaneWidth, max(SidebarLayout.minimumPaneWidth, width / m.zoom))
+        widths.paneDrag = min(SidebarLayout.maximumPaneWidth, max(SidebarLayout.minimumPaneWidth, width / m.zoom))
+        syncWidths()
     }
     private func commitPaneWidth() {
-        guard widths.pane != nil else { return }
+        guard widths.paneDrag != nil else { return }
         // Keep what is on screen, not a drag past the limit, so a wider window later does not jump.
         if let shown = paneWidth(widths) { preferredPaneWidth = Double(shown) }
-        widths.pane = nil
+        widths.paneDrag = nil
+        syncWidths()
     }
     private func commitSidebarWidth() {
-        guard let width = widths.sidebar else { return }
+        guard let width = widths.sidebarDrag else { return }
         preferredSidebarWidth = Double(width)
-        widths.sidebar = nil
+        widths.sidebarDrag = nil
+        syncWidths()
     }
 
     /// The keyed read task retries a refused receipt; a one-off caller sends it once.
@@ -1113,7 +1191,7 @@ struct RootView: View {
     /// The conversation list, as a floating inset panel beside the conversation or in the drawer.
     /// Draws in `onSidebar`, with AppKit controls forced dark on colored sidebar islands.
     private func sidebar(inDrawer: Bool = false) -> some View {
-        Sized(widths, width: sidebarWidth) { sidebarContent(inDrawer: inDrawer) }
+        Sized(widths, width: \.resolvedSidebarWidth) { sidebarContent(inDrawer: inDrawer) }
             .environment(\.onSidebar, true)
             .transformEnvironment(\.colorScheme) { if colors.coloredSidebar { $0 = .dark } }
     }
@@ -1204,7 +1282,7 @@ struct RootView: View {
                         }
                     }
                 }
-                TitleSearch(bar: searchBar, widths: widths, fits: searchFits) {
+                TitleSearch(bar: searchBar, widths: widths, fits: \.resolvedSearchFits) {
                     SearchBarField(
                         bar: searchBar,
                         prompt: WorkspaceRail.searchPrompt(workspaceID: workspaceID, workspaces: matrix.workspaces),
@@ -3145,7 +3223,8 @@ struct RootView: View {
             route = .home
         case "toggle-sidebar":
             // A window too narrow for the sidebar can only show it as the drawer.
-            if !(paneOpen ? arrangement.sidebarFitsBesidePane : arrangement.sidebarFits) {
+            let a = currentArrangement
+            if !(paneOpen ? a.sidebarFitsBesidePane : a.sidebarFits) {
                 sidebarDrawer.toggle()
             } else {
                 sidebarHidden.toggle()
@@ -3587,13 +3666,15 @@ private struct ComposerCard: ViewModifier {
     }
 }
 
-/// The widths that change with every step of a resize: the window's, and a divider's while it is dragged, at 100%
-/// zoom. Only the frames and controls that need a width read them, so a step lays the window out without building
-/// it again.
+/// Discrete resolved pane widths and toolbar threshold. Raw inputs stay `@ObservationIgnored` so window resize steps
+/// never invalidate the sidebar, dividers, or search bar while their resolved outputs stay unchanged.
 @Observable final class PaneWidths {
-    var available: CGFloat = 1_440
-    var sidebar: CGFloat?
-    var pane: CGFloat?
+    @ObservationIgnored var available: CGFloat = 1_440
+    @ObservationIgnored var sidebarDrag: CGFloat?
+    @ObservationIgnored var paneDrag: CGFloat?
+    var resolvedSidebarWidth: CGFloat = SidebarLayout.defaultWidth
+    var resolvedPaneWidth: CGFloat = 400
+    var resolvedSearchFits = true
 }
 
 /// `content`, built once by its parent, as wide as `width` makes it.

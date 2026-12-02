@@ -490,4 +490,41 @@ struct DesignSystemHostedTests {
             pressed.brightnessComponent < hover.brightnessComponent - 0.01,
             "Expected pressed (\(pressed.brightnessComponent)) darker than hover (\(hover.brightnessComponent))")
     }
+
+    @Test(
+        "Elevation draws an outer drop shadow without filling a transparent interior in light and dark schemes",
+        arguments: [ColorScheme.light, .dark])
+    func elevationShadowLeavesTransparentInteriorClear(scheme: ColorScheme) throws {
+        let backdrop = Color(white: scheme == .dark ? 0.35 : 1.0)
+        let host = Host(
+            ZStack {
+                backdrop
+                Color.clear
+                    .frame(width: 80, height: 60)
+                    .elevation(.e2, cornerRadius: 10)
+            }
+            .frame(width: 160, height: 140)
+            .environment(\.colorScheme, scheme),
+            size: CGSize(width: 160, height: 140))
+        defer { host.close() }
+        host.hosting.layoutSubtreeIfNeeded()
+        let image = try #require(host.hosting.bitmapImageRepForCachingDisplay(in: host.hosting.bounds))
+        host.hosting.cacheDisplay(in: host.hosting.bounds, to: image)
+        let scale = CGFloat(image.pixelsWide) / host.hosting.bounds.width
+        func brightness(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
+            try #require(image.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB))
+                .brightnessComponent
+        }
+        // Far corner gives exact backdrop brightness; clear interior must match it without black mask bleed.
+        let corner = try brightness(4, 4)
+        let center = try brightness(80, 70)
+        // Just below the surface's bottom edge (y = 70 + 30 = 100), the outer drop shadow darkens the backdrop.
+        let outsideShadow = try brightness(80, 104)
+        #expect(
+            abs(center - corner) < 0.01,
+            "Expected transparent interior (\(center)) to match backdrop (\(corner)) in \(scheme)")
+        #expect(
+            outsideShadow < corner - 0.02,
+            "Expected visible outer shadow (\(outsideShadow)) darker than backdrop (\(corner)) in \(scheme)")
+    }
 }

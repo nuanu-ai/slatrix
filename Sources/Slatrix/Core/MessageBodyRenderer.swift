@@ -91,11 +91,21 @@ final class MessageBodyRenderer: @unchecked Sendable {
     private var insertionOrder: [Key] = []
     private var cacheBytes = 0
 
+    /// Posted when `clearCache()` runs (such as on sign-out) so view-layer text caches drop session text immediately.
+    static let didClearCacheNotification = Notification.Name("SlatrixMessageBodyRendererDidClearCache")
+
     func clearCache() {
         lock.withLock {
             cache.removeAll()
             insertionOrder.removeAll()
             cacheBytes = 0
+        }
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: Self.didClearCacheNotification, object: self)
+        } else {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.didClearCacheNotification, object: self)
+            }
         }
     }
 

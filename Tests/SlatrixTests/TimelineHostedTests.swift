@@ -1743,6 +1743,76 @@ extension TimelineHostedTests {
         #expect(toolbar(harness) == nil)
     }
 
+    @Test("Live scrolling clears hover immediately and suppresses toolbar churn until momentum ends")
+    func liveScrollSuspendsHover() async throws {
+        let harness = Harness(messages: Self.actionable(0..<80), height: 560)
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 79") != nil }
+        let scrollView = try #require(harness.scrollView)
+        _ = try hover(harness, "Message 79")
+        #expect(toolbar(harness) != nil)
+
+        let mid = scrollView.convert(NSPoint(x: scrollView.bounds.midX, y: scrollView.bounds.midY), to: nil)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+        #expect(toolbar(harness) == nil)
+
+        for _ in 0..<6 {
+            harness.scroll(toTop: max(0, harness.clip.bounds.minY - 60))
+            scrollView.onPointer?(mid)
+            harness.layout()
+            #expect(toolbar(harness) == nil)
+        }
+
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+        scrollView.onPointer?(mid)
+        #expect(toolbar(harness) != nil)
+    }
+
+    @Test("Live window resize keeps visible message text views mounted, preserves selection, and settles scrolled rows")
+    func liveResizePreservesVisibleCellsAndSelection() async throws {
+        let messages = (0..<80).map { i in
+            let body =
+                i % 4 == 0
+                ? "Message \(i) with a longer wrapped sentence so narrowing the window changes its line count cleanly."
+                : "Message \(i)"
+            return ChatMessage(
+                id: "$m\(i)", roomID: Self.room.id, senderID: "@a:x", senderName: "Alice",
+                body: body, timestamp: Date(timeIntervalSince1970: Double(i) * 60))
+        }
+        let harness = Harness(messages: messages, width: 900, height: 640)
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 79") != nil }
+        let textView = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? MessageTextView }
+                .first { $0.string == "Message 79" })
+        let selection = NSRange(location: 0, length: 7)
+        harness.window.makeFirstResponder(textView)
+        textView.setSelectedRange(selection)
+
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: harness.window)
+        for width in stride(from: CGFloat(860), through: 560, by: -30) {
+            harness.window.setContentSize(NSSize(width: width, height: 640))
+            harness.layout()
+            #expect(textView.window === harness.window)
+            #expect(textView.selectedRange() == selection)
+        }
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: harness.window)
+        harness.layout()
+        #expect(textView.window === harness.window)
+        #expect(textView.selectedRange() == selection)
+
+        // Scrolling into previously offscreen wrapped rows after resize settles them to the new width without misfit.
+        harness.scroll(toTop: max(0, harness.clip.bounds.minY - 600))
+        harness.layout()
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        for row in Range(table.rows(in: harness.clip.bounds)) ?? 0..<0 {
+            guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? TimelineCell,
+                case .message = cell.entry?.kind
+            else { continue }
+            #expect(abs(ceil(cell.height(width: cell.bounds.width)) - cell.frame.height) <= 1)
+        }
+    }
+
     @Test("In a wide pane the toolbar sits at the pane's right inset edge, however wide the pane")
     func toolbarAtColumnEdge() async throws {
         let harness = Harness(messages: Self.actionable(0..<30), width: 1_200, height: 560)

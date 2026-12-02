@@ -134,6 +134,52 @@ struct DesignTokenTests {
             ])
     }
 
+    @Test(
+        "AppearanceStore palettes match fresh AppColors across themes, contrast modes, and sidebar surfaces",
+        arguments: ColorTheme.allCases)
+    func storePaletteMatchesFresh(theme: ColorTheme) {
+        let savedTheme = UserDefaults.standard.object(forKey: "appearance.theme")
+        let savedMode = UserDefaults.standard.object(forKey: "appearance.mode")
+        let savedContrast = UserDefaults.standard.object(forKey: "appearance.increaseContrast")
+        defer {
+            UserDefaults.standard.set(savedTheme, forKey: "appearance.theme")
+            UserDefaults.standard.set(savedMode, forKey: "appearance.mode")
+            UserDefaults.standard.set(savedContrast, forKey: "appearance.increaseContrast")
+        }
+        let store = AppearanceStore()
+        store.theme = theme
+        for dark in [false, true] {
+            store.mode = dark ? .dark : .light
+            store.systemIsDark = dark
+            for highContrast in [false, true] {
+                store.increaseContrast = highContrast
+                let cached = store.colors
+                let fresh = AppColors(
+                    dark: dark, accent: store.accent(dark: dark), theme: theme, highContrast: highContrast)
+                let roles: [KeyPath<AppColors, Color>] = [
+                    \.accent, \.accentFill, \.mentionText, \.focusRing, \.destructive, \.textPrimary, \.textBody,
+                    \.textSecondary,
+                ]
+                for role in roles {
+                    #expect(Self.sameColor(cached[keyPath: role], fresh[keyPath: role]))
+                    #expect(Self.sameColor(cached.onSidebar[keyPath: role], fresh.onSidebar[keyPath: role]))
+                }
+            }
+        }
+        // Distinct accent colors resolve to distinct accent roles (never collapsed in cache).
+        let blue = AppColors(dark: false, accent: Self.blue(dark: false), theme: theme)
+        let green = AppColors(
+            dark: false, accent: NSColor(srgbRed: 0.1, green: 0.65, blue: 0.25, alpha: 1), theme: theme)
+        #expect(!Self.sameColor(blue.accent, green.accent))
+    }
+
+    private static func sameColor(_ a: Color, _ b: Color) -> Bool {
+        let ra = a.resolve(in: .init())
+        let rb = b.resolve(in: .init())
+        return abs(ra.red - rb.red) < 0.5 / 255 && abs(ra.green - rb.green) < 0.5 / 255
+            && abs(ra.blue - rb.blue) < 0.5 / 255 && abs(ra.opacity - rb.opacity) < 0.5 / 255
+    }
+
     /// The tokens' accent, fixed so the test doesn't follow the system blue from one macOS to the next.
     static func blue(dark: Bool) -> NSColor {
         dark

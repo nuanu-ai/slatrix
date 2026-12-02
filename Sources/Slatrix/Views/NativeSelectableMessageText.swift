@@ -152,6 +152,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         let storage = NSTextStorage()
         storage.addLayoutManager(layout)
         let view = MessageTextView(frame: .zero, textContainer: container)
+        view.wantsLayer = true
+        view.layerContentsRedrawPolicy = .onSetNeedsDisplay
         view.drawsBackground = false
         view.isEditable = false
         view.isSelectable = true
@@ -180,7 +182,10 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             || context.coordinator.quoteColor != quoteColor || context.coordinator.linkColor != linkColor
             || context.coordinator.mentions != mentions || context.coordinator.senderPrefix != senderPrefix
             || context.coordinator.senderLinkable != (onOpenSender != nil) || context.coordinator.suffix != suffix
-        if textChanged || limitChanged { context.coordinator.sizes = [:] }
+        if textChanged || limitChanged {
+            context.coordinator.sizes = [:]
+            context.coordinator.singleLine = nil
+        }
         context.coordinator.onOpenURL = onOpenURL
         context.coordinator.onOpenSender = onOpenSender
         view.menuCommands = menuCommands
@@ -254,26 +259,56 @@ struct NativeSelectableMessageText: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageTextView, context: Context) -> CGSize? {
+        let isProbe = proposal.width == nil
         let width = max(1, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? Self.fallbackWidth)
         let layoutWidth = floor(width)
-        let line = ceil(fontSize + 3)
+        let line = CGFloat(ceil(fontSize + 3))
         // Stacks probe with a zero width; laying text out a glyph per line would be the costliest layout of all.
         guard layoutWidth >= fontSize * 2 else { return CGSize(width: width, height: line) }
-        guard let container = nsView.textContainer, let layout = nsView.layoutManager else {
-            return CGSize(width: width, height: fontSize + 4)
-        }
-        if container.containerSize.width != layoutWidth {
-            nsView.isMeasuring = true
-            container.containerSize = NSSize(width: layoutWidth, height: CGFloat.greatestFiniteMagnitude)
-            nsView.isMeasuring = false
-            nsView.needsLayout = true
-        }
+        // Check cached widths and single-line short-circuit BEFORE mutating the text container, so SwiftUI probes and
+        // live resizes never invalidate glyph layout or flash text selection highlights.
         if let size = context.coordinator.sizes[layoutWidth] {
             return CGSize(width: width, height: size.height)
         }
+        if let single = context.coordinator.singleLine, layoutWidth >= single.minWidth {
+            let size = CGSize(width: width, height: single.height)
+            context.coordinator.sizes[layoutWidth] = size
+            return size
+        }
+        guard let container = nsView.textContainer, let layout = nsView.layoutManager else {
+            return CGSize(width: width, height: fontSize + 4)
+        }
+        let previousWidth = container.containerSize.width
+        let liveWidth = floor(nsView.bounds.width)
+        let restoreLive = isProbe && liveWidth > 0 && previousWidth == liveWidth && liveWidth != layoutWidth
+        if previousWidth != layoutWidth {
+            nsView.isMeasuring = true
+            container.containerSize = NSSize(width: layoutWidth, height: CGFloat.greatestFiniteMagnitude)
+            nsView.isMeasuring = false
+            if !restoreLive { nsView.needsLayout = true }
+        }
         layout.ensureLayout(for: container)
-        let size = CGSize(width: width, height: max(line, ceil(layout.usedRect(for: container).height)))
+        let used = layout.usedRect(for: container)
+        let height = max(line, ceil(used.height))
+        let size = CGSize(width: width, height: height)
         context.coordinator.sizes[layoutWidth] = size
+        // Plain single-line text stays the exact same height at any wider column width without re-running TextKit.
+        if context.coordinator.maximumNumberOfLines == 0,
+            let storage = nsView.textStorage, storage.length > 0, !storage.string.contains("\n"),
+            storage.attribute(.codeBlock, at: 0, effectiveRange: nil) == nil,
+            used.maxX + 4 < layoutWidth, layout.numberOfGlyphs > 0
+        {
+            var firstLine = NSRange()
+            _ = layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: &firstLine)
+            if NSMaxRange(firstLine) >= layout.numberOfGlyphs {
+                context.coordinator.singleLine = (minWidth: ceil(used.maxX) + 4, height: height)
+            }
+        }
+        if restoreLive {
+            nsView.isMeasuring = true
+            container.containerSize = NSSize(width: previousWidth, height: CGFloat.greatestFiniteMagnitude)
+            nsView.isMeasuring = false
+        }
         return size
     }
 
@@ -293,6 +328,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         var suffix: NSAttributedString?
         /// Laid-out sizes by width for the current text; a timeline row is measured at one or two widths, many times.
         var sizes: [CGFloat: CGSize] = [:]
+        /// When the message fits on a single unwrapped line, any width at or above `minWidth` has this exact height.
+        var singleLine: (minWidth: CGFloat, height: CGFloat)?
         var onOpenURL: (URL) -> Void
         var onOpenSender: (() -> Void)?
         init(onOpenURL: @escaping (URL) -> Void) { self.onOpenURL = onOpenURL }
@@ -316,16 +353,23 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         let lineSpacing = MessageBlocks.readingLineSpacing(fontSize)
         var paragraph = NSParagraphStyle()
         var lineStart = true
+        var hasCodeBlock = false
+        var hasParagraphBreak = false
         for run in runs {
             let base = run.block.heading > 0 ? MessageBlocks.headingSize(run.block.heading, fontSize) : fontSize
             let size = run.style.contains(.code) ? max(10, base * 0.89) : base
+            let isBold = run.style.contains(.bold)
+            let isItalic = run.style.contains(.italic)
             var font =
                 run.style.contains(.code)
-                ? NSFont.monospacedSystemFont(ofSize: size, weight: .regular) : NSFont.systemFont(ofSize: size)
-            var traits = font.fontDescriptor.symbolicTraits
-            if run.style.contains(.bold) { traits.insert(.bold) }
-            if run.style.contains(.italic) { traits.insert(.italic) }
-            font = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(traits), size: size) ?? font
+                ? NSFont.monospacedSystemFont(ofSize: size, weight: isBold && !isItalic ? .bold : .regular)
+                : NSFont.systemFont(ofSize: size, weight: isBold && !isItalic ? .bold : .regular)
+            if isItalic {
+                var traits = font.fontDescriptor.symbolicTraits
+                if isBold { traits.insert(.bold) }
+                traits.insert(.italic)
+                font = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(traits), size: size) ?? font
+            }
             var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor]
             if run.block.heading > 0 {
                 attributes[.kern] = -base * 0.02
@@ -337,6 +381,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             if run.style.contains(.strike) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if run.style.contains(.underline) { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
             if run.block.code {
+                hasCodeBlock = true
                 attributes[.codeBlock] = textColor.withAlphaComponent(0.04)
             } else if run.style.contains(.code) {
                 attributes[.codeSpan] = textColor.withAlphaComponent(0.06)
@@ -373,6 +418,11 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             // The run's later lines are lines of their own, which never start with a marker.
             let text = run.text as NSString
             let firstBreak = text.range(of: "\n")
+            if !hasParagraphBreak,
+                firstBreak.location != NSNotFound || run.text.unicodeScalars.contains(where: Self.isParagraphBreak)
+            {
+                hasParagraphBreak = true
+            }
             let head = firstBreak.location == NSNotFound ? text.length : NSMaxRange(firstBreak)
             result.append(NSAttributedString(string: text.substring(to: head), attributes: attributes))
             if head < text.length {
@@ -382,9 +432,17 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             }
             lineStart = run.text.hasSuffix("\n")
         }
-        MessageBlocks.padCodeBlocks(result, in: NSRange(location: 0, length: result.length), fontSize: fontSize)
-        MessageBlocks.shrinkBlankLines(result, fontSize: fontSize)
+        if hasCodeBlock {
+            MessageBlocks.padCodeBlocks(result, in: NSRange(location: 0, length: result.length), fontSize: fontSize)
+        }
+        if hasParagraphBreak {
+            MessageBlocks.shrinkBlankLines(result, fontSize: fontSize)
+        }
         return result
+    }
+
+    private static func isParagraphBreak(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "\n" || scalar == "\r" || scalar == "\u{0085}" || scalar == "\u{2028}" || scalar == "\u{2029}"
     }
 }
 

@@ -370,8 +370,50 @@ private struct CodeBlockContent: View, Equatable {
             && a.highContrast == b.highContrast && a.zoom == b.zoom
     }
 
+    private struct HighlightKey: Hashable {
+        var code: String
+        var language: String?
+        var dark: Bool
+        var theme: ColorTheme
+        var highContrast: Bool
+        var zoom: CGFloat
+        var accent: NSColor
+    }
+    @MainActor private static var highlightCache: [HighlightKey: AttributedString] = [:]
+    @MainActor private static var clearObserverInstalled = false
+
+    @MainActor static func clearHighlightCache() {
+        highlightCache.removeAll()
+    }
+
+    private func highlighted(colors: AppColors) -> AttributedString {
+        guard code.utf8.count <= 16_384 else {
+            return CodeSyntaxHighlighter.attributed(code, language: language, colors: colors, font: m.codeFont)
+        }
+        if !Self.clearObserverInstalled {
+            Self.clearObserverInstalled = true
+            NotificationCenter.default.addObserver(
+                forName: MessageBodyRenderer.didClearCacheNotification, object: nil, queue: nil
+            ) { _ in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { Self.highlightCache.removeAll() }
+                } else {
+                    DispatchQueue.main.async { Self.highlightCache.removeAll() }
+                }
+            }
+        }
+        let key = HighlightKey(
+            code: code, language: language, dark: dark, theme: theme, highContrast: highContrast, zoom: zoom,
+            accent: colors.nsAccent)
+        if let cached = Self.highlightCache[key] { return cached }
+        let rendered = CodeSyntaxHighlighter.attributed(code, language: language, colors: colors, font: m.codeFont)
+        if Self.highlightCache.count >= 128 { Self.highlightCache.removeAll(keepingCapacity: true) }
+        Self.highlightCache[key] = rendered
+        return rendered
+    }
+
     var body: some View {
-        Text(CodeSyntaxHighlighter.attributed(code, language: language, colors: appearance.colors, font: m.codeFont))
+        Text(highlighted(colors: appearance.colors))
             .lineSpacing(m(4))
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)

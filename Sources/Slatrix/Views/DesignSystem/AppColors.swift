@@ -5,7 +5,7 @@ extension AppearanceStore {
     var colors: AppColors { colors(for: activeWorkspaceID) }
 
     func colors(for workspaceID: String?) -> AppColors {
-        AppColors(
+        AppColors.cached(
             dark: isDark, accent: accent(dark: isDark), theme: effectiveTheme(for: workspaceID),
             highContrast: effectiveIncreaseContrast)
     }
@@ -21,13 +21,167 @@ struct AppColors {
     let highContrast: Bool
     private var neutrals: Neutrals
     private var isSidebarContext = false
+    /// Precomputed contrast-checked roles and NSColors so hot view bodies never re-run sRGB binary searches.
+    private var derived: Derived
+
+    private struct Derived {
+        let resolvedAccentFill: NSColor
+        let accent: Color
+        let accentNS: NSColor
+        let focusRing: Color
+        let destructive: Color
+        let mentionText: Color
+        let mentionTextNS: NSColor
+        let mentionFillNS: NSColor
+        let mentionYouTextNS: NSColor
+        let mentionYouFillNS: NSColor
+        let textPrimaryNS: NSColor
+        let textBodyNS: NSColor
+        let textSecondaryNS: NSColor
+    }
+
+    private struct CacheKey: Hashable {
+        let dark: Bool
+        let theme: ColorTheme
+        let highContrast: Bool
+        let r, g, b, a: Int
+    }
+
+    @MainActor private static var cache: [CacheKey: (canvas: AppColors, sidebar: AppColors)] = [:]
+
+    @MainActor static func cached(
+        dark: Bool, accent: NSColor, theme: ColorTheme, highContrast: Bool, sidebar: Bool = false
+    ) -> AppColors {
+        guard let srgb = accent.usingColorSpace(.sRGB) else {
+            let canvas = AppColors(dark: dark, accent: accent, theme: theme, highContrast: highContrast)
+            return sidebar ? canvas.buildOnSidebar() : canvas
+        }
+        let key = CacheKey(
+            dark: dark, theme: theme, highContrast: highContrast,
+            r: Int((srgb.redComponent * 1_000).rounded()),
+            g: Int((srgb.greenComponent * 1_000).rounded()),
+            b: Int((srgb.blueComponent * 1_000).rounded()),
+            a: Int((srgb.alphaComponent * 1_000).rounded()))
+        if let hit = cache[key] { return sidebar ? hit.sidebar : hit.canvas }
+        let canvas = AppColors(dark: dark, accent: srgb, theme: theme, highContrast: highContrast)
+        let sidebarColors = canvas.buildOnSidebar()
+        if cache.count >= 32 { cache.removeAll(keepingCapacity: true) }
+        cache[key] = (canvas, sidebarColors)
+        return sidebar ? sidebarColors : canvas
+    }
 
     init(dark: Bool, accent: NSColor? = nil, theme: ColorTheme = .glass, highContrast: Bool = false) {
         self.dark = dark
-        accentBase = accent ?? Self.resolve(.controlAccentColor, dark: dark)
+        let resolvedAccent = accent ?? Self.resolve(.controlAccentColor, dark: dark)
+        accentBase = resolvedAccent
         self.theme = theme
         self.highContrast = highContrast
-        neutrals = Neutrals(theme, dark: dark, highContrast: highContrast)
+        let builtNeutrals = Neutrals(theme, dark: dark, highContrast: highContrast)
+        neutrals = builtNeutrals
+        derived = Self.computeDerived(
+            dark: dark, accentBase: resolvedAccent, highContrast: highContrast,
+            neutrals: builtNeutrals, isSidebarContext: false)
+    }
+
+    private static func computeDerived(
+        dark: Bool, accentBase: NSColor, highContrast: Bool, neutrals: Neutrals, isSidebarContext: Bool
+    ) -> Derived {
+        let coloredSidebar = neutrals.sidebarSurface?.colored == true
+        let resolvedAccentFill: NSColor =
+            if neutrals.onAccent == 0xffffff {
+                {
+                    let stepped = accentBase.blended(withFraction: dark ? 0.24 : 0.16, of: .black) ?? accentBase
+                    return Self.ensuringContrast(stepped, against: Self.nsColor(hex: neutrals.onAccent), toward: .black)
+                }()
+            } else {
+                accentBase
+            }
+
+        let accentNS: NSColor =
+            if isSidebarContext && coloredSidebar {
+                .white
+            } else {
+                {
+                    let depth: CGFloat = dark ? (highContrast ? 0.3 : 0.2) : (highContrast ? 0.4 : 0.3)
+                    let stepped = accentBase.blended(withFraction: depth, of: dark ? .white : .black) ?? accentBase
+                    let background: NSColor
+                    if isSidebarContext, let surface = neutrals.sidebarSurface, surface.translucent {
+                        let tint = Self.nsColor(hex: surface.start, alpha: surface.opacity)
+                        background = Self.composite(tint, over: dark ? .white : .black)
+                    } else if isSidebarContext {
+                        background = Self.nsColor(hex: neutrals.sidebar)
+                    } else {
+                        let canvasColor = Self.nsColor(hex: neutrals.canvas)
+                        let doodleColor =
+                            dark
+                            ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.025)
+                            : Self.nsColor(
+                                hex: coloredSidebar ? neutrals.sidebarSurface!.start : neutrals.ink, alpha: 0.025)
+                        background = Self.composite(doodleColor, over: canvasColor)
+                    }
+                    return Self.ensuringContrast(stepped, against: background, toward: dark ? .white : .black)
+                }()
+            }
+        let accentColor = isSidebarContext && coloredSidebar ? Color.white : Color(nsColor: accentNS)
+
+        let focusRingColor: Color =
+            if isSidebarContext && coloredSidebar {
+                .white
+            } else if highContrast {
+                accentColor
+            } else {
+                {
+                    let surface = Self.nsColor(hex: isSidebarContext ? neutrals.sidebar : neutrals.canvas)
+                    let resolved = Self.resolve(.keyboardFocusIndicatorColor, dark: dark)
+                    if Self.contrastRatio(Self.composite(resolved, over: surface), surface) >= 3.0 {
+                        return Self.focusRing
+                    }
+                    return accentColor
+                }()
+            }
+
+        let destructiveColor: Color = {
+            let baseHex: UInt32 = dark ? (highContrast ? 0xff8078 : 0xff6961) : (highContrast ? 0xb50012 : 0xd70015)
+            guard isSidebarContext, let surface = neutrals.sidebarSurface, surface.colored else {
+                return Color(hex: baseHex)
+            }
+            let selectionAlpha = 0.1 * neutrals.lines
+            let selStart = Self.composite(
+                NSColor(srgbRed: 1, green: 1, blue: 1, alpha: selectionAlpha), over: Self.nsColor(hex: surface.start))
+            let selEnd = Self.composite(
+                NSColor(srgbRed: 1, green: 1, blue: 1, alpha: selectionAlpha), over: Self.nsColor(hex: surface.end))
+            let adjustedStart = Self.ensuringContrast(Self.nsColor(hex: baseHex), against: selStart, toward: .white)
+            let adjusted = Self.ensuringContrast(adjustedStart, against: selEnd, toward: .white)
+            return Color(nsColor: adjusted)
+        }()
+
+        let mentionTextNS: NSColor =
+            if dark {
+                accentNS
+            } else {
+                {
+                    let pill = Self.composite(
+                        resolvedAccentFill.withAlphaComponent(0.1), over: Self.nsColor(hex: neutrals.canvas))
+                    let stepped = accentBase.blended(withFraction: 0.5, of: .black) ?? accentBase
+                    return Self.ensuringContrast(stepped, against: pill, toward: .black)
+                }()
+            }
+        let mentionTextColor = dark ? accentColor : Color(nsColor: mentionTextNS)
+
+        return Derived(
+            resolvedAccentFill: resolvedAccentFill,
+            accent: accentColor,
+            accentNS: accentNS,
+            focusRing: focusRingColor,
+            destructive: destructiveColor,
+            mentionText: mentionTextColor,
+            mentionTextNS: mentionTextNS,
+            mentionFillNS: resolvedAccentFill.withAlphaComponent(dark ? 0.18 : 0.1),
+            mentionYouTextNS: Self.nsColor(hex: dark ? 0xffe58f : (highContrast ? 0x5c3900 : 0x7a4d00)),
+            mentionYouFillNS: Self.nsColor(hex: dark ? 0xcc8e14 : 0xf2c744, alpha: dark ? 0.22 : 0.3),
+            textPrimaryNS: Self.nsColor(hex: neutrals.text),
+            textBodyNS: Self.nsColor(hex: neutrals.body),
+            textSecondaryNS: Self.nsColor(hex: neutrals.secondary))
     }
 
     /// A dynamic system color as it draws in one theme.
@@ -168,30 +322,36 @@ struct AppColors {
     }
     /// The colors of what sits inside the floating sidebar: deeper text over translucent glass, and crisp light text
     /// with a white accent over colored sidebar islands.
-    var onSidebar: AppColors {
+    var onSidebar: AppColors { buildOnSidebar() }
+
+    private func buildOnSidebar() -> AppColors {
         var colors = self
         colors.isSidebarContext = true
-        guard let surface = neutrals.sidebarSurface else { return colors }
-        (colors.neutrals.secondary, colors.neutrals.tertiary) = (surface.secondary, surface.tertiary)
-        guard surface.colored else {
-            if surface.translucent && !dark {
-                colors.accentBase = accentBase.blended(withFraction: 0.25, of: .black) ?? accentBase
+        if let surface = neutrals.sidebarSurface {
+            (colors.neutrals.secondary, colors.neutrals.tertiary) = (surface.secondary, surface.tertiary)
+            if !surface.colored {
+                if surface.translucent && !dark {
+                    colors.accentBase = accentBase.blended(withFraction: 0.25, of: .black) ?? accentBase
+                }
+            } else {
+                colors.dark = true
+                colors.accentBase = .white
+                colors.neutrals.text = 0xffffff
+                colors.neutrals.body = 0xffffff
+                colors.neutrals.ink = 0xffffff
+                colors.neutrals.canvas = surface.start
+                colors.neutrals.rowHover = Self.mix(0xffffff, 0.08, over: surface.start)
+                colors.neutrals.control = Self.mix(0xffffff, 0.12, over: surface.start)
+                colors.neutrals.raised = Self.mix(0xffffff, 0.15, over: surface.start)
+                colors.neutrals.surfaceCard = colors.neutrals.raised
+                colors.neutrals.overlay = Self.mix(0xffffff, 0.2, over: surface.start)
+                colors.neutrals.onAccent = surface.start
+                colors.neutrals.lines = highContrast ? 2.0 : 1.6
             }
-            return colors
         }
-        colors.dark = true
-        colors.accentBase = .white
-        colors.neutrals.text = 0xffffff
-        colors.neutrals.body = 0xffffff
-        colors.neutrals.ink = 0xffffff
-        colors.neutrals.canvas = surface.start
-        colors.neutrals.rowHover = Self.mix(0xffffff, 0.08, over: surface.start)
-        colors.neutrals.control = Self.mix(0xffffff, 0.12, over: surface.start)
-        colors.neutrals.raised = Self.mix(0xffffff, 0.15, over: surface.start)
-        colors.neutrals.surfaceCard = colors.neutrals.raised
-        colors.neutrals.overlay = Self.mix(0xffffff, 0.2, over: surface.start)
-        colors.neutrals.onAccent = surface.start
-        colors.neutrals.lines = highContrast ? 2.0 : 1.6
+        colors.derived = Self.computeDerived(
+            dark: colors.dark, accentBase: colors.accentBase, highContrast: colors.highContrast,
+            neutrals: colors.neutrals, isSidebarContext: true)
         return colors
     }
 
@@ -303,52 +463,16 @@ struct AppColors {
     /// The keyboard focus ring around buttons, rows and fields: the system's in normal mode, or a contrast-checked
     /// ring on colored sidebars and under Increase contrast so keyboard focus never fades into the surface.
     static var focusRing: Color { Color(nsColor: .keyboardFocusIndicatorColor) }
-    var focusRing: Color {
-        if isSidebarContext && coloredSidebar { return .white }
-        if highContrast { return accent }
-        let surface = Self.nsColor(hex: isSidebarContext ? neutrals.sidebar : neutrals.canvas)
-        let resolved = Self.resolve(.keyboardFocusIndicatorColor, dark: dark)
-        if Self.contrastRatio(Self.composite(resolved, over: surface), surface) >= 3.0 {
-            return Self.focusRing
-        }
-        return accent
-    }
+    var focusRing: Color { derived.focusRing }
 
     // MARK: Accent and status
 
     /// The system accent as a fill: the one main button, the send button, badges, the highlighted menu row. Deepened
     /// under white text so filled buttons meet WCAG AA contrast for every macOS accent color, including Yellow.
-    var accentFill: Color { Color(nsColor: resolvedAccentFill) }
-    private var resolvedAccentFill: NSColor {
-        guard neutrals.onAccent == 0xffffff else { return accentBase }
-        let stepped = accentBase.blended(withFraction: dark ? 0.24 : 0.16, of: .black) ?? accentBase
-        return Self.ensuringContrast(stepped, against: Self.nsColor(hex: neutrals.onAccent), toward: .black)
-    }
+    var accentFill: Color { Color(nsColor: derived.resolvedAccentFill) }
     /// The accent as text and icons: links, the open conversation's icon, a mention. Deepened in light mode so links
     /// stay readable over chat wallpaper doodles, and lifted in dark mode so it reads as text on the canvas.
-    var accent: Color {
-        if isSidebarContext && coloredSidebar { return .white }
-        let depth: CGFloat = dark ? (highContrast ? 0.3 : 0.2) : (highContrast ? 0.4 : 0.3)
-        let stepped = accentBase.blended(withFraction: depth, of: dark ? .white : .black) ?? accentBase
-        let background: NSColor
-        if isSidebarContext, let surface = neutrals.sidebarSurface, surface.translucent {
-            let tint = Self.nsColor(hex: surface.start, alpha: surface.opacity)
-            background = Self.composite(tint, over: dark ? .white : .black)
-        } else if isSidebarContext {
-            background = Self.nsColor(hex: neutrals.sidebar)
-        } else {
-            let canvasColor = Self.nsColor(hex: neutrals.canvas)
-            let doodleColor =
-                dark
-                ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.025)
-                : Self.nsColor(
-                    hex: neutrals.sidebarSurface?.colored == true ? neutrals.sidebarSurface!.start : neutrals.ink,
-                    alpha: 0.025)
-            background = Self.composite(doodleColor, over: canvasColor)
-        }
-        return Color(
-            nsColor: Self.ensuringContrast(stepped, against: background, toward: dark ? .white : .black))
-    }
+    var accent: Color { derived.accent }
     /// The fill behind something of yours, such as your reaction or a mention of you.
     var accentTint: Color { accentFill.opacity(dark ? 0.18 : 0.1) }
     /// The edge of something of yours.
@@ -361,20 +485,7 @@ struct AppColors {
     }
     /// Destructive text, icons and inline errors, bright enough to read on dark canvas, overlay, and selected colored
     /// sidebar rows.
-    var destructive: Color {
-        let baseHex: UInt32 = dark ? (highContrast ? 0xff8078 : 0xff6961) : (highContrast ? 0xb50012 : 0xd70015)
-        guard isSidebarContext, let surface = neutrals.sidebarSurface, surface.colored else {
-            return Color(hex: baseHex)
-        }
-        let selectionAlpha = 0.1 * neutrals.lines
-        let selStart = Self.composite(
-            NSColor(srgbRed: 1, green: 1, blue: 1, alpha: selectionAlpha), over: Self.nsColor(hex: surface.start))
-        let selEnd = Self.composite(
-            NSColor(srgbRed: 1, green: 1, blue: 1, alpha: selectionAlpha), over: Self.nsColor(hex: surface.end))
-        let adjustedStart = Self.ensuringContrast(Self.nsColor(hex: baseHex), against: selStart, toward: .white)
-        let adjusted = Self.ensuringContrast(adjustedStart, against: selEnd, toward: .white)
-        return Color(nsColor: adjusted)
-    }
+    var destructive: Color { derived.destructive }
     /// Destructive button fill under white `onAccent` text.
     var destructiveFill: Color {
         Color(hex: dark ? 0xde2c2c : (highContrast ? 0xb50012 : 0xd70015))
@@ -384,14 +495,17 @@ struct AppColors {
         Color(hex: dark ? (highContrast ? 0xffb340 : 0xff9f0a) : (highContrast ? 0x7d3f00 : 0x9a4f00))
     }
     /// An @Name pill in a message or the composer. Deeper than the accent in light mode, so it reads on its tint.
-    var mentionText: Color {
-        if dark { return accent }
-        let pill = Self.composite(
-            resolvedAccentFill.withAlphaComponent(0.1), over: Self.nsColor(hex: neutrals.canvas))
-        let stepped = accentBase.blended(withFraction: 0.5, of: .black) ?? accentBase
-        return Color(nsColor: Self.ensuringContrast(stepped, against: pill, toward: .black))
-    }
+    var mentionText: Color { derived.mentionText }
     var mentionFill: Color { accentTint }
+    /// Pre-resolved NSColors for AppKit message text views, avoiding repeated SwiftUI Color bridging per row.
+    var nsTextPrimary: NSColor { derived.textPrimaryNS }
+    var nsTextBody: NSColor { derived.textBodyNS }
+    var nsTextSecondary: NSColor { derived.textSecondaryNS }
+    var nsAccent: NSColor { derived.accentNS }
+    var nsMentionText: NSColor { derived.mentionTextNS }
+    var nsMentionFill: NSColor { derived.mentionFillNS }
+    var nsMentionYouText: NSColor { derived.mentionYouTextNS }
+    var nsMentionYouFill: NSColor { derived.mentionYouFillNS }
     /// The pill of a mention that notifies you, or everyone: warm amber so it stands apart from links and other
     /// mentions, matching Slack desktop and Slatrix Android.
     var mentionYouText: Color { Color(hex: dark ? 0xffe58f : (highContrast ? 0x5c3900 : 0x7a4d00)) }
@@ -487,5 +601,10 @@ extension EnvironmentValues {
 @MainActor @propertyWrapper struct ThemeColors: DynamicProperty {
     @EnvironmentObject private var appearance: AppearanceStore
     @Environment(\.onSidebar) private var onSidebar
-    var wrappedValue: AppColors { onSidebar ? appearance.colors.onSidebar : appearance.colors }
+    var wrappedValue: AppColors {
+        AppColors.cached(
+            dark: appearance.isDark, accent: appearance.accent(dark: appearance.isDark),
+            theme: appearance.effectiveTheme(for: appearance.activeWorkspaceID),
+            highContrast: appearance.effectiveIncreaseContrast, sidebar: onSidebar)
+    }
 }
