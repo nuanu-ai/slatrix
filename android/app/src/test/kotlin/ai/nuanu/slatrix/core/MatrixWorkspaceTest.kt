@@ -452,6 +452,45 @@ class MatrixWorkspaceTest {
         workspace.close()
     }
 
+    // capability: thread.open
+    @Test fun threadSnapshotKeepsHeadRepliesUnderRootInsteadOfTail() = runTest {
+        var gate: CompletableDeferred<Unit>? = null
+        val client = WorkspaceClient(beforeTimeline = { gate?.await() })
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+        val alpha = workspaceRoom("!alpha:example.org", "Alpha")
+        val rootRow = ConversationMessage("ch-root", "\$root", "@sam:example.org", "Sam", "Plan?", null,
+            1_700_000_000_000L, MessageKind.Text, MessageSendState.Sent, false, "S", 0)
+
+        workspace.open(alpha, threadRoot = "\$root", root = rootRow, openedWith = 40)
+        val first = workspace.selected.first { it?.threadRoot == "\$root" && it.conversation != null }!!.conversation!!
+        val full = listOf(conversationItem("t-root", "\$root", "Plan?")) +
+            (1..40).map { conversationItem("r$it", "\$r$it", "Reply $it") }
+        client.emit(listOf(TimelineDiff.Reset(full)))
+        first.state.first { !it.preview && it.rows.size == 41 }
+
+        // Evict this thread from the recent thread cache (RECENT = 10) so reopening reads the snapshot.
+        for (i in 1..12) {
+            val otherRoot = rootRow.copy(id = "ch-other-$i", eventId = "\$other-$i", body = "Other $i")
+            workspace.open(alpha, threadRoot = "\$other-$i", root = otherRoot)
+            workspace.selected.first { it?.threadRoot == "\$other-$i" && it.composer != null }
+        }
+        workspace.back()
+        runCurrent()
+
+        val reopenGate = CompletableDeferred<Unit>()
+        gate = reopenGate
+        workspace.open(alpha, threadRoot = "\$root", root = rootRow, openedWith = 40)
+        val cachedBodies = requireNotNull(workspace.selected.value).waiting().rows
+            .filterIsInstance<ConversationMessage>().map { it.body }
+        assertEquals(
+            "Thread snapshot must keep root + head replies (Reply 1..29), never the tail",
+            listOf("Plan?") + (1..29).map { "Reply $it" },
+            cachedBodies,
+        )
+        reopenGate.complete(Unit)
+        workspace.close()
+    }
+
     @Test fun aJumpDuringCachedSnapshotSkipsShowShortcutAndFailedReopenClearsStaleRows() = runTest {
         var gate: CompletableDeferred<Unit>? = null
         var failOpen = false

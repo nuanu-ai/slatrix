@@ -287,8 +287,8 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
         // A jump to a message the open channel shows stays in it, as on the Mac, once nothing else is on its way; the
         // worker runs on this thread too, so what it published can't change underneath.
         val here = current
-        if (requested?.at != null && !requested.resume && requested.threadRoot == null && here != null &&
-            mutableSelected.value === here && here.threadRoot == null && here.room.id == requested.room.id &&
+        if (requested?.at != null && !requested.resume && here != null &&
+            mutableSelected.value === here && here.threadRoot == requested.threadRoot && here.room.id == requested.room.id &&
             here.conversation?.show(requested.at) == true) return
         val token = generation.incrementAndGet()
         // Shown at once, with any kept timeline already attached so warm channels and threads never flash blank.
@@ -326,9 +326,8 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
 
     private fun snapshotRows(rows: List<ConversationRow>, isThread: Boolean): List<ConversationRow> {
         if (rows.size <= SNAPSHOT_ROWS) return rows
-        if (isThread && rows.firstOrNull()?.id == THREAD_ROOT_KEY) {
-            return listOf(rows.first()) + rows.takeLast(SNAPSHOT_ROWS - 1)
-        }
+        // Threads read top-down from their root, so cached snapshots keep the head (root + first replies), never the tail.
+        if (isThread) return rows.take(SNAPSHOT_ROWS)
         return rows.takeLast(SNAPSHOT_ROWS)
     }
 

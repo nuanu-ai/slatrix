@@ -2161,6 +2161,7 @@ struct RootView: View {
                         openingThreadID = nil
                         shownThread = true
                     } else if previousRoomID != id {
+                        matrix.beginThreadOpening(restoredThread, openedWith: openedWith)
                         threadRoot = restoredThread
                         threadReadyID = nil
                         openingThreadID = restoredThread.eventID

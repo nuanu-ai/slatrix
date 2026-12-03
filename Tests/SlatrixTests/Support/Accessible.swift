@@ -9,8 +9,20 @@ import AppKit
     return walk(view).filter { labelled($0, text) }
 }
 
+@MainActor private func accessibilityText(_ element: AnyObject, _ selector: Selector) -> String? {
+    guard let object = element as? NSObject, object.responds(to: selector),
+        let value = object.perform(selector)?.takeUnretainedValue()
+    else { return nil }
+    if let string = value as? String { return string }
+    if let attributed = value as? NSAttributedString { return attributed.string }
+    return nil
+}
+
 @MainActor private func labelled(_ element: AnyObject, _ text: String) -> Bool {
-    [element.accessibilityLabel?(), element.accessibilityTitle?()].contains { ($0 ?? nil)?.contains(text) == true }
+    [
+        accessibilityText(element, #selector(NSAccessibilityProtocol.accessibilityLabel)),
+        accessibilityText(element, #selector(NSAccessibilityProtocol.accessibilityTitle)),
+    ].contains { $0?.contains(text) == true }
 }
 
 /// The roles from `view` down to the first element VoiceOver reaches whose label or title contains `text`, nil if none.
