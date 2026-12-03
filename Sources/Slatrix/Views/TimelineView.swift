@@ -64,6 +64,13 @@ struct TimelineView: View {
     @State private var layout = TimelineLayoutCache()
     @State private var rowContext = TimelineRowContext()
     @State private var scroller = TimelineScroller()
+    private struct ThreadOlderState: Equatable {
+        var thread: Bool
+        var hasOlder: Bool
+        var loadingOlder: Bool
+        var blocked: Bool
+    }
+
     private var colors: AppColors { appearance.colors }
     private var messages: [ChatMessage] { thread ? matrix.threadMessages : matrix.messages }
     /// A conversation loaded around an older message does not follow new messages.
@@ -140,10 +147,13 @@ struct TimelineView: View {
             memoryKey: memoryKey,
             timelineID: thread ? matrix.threadSelection : matrix.shownTimelineID,
             pagesLanded: thread ? matrix.threadPagesLanded : 0,
-            // A thread whose page failed asks again when the reader retries or the connection returns; a main timeline
-            // settling an empty `endReached` does not trigger redundant older pages.
+            // A thread whose page failed, or that is still opening/seeking a target, does not trigger competing pages;
+            // a main timeline settling an empty `endReached` does not trigger redundant older pages.
             canLoadOlder: hasOlder && !loadingOlder
-                && !(thread ? matrix.threadPageError != nil : matrix.settlingEndReached),
+                && !(thread
+                    ? (matrix.threadPageError != nil || awaitingThreadReplies
+                        || matrix.searchingThreadTargetSelection == matrix.threadSelection)
+                    : matrix.settlingEndReached),
             canLoadNewer: hasNewer && !loadingHistory && !matrix.isLoadingForwardHistory,
             scroller: scroller, onLoadOlder: { loadHistory() }, onLoadNewer: { loadHistory(forward: true) },
             onLand: { jump in
@@ -229,13 +239,27 @@ struct TimelineView: View {
         .onChange(of: thread && !holdsThreadEntries && !messages.isEmpty, initial: true) { _, visible in
             if visible { showedThreadEntries = true }
         }
-        .task(id: thread && hasOlder && loadingOlder && matrix.connectionState != .offline) {
-            showThreadOlder = false
-            guard thread, hasOlder, loadingOlder, matrix.connectionState != .offline else { return }
-            try? await Task.sleep(for: LoadingPresentation.indicatorDelay)
-            if !Task.isCancelled { showThreadOlder = true }
+        .task(
+            id: ThreadOlderState(
+                thread: thread, hasOlder: hasOlder, loadingOlder: loadingOlder,
+                blocked: matrix.threadPageError != nil || matrix.connectionState == .offline)
+        ) {
+            guard thread, hasOlder, matrix.threadPageError == nil, matrix.connectionState != .offline else {
+                showThreadOlder = false
+                return
+            }
+            if loadingOlder {
+                guard !showThreadOlder else { return }
+                try? await Task.sleep(for: LoadingPresentation.indicatorDelay)
+                if !Task.isCancelled { showThreadOlder = true }
+            } else if showThreadOlder {
+                // Keep the loading row mounted across back-to-back page dispatches so consecutive fetches never bounce
+                // the thread by 40 pt between pages.
+                try? await Task.sleep(for: .milliseconds(150))
+                if !Task.isCancelled { showThreadOlder = false }
+            }
         }
-        .loadingInterval(.historyLoading, while: thread && hasOlder && loadingOlder)
+        .loadingInterval(.historyLoading, while: thread && hasOlder && loadingOlder && !showThreadOlder)
         .task(id: landing) {
             // Held long enough to find, then faded by the row.
             guard landing != nil, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
@@ -310,11 +334,12 @@ struct TimelineView: View {
         let waitingToReconnect = matrix.suppressesRecoverableSendFailures
         let externalFailure = matrix.hasExternalSendFailure(in: room.id, visibleIDs: Set(messages.map(\.eventID)))
         let showOlder = thread ? (hasOlder && showThreadOlder) : hasOlder
+        let olderBusy = thread ? (loadingOlder || showThreadOlder) : loadingOlder
         let inputs = TimelineLayoutCache.EntryInputs(
             rows: rows, hasOlder: showOlder, reachedStart: reachedStart, reading: !thread && matrix.timelineLoading,
             openFailed: !thread && matrix.openState == .failed,
             hasNewer: hasNewer,
-            loadingHistory: loadingOlder, welcome: welcome,
+            loadingHistory: olderBusy, welcome: welcome,
             pinned: room.pinnedEventIDs,
             savedIDs: savedIDs, highlighted: highlighted,
             sendFailures: failures, waitingToReconnect: waitingToReconnect, externalFailure: externalFailure,
@@ -322,8 +347,8 @@ struct TimelineView: View {
             collapsedMedia: matrix.collapsedMedia)
         return layout.entries(for: inputs) {
             buildEntries(
-                rows, showOlder: showOlder, failures: failures, waitingToReconnect: waitingToReconnect,
-                externalFailure: externalFailure)
+                rows, showOlder: showOlder, olderBusy: olderBusy, failures: failures,
+                waitingToReconnect: waitingToReconnect, externalFailure: externalFailure)
         }
     }
 
@@ -334,7 +359,7 @@ struct TimelineView: View {
     }
 
     private func buildEntries(
-        _ rows: [TimelineLayout.Row], showOlder: Bool,
+        _ rows: [TimelineLayout.Row], showOlder: Bool, olderBusy: Bool,
         failures: [SendQueueMessageKey: MessageSendFailure], waitingToReconnect: Bool, externalFailure: Bool
     ) -> [TimelineEntry] {
         var entries: [TimelineEntry] = []
@@ -405,7 +430,7 @@ struct TimelineView: View {
             }
         }
         if showOlder {
-            entries.insert(TimelineEntry(id: "older", kind: .loading(loadingOlder, immediate: thread)), at: olderAt)
+            entries.insert(TimelineEntry(id: "older", kind: .loading(olderBusy, immediate: thread)), at: olderAt)
         }
         if hasNewer { entries.append(TimelineEntry(id: "newer", kind: .loading(loadingHistory))) }
         return entries

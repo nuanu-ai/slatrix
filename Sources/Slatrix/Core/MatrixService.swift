@@ -1171,12 +1171,18 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     var threadMessages: [ChatMessage] = [] {
         didSet {
             updateLockedMessages()
+            if oldestThreadReplyID(in: threadMessages) != oldestThreadReplyID(in: oldValue) {
+                threadBlankPages = 0
+            }
             if Self.hasAddedOtherReaction(from: oldValue, to: threadMessages) {
                 lastThreadReceipt = nil
                 threadAckToken += 1
             }
             countThreadReplies()
         }
+    }
+    private func oldestThreadReplyID(in items: [ChatMessage]) -> String? {
+        items.first { $0.eventID != threadOpening?.rootID }?.id
     }
     private static func hasAddedOtherReaction(from old: [ChatMessage], to next: [ChatMessage]) -> Bool {
         guard !old.isEmpty else { return false }
@@ -1227,14 +1233,20 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     private(set) var firstUnreadEventID: String?
     private var forwardLoadID: UUID?
     private(set) var hasMoreThreadHistory = true { didSet { countThreadReplies() } }
+    /// Older thread pages asked for since an older reply last showed; mirrors `blankPages` on main timelines so
+    /// pages of edits, reactions, or redactions never loop auto-pagination indefinitely.
+    private var threadBlankPages = 0
     /// False until the thread's timeline opens, so the pane never asks for older replies before it can load them.
-    var loadsMoreThreadHistory: Bool { threadTimeline != nil && loadedThreadRootID != nil && hasMoreThreadHistory }
+    var loadsMoreThreadHistory: Bool {
+        threadTimeline != nil && loadedThreadRootID != nil && hasMoreThreadHistory && threadBlankPages < 5
+    }
     /// Why the open thread's last page failed, nil once one loads, and gone with the pane. The pane says so, and asks
     /// again only after the reader retries or the connection comes back.
     private(set) var threadPageError: String?
     /// The reader, or the connection coming back, asks for the thread's failed page again, wherever the pane is.
     func retryThreadPage() {
         guard let rootID = threadOpening?.rootID else { return }
+        threadBlankPages = 0
         threadRevealedSelection = threadSelection
         threadAnchorSearchDoneSelection = threadSelection
         threadPageError = nil
@@ -1456,14 +1468,19 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         return threadTimeline == nil || loadedThreadRootID != opening.rootID
     }
-    /// True while the open thread is building its timeline or awaiting its first page with no replies shown yet.
+    /// True while the open thread is building its timeline or awaiting its first page before enough cached replies exist.
     var isOpeningThread: Bool {
         guard !isPreview, let opening = threadOpening, threadBuildFailedSelection != threadSelection,
             threadRevealedSelection != threadSelection
         else { return false }
         if isBuildingThreadTimeline { return true }
-        let hasReplies = threadMessages.contains { $0.eventID != opening.rootID }
-        return !hasReplies && readyThreadReadSelection != threadSelection && threadPageError == nil
+        guard readyThreadReadSelection != threadSelection && threadPageError == nil else { return false }
+        let replyCount = threadMessages.reduce(0) { $0 + ($1.eventID == opening.rootID ? 0 : 1) }
+        if replyCount == 0 { return true }
+        let expected = max(
+            opening.openedWith ?? 0,
+            messages.first(where: { $0.eventID == opening.rootID })?.replyCount ?? 0)
+        return expected > 0 && !threadHoldsRoot && replyCount < expected
     }
     /// True when the open thread is already known to have replies before its own timeline loads them.
     var threadExpectsReplies: Bool {
@@ -3589,6 +3606,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         guard loadedThreadRootID == rootID, let threadTimeline else { return false }
         let token = threadSelection
         let asked = threadPage?.selection != token
+        let previousOldest = oldestThreadReplyID(in: threadMessages)
         let page = asked ? Task { try await threadTimeline.paginateBackwards(numEvents: 50) } : threadPage!.task
         threadPage = (token, page)
         defer { if threadPage?.task == page { threadPage = nil } }
@@ -3610,16 +3628,53 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 threadRevision = snapshot.revision
                 showThread(snapshot.items, root: root)
             }
+            if asked {
+                if endReached || oldestThreadReplyID(in: threadMessages) != previousOldest {
+                    threadBlankPages = 0
+                } else {
+                    threadBlankPages += 1
+                }
+            }
             hasMoreThreadHistory = !endReached
             threadPageError = nil
             threadRevealedSelection = token
             readyThreadReadSelection = token
-            if asked { threadPagesLanded += 1 }
+            if asked && searchingThreadTargetSelection != token { threadPagesLanded += 1 }
         }
         return endReached
     }
+    /// Synchronously prepares the thread's opening state before `RootView` mounts the thread pane, so `loadThread`
+    /// reuses the same `threadSelection` instead of tearing down and remounting `TimelineView`.
+    @ObservationIgnored private var stagedThreadSelection: (roomID: String, rootID: String, token: UUID)?
+    func beginThreadOpening(_ root: ChatMessage, openedWith: Int? = nil) {
+        guard !root.isSystem else { return }
+        let token =
+            if let preparedThread, preparedThread.rootID == root.eventID, preparedThread.selection == selection {
+                preparedThread.threadToken
+            } else {
+                UUID()
+            }
+        threadOpening = (root.eventID, openedWith)
+        let opening = Self.threadRootCopy(root, id: root.eventID)
+        let initialThread = [conversationRoot() ?? opening]
+        if initialThread != threadMessages { threadMessages = initialThread }
+        threadTimeline = nil
+        threadSnapshot = nil
+        loadedThreadRootID = nil
+        threadBuildFailedSelection = nil
+        threadRevealedSelection = nil
+        threadAnchorSearchDoneSelection = nil
+        searchingThreadTargetSelection = nil
+        readyThreadReadSelection = nil
+        threadBlankPages = 0
+        hasMoreThreadHistory = true
+        threadSelection = token
+        stagedThreadSelection = (root.roomID, root.eventID, token)
+    }
     func loadThread(_ root: ChatMessage, openedWith: Int? = nil) async throws {
         guard !root.isSystem else { return }
+        let staged = stagedThreadSelection
+        stagedThreadSelection = nil
         try assertDestination(root.roomID)
         if showRecentThread(root, openedWith: openedWith) { return }
         threadProjections = [:]
@@ -3646,6 +3701,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         threadAnchorSearchTask?.cancel()
         threadAnchorSearchTask = nil
         wakeThreadDiffWaiters()
+        threadBlankPages = 0
         hasMoreThreadHistory = true
         let token = selection
         var ahead: Task<PreparedTimeline?, Never>?
@@ -3653,6 +3709,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             ahead = preparedThread.task
             threadSelection = preparedThread.threadToken
             self.preparedThread = nil
+        } else if let staged, staged.roomID == root.roomID, staged.rootID == root.eventID,
+            threadSelection == staged.token
+        {
+            dropPreparedThread()
         } else {
             dropPreparedThread()
             threadSelection = UUID()
@@ -3795,6 +3855,13 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 {
                     threadRevision = snapshot.revision
                     showThread(snapshot.items, root: root)
+                }
+                if !holds(), threadPageError == nil, let roomID = selectedRoomID {
+                    let key = TimelineMemory.Key(
+                        sessionID: notificationSessionID, roomID: roomID, threadRootID: rootID)
+                    if TimelineMemory.positions[key]?.eventID == eventID {
+                        TimelineMemory.positions[key] = nil
+                    }
                 }
                 threadAnchorSearchDoneSelection = token
             }
@@ -4330,7 +4397,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         loadedThreadRootID = nil
         threadRevision = 0
         threadHoldsRoot = false
+        threadBlankPages = 0
         hasMoreThreadHistory = true
+        stagedThreadSelection = nil
         threadProjections = [:]
         if !threadMedia.isEmpty { threadMedia = [:] }
         threadForwardMedia = [:]
@@ -4357,7 +4426,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         threadSelection = kept.token
         threadOpening = (kept.rootID, openedWith)
         threadHoldsRoot = kept.holdsRoot
+        threadBlankPages = 0
         hasMoreThreadHistory = kept.hasMoreHistory
+        stagedThreadSelection = nil
         var restored = kept.messages
         if !kept.holdsRoot {
             let freshRoot = conversationRoot() ?? Self.threadRootCopy(root, id: root.eventID)
@@ -4408,6 +4479,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         searchingThreadTargetSelection = nil
         wakeThreadDiffWaiters()
         threadOpening = nil
+        threadBlankPages = 0
+        stagedThreadSelection = nil
         threadSelection = UUID()
     }
 

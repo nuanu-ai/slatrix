@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
@@ -77,17 +78,19 @@ class NotificationSettingsScreenTest {
                 throw ClientException.Generic("offline", null)
         }
         compose.setContent { SlatrixTheme { LiveNotificationSettings("@alex:example.org") { rules } } }
-        compose.onNodeWithText("All new messages").assertExists()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("All new messages").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Notify me about").performClick()
         compose.onNodeWithText("Direct messages, mentions & keywords").performClick()
-        compose.onNodeWithText("Couldn't save. Try again.").assertExists()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Couldn't save. Try again.").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Notify me about").performClick()
-        compose.onNode(hasText("All new messages") and isSelected()).assertExists()
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasText("All new messages") and isSelected()).fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     @Test fun settingsThatCannotLoadSaySo() {
         compose.setContent { SlatrixTheme { LiveNotificationSettings("@alex:example.org") { throw ClientException.Generic("offline", null) } } }
-        compose.onNodeWithText("Couldn't load your settings.").assertExists()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Couldn't load your settings.").fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test fun aPhoneSetToNothingShowsItWithoutTheServer() {

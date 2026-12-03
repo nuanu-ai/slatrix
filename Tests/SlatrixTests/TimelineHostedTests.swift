@@ -989,6 +989,96 @@ struct TimelineHostedTests {
             "Root jumped from \(rootBefore) to \(rootAfter) when older row appeared")
     }
 
+    @Test(
+        "A thread loading indicator stays steady across back-to-back pages and never jumps the root when it disappears")
+    func threadOlderIndicatorStaysSteadyAcrossConsecutivePages() async throws {
+        var root = Self.messages(0..<1, prefix: "Root")[0]
+        root.id = root.eventID
+        let replies = Self.messages(1..<7, prefix: "Reply")
+        let harness = Harness(width: 400, height: 558)
+        defer { harness.close() }
+        var pageCount = 0
+        var thread: HistoryTimeline?
+        thread = threadPane(harness, root: root, replies: replies) {
+            pageCount += 1
+            if pageCount < 2 {
+                // Re-arm immediately so the next consecutive page stays in flight.
+                thread?.gate.arm()
+                return false
+            }
+            return true
+        }
+        defer { thread?.gate.release() }
+        await settle(harness) { harness.cell(showing: root.eventID) != nil && harness.cell(showing: "Reply-6") != nil }
+        let rootBefore = try #require(harness.top(of: root.body))
+        func olderCellVisible() -> Bool {
+            harness.layout()
+            return Harness.views(in: harness.hosting).contains {
+                ($0 as? TimelineCell)?.entry?.id == "older" && $0.window != nil
+            }
+        }
+        // Page 1 takes longer than the loading delay, so the loading row appears once.
+        #expect(await eventually { thread?.gate.isWaiting == true })
+        #expect(await eventually(timeout: .seconds(2)) { olderCellVisible() })
+
+        // Release Page 1 while Page 2 immediately starts: the loading row must NOT tear down between pages.
+        var disappearedBetweenPages = false
+        thread?.gate.release()
+        #expect(
+            await eventually(timeout: .seconds(2)) {
+                if !olderCellVisible() { disappearedBetweenPages = true }
+                return pageCount == 1 && thread?.gate.isWaiting == true
+            })
+        #expect(!disappearedBetweenPages, "Loading row must not tear down in the gap between consecutive thread pages")
+
+        // Finish Page 2 (endReached == true): the loading row removes cleanly and the root stays anchored at top.
+        thread?.gate.release()
+        #expect(await eventually(timeout: .seconds(2)) { !harness.service.hasMoreThreadHistory && !olderCellVisible() })
+        harness.layout()
+        let rootAfter = try #require(harness.top(of: root.body))
+        #expect(
+            abs(rootAfter - rootBefore) < 0.5,
+            "Root jumped from \(rootBefore) to \(rootAfter) when older row disappeared at endReached")
+    }
+
+    @Test("TimelineMemory ignores unsent local-echo transaction IDs when remembering a thread reading position")
+    func rememberSkipsNonRemoteTransactionIDs() async throws {
+        var root = Self.messages(0..<1, prefix: "Root")[0]
+        root.id = root.eventID
+        var replies = Self.messages(1..<40, prefix: "Reply")
+        // Make replies 15..16 unsent local echoes and scroll so reply 15 sits at the top of the viewport.
+        replies[14].id = "txn-local-15"
+        replies[14].timelineEventID = nil
+        replies[14].sendState = "sending"
+        let harness = Harness(width: 400, height: 360)
+        defer { harness.close() }
+        let thread = threadPane(harness, root: root, replies: replies) { true }
+        defer { thread.gate.release() }
+        await settle(harness) { harness.cell(showing: "Reply-39") != nil }
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        // Row 0 spacer, 1 day, 2 root, 3..16 replies 1..14, row 17 is replies[14] (txn-local-15).
+        harness.scroll(toTop: table.rect(ofRow: 17).minY - Self.insets.top + 2)
+        // Confirm the local echo is visibly at the top of the viewport, then switch threads so dismantleNSView calls remember().
+        try #require(harness.cell(showing: "txn-local-15") != nil)
+        let nextRoot = Self.messages(0..<1, prefix: "OtherRoot")[0]
+        let nextThread = HistoryTimeline(noHandle: .init())
+        nextThread.onPage = { true }
+        let sessionID = harness.service.notificationSessionID
+        harness.service.configureMessageActionsForChecks(
+            client: harness.client, main: harness.timeline, thread: nextThread, rootID: nextRoot.eventID,
+            sessionID: sessionID, selectionID: harness.service.timelineSelectionID, threadID: UUID())
+        harness.service.threadMessages = [nextRoot] + Self.messages(1..<10, prefix: "OtherReply")
+        var nextPane = harness.fixture(Self.room)
+        nextPane.thread = true
+        nextPane.threadRootID = nextRoot.eventID
+        harness.hosting.rootView = nextPane
+        await settle(harness) { harness.top(of: "OtherReply 9") != nil }
+        let key = TimelineMemory.Key(sessionID: sessionID, roomID: Self.room.id, threadRootID: root.eventID)
+        defer { TimelineMemory.positions[key] = nil }
+        #expect(TimelineMemory.positions[key]?.eventID != "txn-local-15")
+        #expect(TimelineMemory.positions[key]?.eventID == "Reply-16")
+    }
+
     /// A thread pane showing `root` and `replies`, more of them older, each older page landing as `onPage` says.
     private func threadPane(
         _ harness: Harness, root: ChatMessage, replies: [ChatMessage], onPage: @escaping @MainActor () -> Bool

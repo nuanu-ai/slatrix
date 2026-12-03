@@ -1478,13 +1478,11 @@ class MatrixConversationTest {
         timeline.emit(listOf(TimelineDiff.Set(0u, conversationItem("reply-3", "\$reply3", "Third, edited"))))
         assertEquals(5, conversation.state.first { it.rows.messages.any { row -> row.body == "Third, edited" } }.replies)
 
-        // The last page brings the root with the rest of the replies, which then decide the count.
-        timeline.onPage = {
-            timeline.emit(listOf(TimelineDiff.PushFront(conversationItem("reply-2", "\$reply2", "Second")),
-                TimelineDiff.PushFront(conversationItem("root", "\$root", "Plan?"))))
-        }
+        // The initial page brings the root with the rest of the replies, which then decide the count.
+        timeline.pageStarted.await()
+        timeline.emit(listOf(TimelineDiff.PushFront(conversationItem("reply-2", "\$reply2", "Second")),
+            TimelineDiff.PushFront(conversationItem("root", "\$root", "Plan?"))))
         timeline.page.complete(true)
-        conversation.loadOlder()
         assertEquals(2, conversation.state.first { !it.hasMore && it.rows.messages.any { row -> row.body == "Second" } }.replies)
         conversation.close()
     }
@@ -1498,7 +1496,8 @@ class MatrixConversationTest {
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root",
             root = channelRow(replies(3)), openedWith = 3)
         backgroundScope.launch { conversation.followRoot(channel) }
-        assertEquals(3, conversation.state.first { it.rows.messages.any { row -> row.body == "Yes" } }.replies)
+        timeline.pageStarted.await()
+        assertEquals(3, conversation.state.value.replies)
         // A reply arrives live before the thread has loaded to its root: the channel's count says so.
         channel.value = ConversationState(rows = listOf(channelRow(replies(4))))
         conversation.state.first { it.replies == 4 }
@@ -1519,10 +1518,9 @@ class MatrixConversationTest {
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root",
             root = channelRow, openedWith = 1)
         backgroundScope.launch { conversation.followRoot(channel) }
-        conversation.state.first { it.rows.messages.any { row -> row.body == "Yes" } }
+        timeline.pageStarted.await()
         // The page ends before its rows arrive: the count waits for them rather than counting what came before.
         timeline.page.complete(true)
-        conversation.loadOlder()
         assertEquals(1, conversation.state.first { !it.hasMore }.replies)
         timeline.emit(listOf(TimelineDiff.PushFront(conversationItem("root", "\$root", "Plan?")),
             TimelineDiff.PushBack(conversationItem("two", "\$two", "Agreed"))))
@@ -1584,11 +1582,12 @@ class MatrixConversationTest {
         val root = ConversationMessage("channel-row", "\$root", "@mira:example.org", "Mira Chen", "Plan?", null, 1_700_000_000_000L,
             MessageKind.Text, MessageSendState.Sent, false, "MC", 0, thread = MessageThread(4, null, null))
         // Opened from Reply in thread, which shows no count.
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(
-            listOf(conversationItem("reply", "\$reply", "Yes")))), threadRoot = "\$root", root = root)
+        val timeline = ConversationTimeline(listOf(conversationItem("reply", "\$reply", "Yes")))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = root)
         assertEquals(4, conversation.state.value.replies)
         assertEquals(4, opening(root).replies)
-        assertEquals(4, conversation.state.first { it.rows.messages.any { row -> row.body == "Yes" } }.replies)
+        timeline.pageStarted.await()
+        assertEquals(4, conversation.state.value.replies)
         conversation.close()
     }
 
@@ -1616,10 +1615,11 @@ class MatrixConversationTest {
         val root = channel.state.first { state -> state.rows.messages.any { it.body == "Hello" && it.shownThread != null } }
             .rows.messages.first()
         // Opened from Activity, which showed no count, with the thread's older replies still to load.
-        val thread = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(
-            listOf(conversationItem("reply", "\$reply", "Yes")))), threadRoot = "\$root", root = root)
+        val threadTimeline = ConversationTimeline(listOf(conversationItem("reply", "\$reply", "Yes")))
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(threadTimeline), threadRoot = "\$root", root = root)
         backgroundScope.launch { thread.followRoot(channel.state) }
-        assertNull(thread.state.first { it.rows.messages.any { row -> row.body == "Yes" } }.replies)
+        threadTimeline.pageStarted.await()
+        assertNull(thread.state.value.replies)
         // The channel's root loses its count: the server's list, which still counts five, says nothing of the thread.
         channelTimeline.emit(listOf(TimelineDiff.Set(0u, conversationItem("root", "\$root", "PR 417, edited"))))
         assertNull(thread.state.first { it.rows.messages.first().body == "PR 417, edited" }.replies)
@@ -1792,6 +1792,94 @@ class MatrixConversationTest {
             }
             assertEquals("A forward page with a visible system notice finishes without error", null, advanced.error)
             assertEquals("Only one forward page is needed once a notice appears", 1, page)
+        } finally {
+            conversation.close()
+        }
+    }
+
+    // capability: thread.open
+    @Test fun aThreadWithPartialCachedTailHoldsPreviewUntilPaginationReachesRoot() = runTest {
+        val rootRow = ConversationMessage("ch-root", "\$root", "@sam:example.org", "Sam", "Plan?", null,
+            1_700_000_000_000L, MessageKind.Text, MessageSendState.Sent, false, "S", 0)
+        val tail = (51..80).map { conversationItem("r$it", "\$r$it", "Reply $it", timestamp = 1_700_000_000_000uL + it.toULong() * 1_000uL) }
+        val timeline = ConversationTimeline(tail)
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = rootRow, openedWith = 80)
+        try {
+            timeline.pageStarted.await()
+            val held = conversation.state.value
+            assertTrue("Partial tail without root stays in preview while paging back to root", held.preview)
+            assertEquals("Partial tail does not flash middle replies under root", listOf("Plan?"), held.rows.messages.map { it.body })
+
+            timeline.emit(
+                (listOf(conversationItem("t-root", "\$root", "Plan?", timestamp = 1_700_000_000_000uL)) +
+                    (1..50).map { conversationItem("r$it", "\$r$it", "Reply $it", timestamp = 1_700_000_000_000uL + it.toULong() * 1_000uL) })
+                    .reversed().map { TimelineDiff.PushFront(it) },
+            )
+            timeline.page.complete(true)
+            val ready = conversation.state.first { !it.preview && !it.loading }
+            assertEquals("Full thread reveals from root + Reply 1 downward",
+                listOf("Plan?", "Reply 1", "Reply 2"), ready.rows.messages.take(3).map { it.body })
+            assertEquals(81, ready.rows.messages.size)
+        } finally {
+            conversation.close()
+        }
+    }
+
+    // capability: thread.open
+    @Test fun jumpingToOlderThreadReplyKeepsPreviewUntilTargetArrives() = runTest {
+        val tail = (51..80).map { conversationItem("r$it", "\$r$it", "Reply $it", timestamp = 1_700_000_000_000uL + it.toULong() * 1_000uL) }
+        val timeline = ConversationTimeline(tail)
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$r10")
+        try {
+            timeline.pageStarted.await()
+            val seeking = conversation.state.value
+            assertTrue("Seeking a jumped-to older reply keeps preview true so screen does not lock on tail", seeking.preview)
+            assertTrue(seeking.seekingTarget)
+            assertTrue("Notification jump without root must not flash cached tail while seeking", seeking.rows.isEmpty())
+            assertTrue(seeking.loading)
+
+            timeline.emit(
+                (listOf(conversationItem("t-root", "\$root", "Plan?", timestamp = 1_700_000_000_000uL)) +
+                    (1..50).map { conversationItem("r$it", "\$r$it", "Reply $it", timestamp = 1_700_000_000_000uL + it.toULong() * 1_000uL) })
+                    .reversed().map { TimelineDiff.PushFront(it) },
+            )
+            timeline.page.complete(true)
+            val landed = conversation.state.first { !it.preview && !it.seekingTarget }
+            assertEquals("\$r10", landed.highlight)
+        } finally {
+            conversation.close()
+        }
+    }
+
+    // capability: thread.open
+    @Test fun expiredTargetSearchClearsTargetSoLaterPagesDoNotHijackHighlight() = runTest {
+        val tail = listOf(conversationItem("r100", "\$r100", "Reply 100", timestamp = 1_700_000_100_000uL))
+        var pages = 0
+        val timeline = object : Timeline(NoHandle) {
+            private var listener: TimelineListener? = null
+            override suspend fun addListener(listener: TimelineListener): TaskHandle {
+                this.listener = listener
+                listener.onUpdate(listOf(TimelineDiff.Reset(tail)))
+                return object : TaskHandle(NoHandle) { override fun cancel() = Unit }
+            }
+            override suspend fun paginateBackwards(numEvents: UShort): Boolean {
+                pages++
+                val id = 100 - pages
+                val eventId = if (pages == 6) "\$very-old" else "\$r$id"
+                listener?.onUpdate(listOf(TimelineDiff.PushFront(
+                    conversationItem("r$id", eventId, "Reply $id", timestamp = 1_700_000_000_000uL + id.toULong() * 1_000uL),
+                )))
+                return pages >= 6
+            }
+        }
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$very-old")
+        try {
+            val afterSearch = conversation.state.first { !it.loading && !it.preview && !it.seekingTarget }
+            assertNull("Target beyond 5-page search cap is not highlighted", afterSearch.highlight)
+            assertEquals(5, pages)
+            conversation.loadOlder().join()
+            val afterManualPage = conversation.state.first { !it.hasMore }
+            assertNull("Expired target must stay cleared so later pages never hijack scroll/highlight", afterManualPage.highlight)
         } finally {
             conversation.close()
         }

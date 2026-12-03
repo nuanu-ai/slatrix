@@ -393,13 +393,22 @@ struct TimelineTable: NSViewRepresentable {
                 }
                 return entry.message.senderID == me && entry.message.sendState != "sent"
             }
+        let soloOlderInsert =
+            difference.removals.isEmpty && difference.insertions.count == 1
+            && {
+                if case .insert(let offset, _, _) = difference.insertions.first { return next[offset].id == "older" }
+                return false
+            }()
+        let soloOlderRemoval =
+            difference.insertions.isEmpty && difference.removals.count == 1
+            && {
+                if case .remove(let offset, _, _) = difference.removals.first { return rows[offset].id == "older" }
+                return false
+            }()
         let keeping: Policy.Position? =
             if sent {
                 .bottom
-            } else if configuration.context.isThread && viewport.top <= 1 && difference.removals.isEmpty
-                && difference.insertions.count == 1,
-                case .insert(let offset, _, _) = difference.insertions.first, next[offset].id == "older"
-            {
+            } else if configuration.context.isThread && viewport.top <= 1 && (soloOlderInsert || soloOlderRemoval) {
                 .top
             } else {
                 nil
@@ -1208,9 +1217,11 @@ struct TimelineTable: NSViewRepresentable {
         }
     }
 
-    /// Also before the table opens: history of only hidden events leaves nothing to open at until a page shows some.
+    /// Also before a main timeline opens: history of only hidden events leaves nothing to open at until a page shows
+    /// some. A thread waits until it has opened so initial pagination never races with `loadThread` or target search.
     private func checkHistory() {
         guard let configuration else { return }
+        if configuration.context.isThread && !opened { return }
         let viewport = viewport
         // A thread's root and line sit over its older replies; only the replies under them count toward the distance.
         let above: CGFloat =
@@ -1239,12 +1250,20 @@ struct TimelineTable: NSViewRepresentable {
             return
         }
         guard opened else { return }
-        if case .anchored(let id, let offset, _) = position(standIns: false), let row = index[id],
-            let eventID = rows[row].anchorEventID
-        {
-            TimelineMemory.positions[key] = TimelineMemory.Anchor(eventID: eventID, offset: offset)
+        if case .anchored(let id, let offset, let next) = position(standIns: true) {
+            if let row = index[id], let eventID = rows[row].persistentAnchorEventID {
+                TimelineMemory.positions[key] = TimelineMemory.Anchor(eventID: eventID, offset: offset)
+            } else if let fallback = next.first(where: {
+                index[$0.rowID].flatMap { rows[$0].persistentAnchorEventID } != nil
+            }),
+                let row = index[fallback.rowID], let eventID = rows[row].persistentAnchorEventID
+            {
+                TimelineMemory.positions[key] = TimelineMemory.Anchor(eventID: eventID, offset: fallback.offset)
+            } else {
+                TimelineMemory.positions[key] = nil
+            }
         } else if startsAtTop, viewport.top >= 1, let row = visibleRows(excluding: []).first,
-            let eventID = rows[row].anchorEventID, let rowFrame = frame(rows[row].id)
+            let eventID = rows[row].persistentAnchorEventID, let rowFrame = frame(rows[row].id)
         {
             // A standalone root defaults to top when unremembered, so persist a scrolled-to-bottom offset.
             TimelineMemory.positions[key] = TimelineMemory.Anchor(
@@ -1466,6 +1485,15 @@ extension TimelineEntry {
     fileprivate var anchorEventID: String? {
         switch kind {
         case .message(let entry): entry.message.eventID
+        case .system(let entry): entry.message.eventID
+        default: nil
+        }
+    }
+
+    /// Confirmed event ID safe to persist in `TimelineMemory` (excludes unsent local-echo transaction IDs).
+    fileprivate var persistentAnchorEventID: String? {
+        switch kind {
+        case .message(let entry): entry.message.sendState == "sent" ? entry.message.eventID : nil
         case .system(let entry): entry.message.eventID
         default: nil
         }

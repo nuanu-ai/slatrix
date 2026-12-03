@@ -201,6 +201,7 @@ fun groupsUnder(previous: ConversationMessage, message: ConversationMessage): Bo
 
 private const val MAX_BLANK_PAGES = 5
 private const val MAX_TARGET_PAGES = 5
+private const val MAX_INITIAL_THREAD_PAGES = 5
 private const val ROOT_KEY = "thread-root"
 /** Process-wide prefix counter so cached snapshot rows never collide with a newly opened timeline's row keys. */
 private val timelineGeneration = AtomicLong()
@@ -305,8 +306,10 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** A timeline that replaces [shown] once it holds [pendingAnchor], or with none at its first update. */
     @Volatile private var pending: Source? = null
     private var pendingAnchor: String? = null
-    /** Whether this conversation can stay warm in cache: live, healthy, and without an in-flight focused jump. */
-    internal val canKeep: Boolean get() = !mutableState.value.focused && mutableState.value.error == null && pending == null
+    /** Whether this conversation can stay warm in cache: live, healthy, and without an in-flight target jump. */
+    internal val canKeep: Boolean
+        get() = !mutableState.value.focused && !mutableState.value.seekingTarget &&
+            mutableState.value.error == null && pending == null
     /**
      * Pages asked for since an older message last showed. Joins, topic changes and other hidden events can fill page
      * after page, so history stops loading on its own after a few of those, as on the Mac.
@@ -314,6 +317,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     @Volatile private var retryPage: () -> Unit = { loadOlder() }
     @Volatile private var stopped = false
     @Volatile private var blankPages = 0
+    @Volatile private var threadHoldingInitial = false
     @Volatile private var isDirect: Boolean? = null
     private var lastSdkDirect: Boolean? = null
     /**
@@ -440,14 +444,30 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         (mutableState.value.hasMore || reset || swapped) && !resume && !source.holds(it)
                 }
                 val willAutoPageThread = threadRoot != null && view == ConversationView.Timeline && !initialThreadPaged &&
-                    (mutableState.value.hasMore || reset || swapped) && seekTarget == null &&
-                    rows.none { it is ConversationMessage && it.eventId != threadRoot }
+                    (mutableState.value.hasMore || reset || swapped) && seekTarget == null && !holdsRoot
+                if (willAutoPageThread) threadHoldingInitial = true
+                if (holdsRoot) threadHoldingInitial = false
                 mutableState.update {
                     val foundHighlight = it.highlight ?: target?.takeIf { id -> id == jumpTarget && !resume && source.holds(id) }
-                    it.copy(rows = nextRows, loading = false, preview = willAutoPageThread, hasMore = it.hasMore || reset || swapped,
+                    val stillSeeking = if (foundHighlight != null || target == null) false else it.seekingTarget || seekTarget != null
+                    val stillInitial = threadHoldingInitial && (it.hasMore || reset || swapped) && !holdsRoot
+                    val inPreview = stillInitial || stillSeeking
+                    // Hold `[root]` (or any cached head snapshot during initial load) calm while fetching back to root
+                    // or seeking a jumped-to older reply so partial newest-tail replies never flash under root.
+                    val publishedRows = when {
+                        stillSeeking -> listOfNotNull(this@MatrixConversation.root)
+                        stillInitial && this@MatrixConversation.root != null ->
+                            if (it.preview && it.rows.size > 1) it.rows else listOfNotNull(this@MatrixConversation.root)
+                        else -> nextRows
+                    }
+                    it.copy(
+                        rows = publishedRows, loading = stillSeeking && this@MatrixConversation.root == null,
+                        preview = inPreview,
+                        hasMore = it.hasMore || reset || swapped,
                         focused = source.focused, highlight = foundHighlight, firstUnread = unread,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
-                        seekingTarget = if (foundHighlight != null || target == null) false else it.seekingTarget || seekTarget != null).counted()
+                        seekingTarget = stillSeeking,
+                    ).counted()
                 }
                 if (threadRoot != null && view == ConversationView.Timeline && !initialThreadPaged && mutableState.value.hasMore) {
                     if (seekTarget != null) {
@@ -455,7 +475,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         loadOlderForTarget(seekTarget)
                     } else if (willAutoPageThread) {
                         initialThreadPaged = true
-                        loadOlder()
+                        loadInitialThread()
                     }
                 }
             }
@@ -557,32 +577,76 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             }
     }
 
+    /**
+     * Paginates a newly opened thread backwards (bounded) until its root arrives or history ends, so the reader starts
+     * cleanly at the root and first reply rather than seeing a partial newest tail followed by a jump to the middle.
+     */
+    private fun loadInitialThread(): Job = operations.launch {
+        if (!pageLock.tryLock()) return@launch
+        try {
+            caughtUp()
+            if (!mutableState.value.hasMore || holdsRoot || blankPages >= MAX_BLANK_PAGES) return@launch
+            retryPage = { loadOlder() }
+            mutableState.update { it.copy(loadingHistory = true, error = null) }
+            var pages = 0
+            while (!holdsRoot && pages < MAX_INITIAL_THREAD_PAGES && blankPages < MAX_BLANK_PAGES) {
+                val endReached = timeline().paginateBackwards(50u)
+                currentCoroutineContext().ensureActive()
+                pages++
+                blankPages++
+                mutableState.update { it.copy(hasMore = !endReached).counted() }
+                caughtUp()
+                if (endReached) break
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            mutableState.update { it.copy(error = "Couldn’t load older messages.") }
+        } finally {
+            threadHoldingInitial = false
+            if (lifetime.isActive) {
+                shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                mutableState.update { it.copy(loadingHistory = false, preview = it.seekingTarget) }
+            }
+            pageLock.unlock()
+        }
+    }
+
     /** Paginates a long thread backwards (bounded) until a jumped-to older reply lands or history ends. */
     private fun loadOlderForTarget(targetId: String) {
         operations.launch {
             pageLock.withLock {
-                try {
-                    caughtUp()
-                    if (!mutableState.value.hasMore || target != targetId || shown?.holds(targetId) == true) return@withLock
-                    retryPage = { loadOlderForTarget(targetId) }
-                    mutableState.update { it.copy(loadingHistory = true, error = null) }
                     var pages = 0
-                    while (pages < MAX_TARGET_PAGES && target == targetId && shown?.holds(targetId) != true) {
-                        val endReached = timeline().paginateBackwards(50u)
-                        currentCoroutineContext().ensureActive()
-                        pages++
-                        mutableState.update { it.copy(hasMore = !endReached).counted() }
+                    try {
                         caughtUp()
-                        if (endReached) break
+                        if (!mutableState.value.hasMore || target != targetId || shown?.holds(targetId) == true) return@withLock
+                        retryPage = { loadOlderForTarget(targetId) }
+                        mutableState.update { it.copy(loadingHistory = true, error = null) }
+                        while (pages < MAX_TARGET_PAGES && target == targetId && shown?.holds(targetId) != true) {
+                            val endReached = timeline().paginateBackwards(50u)
+                            currentCoroutineContext().ensureActive()
+                            pages++
+                            mutableState.update { it.copy(hasMore = !endReached).counted() }
+                            caughtUp()
+                            if (endReached) break
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        mutableState.update { it.copy(error = "Couldn’t load older messages.") }
+                    } finally {
+                        if (lifetime.isActive) {
+                            val found = shown?.holds(targetId) == true
+                            val errored = mutableState.value.error != null
+                            if (pages >= MAX_TARGET_PAGES && !found && !errored && target == targetId) target = null
+                            if (!found) shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                            mutableState.update {
+                                it.copy(loading = false, loadingHistory = false, seekingTarget = false, preview = false)
+                            }
+                        }
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    mutableState.update { it.copy(error = "Couldn’t load older messages.") }
-                } finally {
-                    if (lifetime.isActive) mutableState.update { it.copy(loadingHistory = false, seekingTarget = false) }
-                }
             }
         }
     }
@@ -1069,8 +1133,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             val updatedRows = if (applyRoot) {
                 val rootIndex = state.rows.indexOfFirst { it is ConversationMessage && it.id == ROOT_KEY }
                 val current = state.rows.getOrNull(rootIndex) as? ConversationMessage
-                val merged = current?.withEdit(nextRoot!!)
-                if (current != null && merged != current) state.rows.toMutableList().apply { this[rootIndex] = merged!! }
+                val merged = current?.withEdit(nextRoot)
+                if (current != null && merged != null && merged != current) state.rows.toMutableList().apply { this[rootIndex] = merged }
                 else state.rows
             } else state.rows
             state.copy(rows = updatedRows, highlight = null, startsAtUnread = false, seekingTarget = false).counted()
@@ -1098,11 +1162,17 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** Highlights [eventId] where it is when the live rows on screen hold it, so a jump within the conversation doesn't reload it. */
     fun show(eventId: String): Boolean {
-        val current = mutableState.value
-        if (current.loading || current.preview) return false
-        if (current.rows.none { (it as? ConversationMessage)?.eventId == eventId }) return false
-        mutableState.update { it.copy(highlight = eventId, jump = it.jump + 1, startsAtUnread = false) }
-        return true
+        var matched = false
+        mutableState.update { state ->
+            if (state.loading || state.preview || state.rows.none { (it as? ConversationMessage)?.eventId == eventId }) {
+                matched = false
+                state
+            } else {
+                matched = true
+                state.copy(highlight = eventId, jump = state.jump + 1, startsAtUnread = false)
+            }
+        }
+        return matched
     }
 
     suspend fun markUnread(): Boolean {

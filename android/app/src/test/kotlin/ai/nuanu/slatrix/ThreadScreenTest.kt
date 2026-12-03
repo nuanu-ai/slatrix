@@ -280,21 +280,112 @@ class ThreadScreenTest {
     }
 
     // capability: thread.open
-    @Test fun aShortThreadAnchorsAboveTheComposerInsteadOfFloatingAtTheTop() {
+    @Test fun aShortThreadStartsBelowTheHeaderAndRootNeverMovesWhenRepliesArrive() {
         val room = RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0)
         fun message(id: String, body: String, minutes: Int) = ConversationMessage(id, "\$$id", "@sam:example.org", "Sam", body,
             null, minutes * 60_000L, MessageKind.Text, MessageSendState.Sent, false, "S", 0)
-        val rows = listOf(message("thread-root", "Ship on Friday?", 0).copy(eventId = "\$root"), message("r-1", "Yes, ready.", 1))
+        val root = message("thread-root", "Ship on Friday?", 0).copy(eventId = "\$root")
+        val state = mutableStateOf(
+            ConversationState(listOf(root), loading = false, hasMore = true, preview = true, replies = 2),
+        )
         compose.setContent {
             SlatrixTheme {
-                LiveChannelScreen(room, ConversationState(rows, loading = false, hasMore = false, replies = 1),
-                    ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}, threadRoot = "\$root")
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {},
+                    threadRoot = "\$root")
             }
         }
-        val composerTop = compose.onNodeWithContentDescription("Add a reply").getUnclippedBoundsInRoot().top
-        val replyBottom = compose.onNodeWithText("Yes, ready.", useUnmergedTree = true).getUnclippedBoundsInRoot().bottom
-        assertTrue("Short thread sits right above the composer (reply bottom $replyBottom, composer top $composerTop)",
-            replyBottom <= composerTop && composerTop - replyBottom < 64.dp)
+        compose.waitForIdle()
+        val headerBottom = compose.onNodeWithContentDescription("Back").getUnclippedBoundsInRoot().bottom
+        val before = compose.onNodeWithText("Ship on Friday?", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Short thread preview root starts below header ($before vs header $headerBottom)",
+            before.top >= headerBottom && before.top - headerBottom < 120.dp)
+
+        compose.runOnIdle {
+            state.value = ConversationState(
+                listOf(root, message("r-1", "Yes, ready.", 1), message("r-2", "Me too.", 2)),
+                loading = false, hasMore = false, preview = false, replies = 2,
+            )
+        }
+        compose.waitForIdle()
+        val after = compose.onNodeWithText("Ship on Friday?", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Root stays put at the top when replies load (before $before, after $after)",
+            kotlin.math.abs((after.top - before.top).value) < 1f)
+        compose.onNodeWithText("Yes, ready.", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    // capability: thread.open
+    @Test fun aMultiPageThreadWithPartialCachedTailOpensAtRootAndFirstReplyNotTheMiddle() {
+        val room = RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0)
+        val rootRow = ConversationMessage("ch-root", "\$root", "@sam:example.org", "Sam", "Release plan?", null,
+            1_700_000_000_000L, MessageKind.Text, MessageSendState.Sent, false, "S", 0)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val fakeRoom = object : Room(NoHandle) {
+            override fun id(): String = room.id
+            override fun ownUserId(): String = "@me:example.org"
+            override suspend fun isDirect(): Boolean = false
+            override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline = object : Timeline(NoHandle) {
+                private var listener: TimelineListener? = null
+                private val at = 1_700_000_000_000uL
+                override suspend fun addListener(listener: TimelineListener): TaskHandle {
+                    this.listener = listener
+                    // Initial SDK Reset delivers only the newest tail (r51..r80), without the root event yet.
+                    val tail = (51..80).map { conversationItem("t-$it", "\$r$it", "Reply $it", timestamp = at + it.toULong() * 60_000uL) }
+                    listener.onUpdate(listOf(TimelineDiff.Reset(tail)))
+                    return object : TaskHandle(NoHandle) { override fun cancel() = Unit }
+                }
+                override suspend fun paginateBackwards(numEvents: UShort): Boolean {
+                    val older = listOf(conversationItem("t-root", "\$root", "Release plan?", timestamp = at)) +
+                        (1..50).map { conversationItem("t-$it", "\$r$it", "Reply $it", timestamp = at + it.toULong() * 60_000uL) }
+                    listener?.onUpdate(older.reversed().map { TimelineDiff.PushFront(it) })
+                    return true
+                }
+            }
+        }
+        val conversation = ai.nuanu.slatrix.core.MatrixConversation(scope, fakeRoom, threadRoot = "\$root", root = rootRow, openedWith = 80)
+        try {
+            compose.setContent {
+                SlatrixTheme {
+                    val state = conversation.state.collectAsState().value
+                    LiveChannelScreen(room, state, ComposerState(loading = false), {}, {}, {}, { conversation.loadOlder() },
+                        {}, {}, {}, {}, threadRoot = "\$root")
+                }
+            }
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText("Reply 1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.waitForIdle()
+            compose.onNodeWithText("Release plan?", useUnmergedTree = true).assertIsDisplayed()
+            compose.onNodeWithText("Reply 1", useUnmergedTree = true).assertIsDisplayed()
+            val headerBottom = compose.onNodeWithContentDescription("Back").getUnclippedBoundsInRoot().bottom
+            val rootBounds = compose.onNodeWithText("Release plan?", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertTrue("Multi-page thread opens at root below header ($rootBounds vs header $headerBottom)",
+                rootBounds.top >= headerBottom && rootBounds.top - headerBottom < 120.dp)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    // capability: thread.open
+    @Test fun jumpingToTheFirstReplyInAThreadKeepsItVisibleBelowTheHeader() {
+        val room = RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0)
+        fun message(id: String, body: String, minutes: Int) = ConversationMessage(id, "\$$id", "@sam:example.org", "Sam", body,
+            null, minutes * 60_000L, MessageKind.Text, MessageSendState.Sent, false, "S", 0)
+        val root = message("thread-root", "Release plan?", 0).copy(eventId = "\$root")
+        val replies = (1..40).map { message("r-$it", "Reply $it", it).copy(eventId = "\$r$it") }
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(
+                    room,
+                    ConversationState(listOf(root) + replies, loading = false, hasMore = false, highlight = "\$r1", replies = 40),
+                    ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}, threadRoot = "\$root",
+                )
+            }
+        }
+        compose.waitForIdle()
+        val headerBottom = compose.onNodeWithContentDescription("Back").getUnclippedBoundsInRoot().bottom
+        val replyBounds = compose.onNodeWithText("Reply 1", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Jumping to Reply 1 must not push it above the header ($replyBounds vs header $headerBottom)",
+            replyBounds.top >= headerBottom)
     }
 
     // capability: thread.open
@@ -409,6 +500,47 @@ class ThreadScreenTest {
         val liveBounds = compose.onNodeWithText("Root line 1", substring = true, useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue("Taller live root must stay below header ($liveBounds vs header $headerBottom)",
             liveBounds.top >= headerBottom && liveBounds.top - headerBottom < 120.dp)
+    }
+
+    // capability: thread.open
+    @Test fun editingTheNewestReplyTallerAtTheBottomKeepsFollowingNewArrivals() {
+        val room = RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0)
+        fun message(id: String, body: String, minutes: Int) = ConversationMessage(id, "\$$id", "@sam:example.org", "Sam", body,
+            null, minutes * 60_000L, MessageKind.Text, MessageSendState.Sent, false, "S", 0)
+        val root = message("thread-root", "Release plan?", 0).copy(eventId = "\$root")
+        val initialReplies = (1..30).map { message("r-$it", "Reply $it", it) }
+        val state = mutableStateOf(
+            ConversationState(listOf(root) + initialReplies, loading = false, hasMore = false, replies = 30),
+        )
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {},
+                    threadRoot = "\$root")
+            }
+        }
+        compose.waitForIdle()
+        // Scroll to the bottom of the long thread via the jump button so bottom-following becomes active.
+        compose.onNodeWithContentDescription("Jump to recent messages").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Reply 30", useUnmergedTree = true).assertIsDisplayed()
+
+        // Edit Reply 30 taller in place, then append Reply 31: following must remain active so Reply 31 scrolls into view.
+        val expanded = initialReplies.dropLast(1) + initialReplies.last().copy(
+            body = (1..12).joinToString("\n") { "Expanded line $it of Reply 30" },
+            edited = true,
+        )
+        compose.runOnIdle {
+            state.value = ConversationState(listOf(root) + expanded, loading = false, hasMore = false, replies = 30)
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            state.value = ConversationState(
+                listOf(root) + expanded + message("r-31", "Reply 31 arrived", 31),
+                loading = false, hasMore = false, replies = 31,
+            )
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Reply 31 arrived", useUnmergedTree = true).assertIsDisplayed()
     }
 }
 

@@ -178,14 +178,14 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     // Where the reader left it: the row at the bottom of the screen and how far it was scrolled, as the Mac anchors a row;
     // null at the newest. Kept while the conversation is left, and restored when its rows still hold that row.
     var place by rememberSaveable { mutableStateOf<Pair<String, Int>?>(null) }
-    val ready = !state.loading && !state.preview
+    val isThread = threadRoot != null
+    val ready = !state.loading && !state.preview && !state.seekingTarget
     val newLine = remember {
         object {
             var at: String? = null
             var start: String? = null
             var decided = false
             var back: Pair<String, Int>? = null
-            var threadTop: String? = null
         }
     }
     // Decided as it opens: nothing that arrives while it's open, read as it comes, adds a line.
@@ -194,19 +194,13 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     }
     if (!newLine.decided && ready && state.rows.any { it is ConversationMessage }) {
         newLine.decided = true
-        newLine.start = newLine.at.takeIf { state.startsAtUnread && state.highlight == null }
+        newLine.start = newLine.at.takeIf { !isThread && state.startsAtUnread && state.highlight == null }
         newLine.back = place?.takeIf { (id) -> newLine.start == null && state.highlight == null && state.rows.any { it.id == id } }
-        newLine.threadTop = threadRoot?.takeIf {
-            newLine.start == null && newLine.back == null && state.highlight == null &&
-                state.rows.any { row -> (row as? ConversationMessage)?.eventId == it }
-        }
     }
     val line = newLine.at
-    val previewThreadTop = threadRoot?.takeIf {
-        !newLine.decided && state.preview && state.highlight == null &&
-            state.rows.any { row -> (row as? ConversationMessage)?.eventId == it }
-    }
-    val opensAt = state.highlight ?: newLine.start ?: newLine.back?.first ?: newLine.threadTop ?: previewThreadTop
+    // Threads lay out top-down (`reverseLayout = false`) with root at index 0, so only jumps or restored scroll offsets
+    // need an opening scroll.
+    val opensAt = state.highlight ?: newLine.start ?: newLine.back?.first
     fun opens(row: ConversationRow) = row.id == opensAt || (row as? ConversationMessage)?.eventId == opensAt
     var jumped by remember(opensAt, state.jump, newLine.decided) { mutableStateOf(opensAt == null) }
     val latest = (state.rows.lastOrNull { it is ConversationMessage && it.eventId != null } as ConversationMessage?)
@@ -229,39 +223,53 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             }
         }.distinctUntilChanged().collect { visible -> if (visible) read(event) }
     }
-    LaunchedEffect(list, jumped, ready) {
+    LaunchedEffect(list, jumped, ready, isThread) {
         if (!jumped || !ready) return@LaunchedEffect
         snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { (index, offset) ->
-            place = if (list.atBottom()) null else rows.asReversed().getOrNull(index - 1)?.let { it.id to offset }
+            place = if (isThread) {
+                if (index <= 1 && offset == 0) null else rows.getOrNull(index - 1)?.let { it.id to offset }
+            } else {
+                if (list.atBottom(false)) null else rows.asReversed().getOrNull(index - 1)?.let { it.id to offset }
+            }
         }
     }
     val newest = state.rows.lastOrNull { it !is DayDivider }
-    var following by remember { mutableStateOf(true) }
-    LaunchedEffect(list) {
+    // Channels follow the newest message at the bottom; threads open at their root and only follow once at the bottom.
+    var following by remember(isThread) { mutableStateOf(!isThread) }
+    LaunchedEffect(list, isThread, ready) {
+        if (isThread && !ready) {
+            following = false
+            return@LaunchedEffect
+        }
+        if (isThread) snapshotFlow { list.layoutInfo.totalItemsCount == rows.size + 2 }.first { it }
         snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
-            following = !scrolling && list.atBottom()
+            following = !scrolling && list.atBottom(isThread)
         }
     }
-    LaunchedEffect(newest?.id) {
-        // Not while it opens somewhere else, which scrolls there instead; skip when already at index 0 so
+    LaunchedEffect(if (isThread) newest else newest?.id) {
+        // Not while it opens somewhere else, which scrolls there instead; skip when already at the newest edge so
         // scrollToItem never resets LazyColumn's item animator and cancels live arrival animations.
-        if (following && jumped && !state.focused &&
-            (list.firstVisibleItemIndex != 0 || list.firstVisibleItemScrollOffset != 0)) {
+        if (!following || !jumped || !ready || state.focused) return@LaunchedEffect
+        if (isThread) {
+            snapshotFlow { list.layoutInfo.totalItemsCount == rows.size + 2 }.first { it }
+            androidx.compose.runtime.withFrameNanos {}
+            if (list.canScrollForward) list.scrollToItem(rows.size + 1)
+        } else if (list.firstVisibleItemIndex != 0 || list.firstVisibleItemScrollOffset != 0) {
             list.scrollToItem(0)
         }
     }
     // As on the Mac, what you send brings the conversation to its end and keeps it there, however soon the server
     // confirms it; sent from older messages, once the newest are back.
-    LaunchedEffect(state.sendToShow, state.focused) {
+    LaunchedEffect(state.sendToShow, state.focused, isThread) {
         if (!state.sendToShow || state.focused) return@LaunchedEffect
-        list.scrollToItem(0)
+        list.scrollToItem(if (isThread) rows.size + 1 else 0)
         following = true
         onSendShown()
     }
     // A jump shows its message a third of the way up and highlights it briefly, then fades the wash out smoothly.
     var lit by remember(opensAt, state.jump) { mutableStateOf<String?>(null) }
     val highlightAlpha = remember(opensAt, state.jump) { Animatable(0f) }
-    LaunchedEffect(opensAt, state.jump, newLine.decided) {
+    LaunchedEffect(opensAt, state.jump, newLine.decided, isThread) {
         val target = opensAt ?: return@LaunchedEffect
         val index = snapshotFlow {
             val info = list.layoutInfo
@@ -271,14 +279,14 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             } else -1
         }.first { it >= 0 }
         try {
-            val listIndex = rows.size - index
+            val listIndex = if (isThread) index + 1 else rows.size - index
             if (state.highlight == null) {
                 newLine.back?.takeIf { it.first == target }?.let { (_, offset) ->
                     following = false
                     list.scrollToItem(listIndex, offset)
                     return@LaunchedEffect
                 }
-                if (target == newLine.start || target == newLine.threadTop || target == previewThreadTop) {
+                if (!isThread && target == newLine.start) {
                     // Top-align only when content from target down exceeds the viewport; otherwise Arrangement.Bottom
                     // already shows everything cleanly above the composer without pulling short lists into blank space.
                     val info = list.layoutInfo
@@ -299,9 +307,16 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 }
             }
             following = false
-            list.scrollToItem(listIndex)
-            // The list is reversed, so the message sits at the bottom; newer ones below lift it a third of the way up.
-            list.scrollBy(-list.layoutInfo.viewportSize.height / 3f)
+            if (isThread) {
+                val info = list.layoutInfo
+                val visible = info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding
+                // Negative offset places the target one third down from the header and clamps automatically against top.
+                list.scrollToItem(listIndex, scrollOffset = -(visible / 3))
+            } else {
+                list.scrollToItem(listIndex)
+                // The list is reversed, so the message sits at the bottom; newer ones below lift it a third of the way up.
+                list.scrollBy(-list.layoutInfo.viewportSize.height / 3f)
+            }
             jumped = true
             lit = target
             highlightAlpha.snapTo(1f)
@@ -320,9 +335,22 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             val changed = state.rows.filterIsInstance<ConversationMessage>().filter { row ->
                 before[row.id]?.let { it != row } == true
             }.mapTo(mutableSetOf()) { it.id }
-            // Reverse layout anchors the bottom row. While reading history, keep an unchanged reading row instead.
-            if (changed.isNotEmpty() && jumped && !list.isScrollInProgress && !list.atBottom()) {
-                val anchor = list.layoutInfo.visibleItemsInfo.lastOrNull { it.key in before && it.key !in changed }
+            if (isThread) {
+                // Keep a scrolled-down thread reading row still when older replies prepend above it; stay put at root top
+                // and let bottom-following keep up when the newest reply grows in place.
+                val prepended = state.rows.size > previous.rows.size
+                if ((prepended || changed.isNotEmpty()) && jumped && !list.isScrollInProgress &&
+                    list.firstVisibleItemIndex > 1 && !following && !list.atBottom(true)
+                ) {
+                    val anchor = list.layoutInfo.inViewport().firstOrNull {
+                        it.key in before && it.key !in changed && it.key != "thread-root"
+                    }
+                    val index = anchor?.let { item -> state.rows.indexOfFirst { it.id == item.key } } ?: -1
+                    if (index >= 0) list.requestScrollToItem(index + 1, -checkNotNull(anchor).offset)
+                }
+            } else if (changed.isNotEmpty() && jumped && !list.isScrollInProgress && !list.atBottom(false)) {
+                // Reverse layout anchors the bottom row. While reading history, keep an unchanged in-viewport reading row instead.
+                val anchor = list.layoutInfo.inViewport().lastOrNull { it.key in before && it.key !in changed }
                 val index = anchor?.let { item -> state.rows.indexOfLast { it.id == item.key } } ?: -1
                 if (index >= 0) list.requestScrollToItem(state.rows.size - index, -checkNotNull(anchor).offset)
             }
@@ -332,7 +360,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val loadNewer by rememberUpdatedState(onLoadNewer)
     // Asks each time the newest row comes into view, and again after a page while it stays there.
     LaunchedEffect(list, state.focused && jumped, newest?.id) {
-        if (!state.focused || !jumped) return@LaunchedEffect
+        if (!state.focused || !jumped || isThread) return@LaunchedEffect
         snapshotFlow { list.layoutInfo.inViewport().any { it.index <= 1 } }.distinctUntilChanged().collect { visible ->
             if (!visible) return@collect
             // The oldest visible event on screen; the list is reversed, so it has the highest index.
@@ -348,19 +376,22 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     }
     val loadOlder by rememberUpdatedState(onLoadOlder)
     // Asks again after every page while the top stays near, so pages of hidden events don't stall it.
-    val canPage = !state.loading && state.hasMore && !state.loadingHistory && state.error == null
+    val canPage = !state.loading && !state.preview && !state.seekingTarget && state.hasMore && !state.loadingHistory && state.error == null
     val expectedItems = state.rows.size + 2
     // Keyed on row count too, so a fast cached page whose loadingHistory flips between frames still rearms paging.
-    LaunchedEffect(list, canPage, state.rows.firstOrNull()?.id, state.rows.size) {
+    LaunchedEffect(list, canPage, state.rows.firstOrNull()?.id, state.rows.size, isThread) {
         // Waits for the cached messages, so a conversation that has plenty doesn't page on open, and after a
         // failure waits for Retry.
         if (!canPage) return@LaunchedEffect
         snapshotFlow {
             val info = list.layoutInfo
             val visible = info.inViewport()
-            // Wait until LazyColumn has laid out the current row list; about three screens ahead, reversed so top is last.
-            info.totalItemsCount == expectedItems && visible.isNotEmpty() &&
+            // Wait until LazyColumn has laid out the current row list; about three screens ahead of the older end.
+            info.totalItemsCount == expectedItems && visible.isNotEmpty() && if (isThread) {
+                visible.first().index <= 3 * visible.size
+            } else {
                 info.totalItemsCount - 1 - visible.last().index <= 3 * visible.size
+            }
         }.first { it }
         loadOlder()
     }
@@ -480,7 +511,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     Box(Modifier.fillMaxSize().glassSource(glass).wallpaper()) {
         Box(Modifier.fillMaxSize()) {
             val rows = state.rows
-            val reversed = remember(rows) { rows.asReversed() }
+            val displayed = remember(rows, isThread) { if (isThread) rows else rows.asReversed() }
             val firstReply = remember(rows, threadRoot) {
                 rows.getOrNull(rows.indexOfFirst { (it as? ConversationMessage)?.eventId == threadRoot } + 1)?.id.takeIf { threadRoot != null }
             }
@@ -488,7 +519,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             fun restarts(row: ConversationMessage) = row.id == firstReply || line != null && row.eventId == line
             // Slack's way back to the newest message, once the reader scrolls up or opened an older one.
             // Away as soon as new messages would no longer follow, even within a newest message taller than the screen.
-            val away by remember { derivedStateOf { !list.atBottom() } }
+            val away by remember(isThread) { derivedStateOf { !list.atBottom(isThread) } }
             val jumpShows = jumped && (state.focused || away)
             // Opened at an older message, the button stays over the newest loaded one, so the list keeps room for it from its
             // first rows. Scrolled away, the newest is off screen and the room would only move what the reader is looking at.
@@ -539,23 +570,33 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             val imeVisible = WindowInsets.isImeVisible
             LazyColumn(Modifier.fillMaxSize().then(if (imeVisible) Modifier.imeNestedScroll() else Modifier)
                 .alpha(if (jumped || rows.none(::opens)) 1f else 0f),
-                state = list, reverseLayout = true,
-                verticalArrangement = Arrangement.Bottom,
+                state = list, reverseLayout = !isThread,
+                verticalArrangement = if (isThread) Arrangement.Top else Arrangement.Bottom,
                 contentPadding = listPadding) {
-                // Zero-height bottom anchor keeps index 0 pinned at the newest end when cold-opened replies arrive above it.
-                item(key = "bottom") { Box(Modifier) }
+                if (isThread) {
+                    // Thread root opens top-down directly below the header; waits here only when root isn't loaded yet
+                    // or an ultra-long thread still has older replies beyond initial pagination.
+                    item(key = "top") {
+                        when {
+                            state.rows.isEmpty() && (state.hasMore || state.loading) -> HistoryProgress(true)
+                            !state.preview && state.hasMore && state.rows.size > 1 -> HistoryProgress(state.loadingHistory)
+                        }
+                    }
+                } else {
+                    // Zero-height bottom anchor keeps index 0 pinned at the newest end when cold-opened replies arrive above it.
+                    item(key = "bottom") { Box(Modifier) }
+                }
                 // The pressed message hides while its copy lifts over the sheet and glides back down on close.
                 val forward = lifted?.message?.id
-                itemsIndexed(reversed, key = { _, row -> row.id }) { index, row ->
+                itemsIndexed(displayed, key = { _, row -> row.id }) { index, row ->
                     // Day dividers snap directly into place so backward history loads never slide date pills across bubbles.
-                    // Message rows keep placementSpec stable so Compose retains prior offsets and never sweeps existing
-                    // bubbles in from the viewport edge when the first live message arrives.
-                    val itemModifier = if (row is DayDivider) {
+                    // Threads disable placement animations so root and historical replies never slide or fly across the screen.
+                    val itemModifier = if (row is DayDivider || (isThread && row.id == "thread-root")) {
                         Modifier
                     } else {
                         Modifier.animateItem(
                             fadeInSpec = if (row.id in liveFadeIds) Motion.gentle() else null,
-                            placementSpec = Motion.snappy(),
+                            placementSpec = if (isThread) null else Motion.snappy(),
                             fadeOutSpec = null,
                         )
                     }
@@ -570,8 +611,9 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                             val first = line != null && row.eventId == line
                             if (first) NewLine()
                             // The newer row, below; a run of one sender's bubbles shows their picture by its last.
-                            val prev = rows.getOrNull(rows.lastIndex - index - 1) as? ConversationMessage
-                            val next = rows.getOrNull(rows.size - index) as? ConversationMessage
+                            val rowIndex = if (isThread) index else rows.lastIndex - index
+                            val prev = rows.getOrNull(rowIndex - 1) as? ConversationMessage
+                            val next = rows.getOrNull(rowIndex + 1) as? ConversationMessage
                             val last = next == null || !next.grouped || restarts(next)
                             val root = threadRoot != null && row.eventId == threadRoot
                             val shownRow = if (root || restarts(row)) row.copy(grouped = false) else row
@@ -580,14 +622,22 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                         }
                     }
                 } }
-                // The top of the conversation, which also lets an empty one ask for history; a thread tops out at its root.
-                item(key = "top") {
-                    when {
-                        !state.hasMore && !state.loading -> if (threadRoot == null) ConversationIntro(room)
-                        // A thread with its root on screen waits in its replies bar; one opened without it shows the wait.
-                        threadRoot != null -> if (state.rows.isEmpty()) HistoryProgress(true)
-                        // With nothing cached, the first page loads with no message to sit above.
-                        else -> HistoryProgress(state.loadingHistory || state.rows.isEmpty() && state.loading)
+                if (isThread) {
+                    item(key = "bottom") {
+                        if (state.rows.size == 1 && (state.loadingHistory || state.preview) && state.error == null) {
+                            HistoryProgress(true)
+                        } else {
+                            Box(Modifier)
+                        }
+                    }
+                } else {
+                    // The top of the conversation, which also lets an empty one ask for history.
+                    item(key = "top") {
+                        when {
+                            !state.hasMore && !state.loading -> ConversationIntro(room)
+                            // With nothing cached, the first page loads with no message to sit above.
+                            else -> HistoryProgress(state.loadingHistory || state.rows.isEmpty() && state.loading)
+                        }
                     }
                 }
             }
@@ -597,7 +647,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 exit = fadeOut(Motion.gentle()) + scaleOut(Motion.gentle(), targetScale = 0.8f)) {
                 Surface({
                     following = true
-                    if (state.focused) onShowNewest() else jumps.launch { list.animateScrollToItem(0) }
+                    if (state.focused) onShowNewest()
+                    else jumps.launch { list.animateScrollToItem(if (isThread) rows.size + 1 else 0) }
                 }, Modifier.size(UiMetrics.Touch).semantics { contentDescription = "Jump to recent messages" }, shape = CircleShape,
                     color = colors.bubbleIn, contentColor = colors.textSecondary, shadowElevation = UiMetrics.Hairline * 2) {
                     Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.ArrowDownward, null, Modifier.size(UiMetrics.Icon)) }
@@ -626,9 +677,10 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     }
 }
 
-/** Whether the reversed timeline sits at its newest end (the zero-height bottom anchor or the newest row's start). */
-private fun LazyListState.atBottom() =
-    firstVisibleItemScrollOffset == 0 && (firstVisibleItemIndex == 0 || firstVisibleItemIndex == 1)
+/** Whether the timeline sits at its newest end (the zero-height bottom anchor in channels, or end of scroll in threads). */
+private fun LazyListState.atBottom(isThread: Boolean) =
+    if (isThread) !canScrollForward
+    else firstVisibleItemScrollOffset == 0 && (firstVisibleItemIndex == 0 || firstVisibleItemIndex == 1)
 
 /** Visible items actually intersecting the viewport, excluding extra items kept off-screen by `animateItem`. */
 private fun LazyListLayoutInfo.inViewport() =
