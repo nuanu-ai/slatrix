@@ -31,8 +31,16 @@ struct ThreadStabilityTests {
         #expect(service.hasMoreThreadHistory)
         #expect(extraPages <= 5)
 
-        // An older reply arriving resets the blank-page counter so history can load again.
+        // Retrying explicitly resets the blank-page counter so the reader can load further history.
         let timeline = try #require(room.timelines.all.last)
+        let pagesBeforeRetry = timeline.paginations.all.count
+        service.retryThreadPage()
+        #expect(await eventually { timeline.paginations.all.count > pagesBeforeRetry && !service.isLoadingThreadPage })
+        // Reaching the blank-page limit again trips it, and an older reply landing resets it too.
+        while service.loadsMoreThreadHistory {
+            _ = try await service.loadMoreThread(rootID: "$root")
+        }
+        #expect(!service.loadsMoreThreadHistory)
         timeline.emit([.pushFront(value: FakeTimelineItem(textEvent("$r0", body: "Older reply"), uniqueID: "r0"))])
         #expect(await eventually { service.loadsMoreThreadHistory })
     }
@@ -90,6 +98,36 @@ struct ThreadStabilityTests {
         #expect(
             TimelineMemory.positions[key] == nil,
             "Unreachable remembered thread anchor must be cleared once search finishes")
+    }
+
+    @Test("A transient page failure while searching for a remembered thread anchor preserves the saved position")
+    func transientPageErrorPreservesRememberedThreadAnchor() async throws {
+        let root = FakeTimelineItem(textEvent("$root", body: "Root"), uniqueID: "root")
+        let room = FakeOpenRoom("!thread-transient:example.org", cached: [root])
+        room.threadItems = [FakeTimelineItem(textEvent("$r20", body: "Reply 20"), uniqueID: "r20")]
+        room.threadPages = [[FakeTimelineItem(textEvent("$r19", body: "Reply 19"), uniqueID: "r19")]]
+        room.threadPageAnswers = [false]
+        room.threadStartReached = false
+        let service = MatrixService.scratch()
+        service.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        await service.selectRoom(room.id())
+
+        let key = TimelineMemory.Key(
+            sessionID: service.notificationSessionID, roomID: room.id(), threadRootID: "$root")
+        TimelineMemory.positions[key] = TimelineMemory.Anchor(eventID: "$r5", offset: 12)
+        defer { TimelineMemory.positions[key] = nil }
+
+        try await service.loadThread(try #require(service.messages.first), openedWith: 20)
+        #expect(await eventually { !service.isLoadingThreadPage && service.threadMessages.count == 3 })
+        let timeline = try #require(room.timelines.all.last)
+        timeline.pageFailure = URLError(.timedOut)
+        service.reachThreadAnchor("$r5", inThread: "$root", maxPages: 2)
+        #expect(await eventually { service.threadPageError != nil && !service.isLoadingThreadPage })
+        #expect(
+            TimelineMemory.positions[key]?.eventID == "$r5",
+            "Transient network failure must not erase a valid remembered thread anchor")
     }
 
     @Test("Staging a thread opening before mounting reuses the same threadSelection in loadThread without remounting")

@@ -704,6 +704,35 @@ class MatrixWorkspaceTest {
         assertNotNull("Warmed sparse room must attach on frame 0 after pre-paginating", instant)
         workspace.close()
     }
+
+    @Test fun tappingAnInflightWarmingChannelReusesItWithoutRestarting() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        var opens = 0
+        val client = WorkspaceClient(beforeTimeline = { id ->
+            if (id == "!alpha:example.org") {
+                opens++
+                started.complete(Unit)
+                gate.await()
+            }
+        })
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+        val alpha = workspaceRoom("!alpha:example.org", "Alpha")
+
+        workspace.warm(listOf(alpha.id))
+        started.await()
+
+        // Tap alpha while its warmed timeline is still loading: it must be promoted and reused, not torn down.
+        workspace.open(alpha)
+        val promoted = workspace.selected.value?.conversation
+        assertNotNull("In-flight warmed channel must attach immediately on tap", promoted)
+        runCurrent()
+        gate.complete(Unit)
+        val settled = workspace.selected.first { it?.composer != null }
+        assertSame("Worker must reuse the promoted warming conversation instead of restarting", promoted, settled?.conversation)
+        assertEquals("Timeline must only be opened once", 1, opens)
+        workspace.close()
+    }
 }
 
 private class WorkspaceClient(private val threadRoots: Map<String, String> = emptyMap(),

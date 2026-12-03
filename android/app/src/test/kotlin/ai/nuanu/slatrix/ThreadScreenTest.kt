@@ -501,6 +501,47 @@ class ThreadScreenTest {
         assertTrue("Taller live root must stay below header ($liveBounds vs header $headerBottom)",
             liveBounds.top >= headerBottom && liveBounds.top - headerBottom < 120.dp)
     }
+
+    // capability: thread.open
+    @Test fun editingTheNewestReplyTallerAtTheBottomKeepsFollowingNewArrivals() {
+        val room = RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0)
+        fun message(id: String, body: String, minutes: Int) = ConversationMessage(id, "\$$id", "@sam:example.org", "Sam", body,
+            null, minutes * 60_000L, MessageKind.Text, MessageSendState.Sent, false, "S", 0)
+        val root = message("thread-root", "Release plan?", 0).copy(eventId = "\$root")
+        val initialReplies = (1..30).map { message("r-$it", "Reply $it", it) }
+        val state = mutableStateOf(
+            ConversationState(listOf(root) + initialReplies, loading = false, hasMore = false, replies = 30),
+        )
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {},
+                    threadRoot = "\$root")
+            }
+        }
+        compose.waitForIdle()
+        // Scroll to the bottom of the long thread via the jump button so bottom-following becomes active.
+        compose.onNodeWithContentDescription("Jump to recent messages").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Reply 30", useUnmergedTree = true).assertIsDisplayed()
+
+        // Edit Reply 30 taller in place, then append Reply 31: following must remain active so Reply 31 scrolls into view.
+        val expanded = initialReplies.dropLast(1) + initialReplies.last().copy(
+            body = (1..12).joinToString("\n") { "Expanded line $it of Reply 30" },
+            edited = true,
+        )
+        compose.runOnIdle {
+            state.value = ConversationState(listOf(root) + expanded, loading = false, hasMore = false, replies = 30)
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            state.value = ConversationState(
+                listOf(root) + expanded + message("r-31", "Reply 31 arrived", 31),
+                loading = false, hasMore = false, replies = 31,
+            )
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Reply 31 arrived", useUnmergedTree = true).assertIsDisplayed()
+    }
 }
 
 /** One room with a thread of five replies, whose timeline waits for [page]; the room's other calls answer nothing. */

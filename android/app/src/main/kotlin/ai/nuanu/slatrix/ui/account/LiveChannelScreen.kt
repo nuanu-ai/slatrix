@@ -241,17 +241,18 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             following = false
             return@LaunchedEffect
         }
-        snapshotFlow {
-            if (isThread && list.layoutInfo.totalItemsCount != rows.size + 2) null
-            else !list.isScrollInProgress && list.atBottom(isThread)
-        }.collect { value -> if (value != null) following = value }
+        if (isThread) snapshotFlow { list.layoutInfo.totalItemsCount == rows.size + 2 }.first { it }
+        snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
+            following = !scrolling && list.atBottom(isThread)
+        }
     }
-    LaunchedEffect(newest?.id) {
+    LaunchedEffect(if (isThread) newest else newest?.id) {
         // Not while it opens somewhere else, which scrolls there instead; skip when already at the newest edge so
         // scrollToItem never resets LazyColumn's item animator and cancels live arrival animations.
         if (!following || !jumped || !ready || state.focused) return@LaunchedEffect
         if (isThread) {
             snapshotFlow { list.layoutInfo.totalItemsCount == rows.size + 2 }.first { it }
+            androidx.compose.runtime.withFrameNanos {}
             if (list.canScrollForward) list.scrollToItem(rows.size + 1)
         } else if (list.firstVisibleItemIndex != 0 || list.firstVisibleItemScrollOffset != 0) {
             list.scrollToItem(0)
@@ -335,9 +336,12 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 before[row.id]?.let { it != row } == true
             }.mapTo(mutableSetOf()) { it.id }
             if (isThread) {
-                // Keep a scrolled-down thread reading row still when older replies prepend above it; stay put at root top.
+                // Keep a scrolled-down thread reading row still when older replies prepend above it; stay put at root top
+                // and let bottom-following keep up when the newest reply grows in place.
                 val prepended = state.rows.size > previous.rows.size
-                if ((prepended || changed.isNotEmpty()) && jumped && !list.isScrollInProgress && list.firstVisibleItemIndex > 1) {
+                if ((prepended || changed.isNotEmpty()) && jumped && !list.isScrollInProgress &&
+                    list.firstVisibleItemIndex > 1 && !following && !list.atBottom(true)
+                ) {
                     val anchor = list.layoutInfo.inViewport().firstOrNull {
                         it.key in before && it.key !in changed && it.key != "thread-root"
                     }

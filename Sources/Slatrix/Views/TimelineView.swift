@@ -334,11 +334,12 @@ struct TimelineView: View {
         let waitingToReconnect = matrix.suppressesRecoverableSendFailures
         let externalFailure = matrix.hasExternalSendFailure(in: room.id, visibleIDs: Set(messages.map(\.eventID)))
         let showOlder = thread ? (hasOlder && showThreadOlder) : hasOlder
+        let olderBusy = thread ? (loadingOlder || showThreadOlder) : loadingOlder
         let inputs = TimelineLayoutCache.EntryInputs(
             rows: rows, hasOlder: showOlder, reachedStart: reachedStart, reading: !thread && matrix.timelineLoading,
             openFailed: !thread && matrix.openState == .failed,
             hasNewer: hasNewer,
-            loadingHistory: loadingOlder, welcome: welcome,
+            loadingHistory: olderBusy, welcome: welcome,
             pinned: room.pinnedEventIDs,
             savedIDs: savedIDs, highlighted: highlighted,
             sendFailures: failures, waitingToReconnect: waitingToReconnect, externalFailure: externalFailure,
@@ -346,8 +347,8 @@ struct TimelineView: View {
             collapsedMedia: matrix.collapsedMedia)
         return layout.entries(for: inputs) {
             buildEntries(
-                rows, showOlder: showOlder, failures: failures, waitingToReconnect: waitingToReconnect,
-                externalFailure: externalFailure)
+                rows, showOlder: showOlder, olderBusy: olderBusy, failures: failures,
+                waitingToReconnect: waitingToReconnect, externalFailure: externalFailure)
         }
     }
 
@@ -358,7 +359,7 @@ struct TimelineView: View {
     }
 
     private func buildEntries(
-        _ rows: [TimelineLayout.Row], showOlder: Bool,
+        _ rows: [TimelineLayout.Row], showOlder: Bool, olderBusy: Bool,
         failures: [SendQueueMessageKey: MessageSendFailure], waitingToReconnect: Bool, externalFailure: Bool
     ) -> [TimelineEntry] {
         var entries: [TimelineEntry] = []
@@ -429,7 +430,7 @@ struct TimelineView: View {
             }
         }
         if showOlder {
-            entries.insert(TimelineEntry(id: "older", kind: .loading(loadingOlder, immediate: thread)), at: olderAt)
+            entries.insert(TimelineEntry(id: "older", kind: .loading(olderBusy, immediate: thread)), at: olderAt)
         }
         if hasNewer { entries.append(TimelineEntry(id: "newer", kind: .loading(loadingHistory))) }
         return entries

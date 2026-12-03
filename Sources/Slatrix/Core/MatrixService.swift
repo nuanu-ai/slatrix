@@ -3856,7 +3856,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     threadRevision = snapshot.revision
                     showThread(snapshot.items, root: root)
                 }
-                if !holds(), let roomID = selectedRoomID {
+                if !holds(), threadPageError == nil, let roomID = selectedRoomID {
                     let key = TimelineMemory.Key(
                         sessionID: notificationSessionID, roomID: roomID, threadRootID: rootID)
                     if TimelineMemory.positions[key]?.eventID == eventID {

@@ -308,8 +308,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private var pendingAnchor: String? = null
     /** Whether this conversation can stay warm in cache: live, settled, and without an in-flight load or jump. */
     internal val canKeep: Boolean
-        get() = !mutableState.value.focused && !mutableState.value.loading && !mutableState.value.preview &&
-            !mutableState.value.seekingTarget && mutableState.value.error == null && pending == null
+        get() = !mutableState.value.focused && !mutableState.value.preview && !mutableState.value.seekingTarget &&
+            (threadRoot == null || !mutableState.value.loading) && mutableState.value.error == null && pending == null
     /**
      * Pages asked for since an older message last showed. Joins, topic changes and other hidden events can fill page
      * after page, so history stops loading on its own after a few of those, as on the Mac.
@@ -452,15 +452,17 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     val stillSeeking = if (foundHighlight != null || target == null) false else it.seekingTarget || seekTarget != null
                     val stillInitial = threadHoldingInitial && (it.hasMore || reset || swapped) && !holdsRoot
                     val inPreview = stillInitial || stillSeeking
-                    // Hold `[root]` (or any cached head snapshot) calm while initial thread pages fetch back to root
-                    // so partial newest-tail replies never flash under root and shove the user into the middle.
-                    val publishedRows = if (stillInitial && this@MatrixConversation.root != null) {
-                        if (it.preview && it.rows.size > 1) it.rows else listOfNotNull(this@MatrixConversation.root)
-                    } else {
-                        nextRows
+                    // Hold `[root]` (or any cached head snapshot during initial load) calm while fetching back to root
+                    // or seeking a jumped-to older reply so partial newest-tail replies never flash under root.
+                    val publishedRows = when {
+                        stillSeeking -> listOfNotNull(this@MatrixConversation.root)
+                        stillInitial && this@MatrixConversation.root != null ->
+                            if (it.preview && it.rows.size > 1) it.rows else listOfNotNull(this@MatrixConversation.root)
+                        else -> nextRows
                     }
                     it.copy(
-                        rows = publishedRows, loading = false, preview = inPreview,
+                        rows = publishedRows, loading = stillSeeking && this@MatrixConversation.root == null,
+                        preview = inPreview,
                         hasMore = it.hasMore || reset || swapped,
                         focused = source.focused, highlight = foundHighlight, firstUnread = unread,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
@@ -615,30 +617,36 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private fun loadOlderForTarget(targetId: String) {
         operations.launch {
             pageLock.withLock {
-                try {
-                    caughtUp()
-                    if (!mutableState.value.hasMore || target != targetId || shown?.holds(targetId) == true) return@withLock
-                    retryPage = { loadOlderForTarget(targetId) }
-                    mutableState.update { it.copy(loadingHistory = true, error = null) }
                     var pages = 0
-                    while (pages < MAX_TARGET_PAGES && target == targetId && shown?.holds(targetId) != true) {
-                        val endReached = timeline().paginateBackwards(50u)
-                        currentCoroutineContext().ensureActive()
-                        pages++
-                        mutableState.update { it.copy(hasMore = !endReached).counted() }
+                    try {
                         caughtUp()
-                        if (endReached) break
+                        if (!mutableState.value.hasMore || target != targetId || shown?.holds(targetId) == true) return@withLock
+                        retryPage = { loadOlderForTarget(targetId) }
+                        mutableState.update { it.copy(loadingHistory = true, error = null) }
+                        while (pages < MAX_TARGET_PAGES && target == targetId && shown?.holds(targetId) != true) {
+                            val endReached = timeline().paginateBackwards(50u)
+                            currentCoroutineContext().ensureActive()
+                            pages++
+                            mutableState.update { it.copy(hasMore = !endReached).counted() }
+                            caughtUp()
+                            if (endReached) break
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        mutableState.update { it.copy(error = "Couldn’t load older messages.") }
+                    } finally {
+                        if (lifetime.isActive) {
+                            val found = shown?.holds(targetId) == true
+                            val errored = mutableState.value.error != null
+                            if (pages >= MAX_TARGET_PAGES && !found && !errored && target == targetId) target = null
+                            if (!found) shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                            mutableState.update {
+                                it.copy(loading = false, loadingHistory = false, seekingTarget = false, preview = false)
+                            }
+                        }
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    mutableState.update { it.copy(error = "Couldn’t load older messages.") }
-                } finally {
-                    if (lifetime.isActive) {
-                        mutableState.update { it.copy(loadingHistory = false, seekingTarget = false, preview = false) }
-                    }
-                }
             }
         }
     }
@@ -1154,11 +1162,17 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** Highlights [eventId] where it is when the live rows on screen hold it, so a jump within the conversation doesn't reload it. */
     fun show(eventId: String): Boolean {
-        val current = mutableState.value
-        if (current.loading || current.preview) return false
-        if (current.rows.none { (it as? ConversationMessage)?.eventId == eventId }) return false
-        mutableState.update { it.copy(highlight = eventId, jump = it.jump + 1, startsAtUnread = false) }
-        return true
+        var matched = false
+        mutableState.update { state ->
+            if (state.loading || state.preview || state.rows.none { (it as? ConversationMessage)?.eventId == eventId }) {
+                matched = false
+                state
+            } else {
+                matched = true
+                state.copy(highlight = eventId, jump = state.jump + 1, startsAtUnread = false)
+            }
+        }
+        return matched
     }
 
     suspend fun markUnread(): Boolean {

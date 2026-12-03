@@ -1835,6 +1835,8 @@ class MatrixConversationTest {
             val seeking = conversation.state.value
             assertTrue("Seeking a jumped-to older reply keeps preview true so screen does not lock on tail", seeking.preview)
             assertTrue(seeking.seekingTarget)
+            assertTrue("Notification jump without root must not flash cached tail while seeking", seeking.rows.isEmpty())
+            assertTrue(seeking.loading)
 
             timeline.emit(
                 (listOf(conversationItem("t-root", "\$root", "Plan?", timestamp = 1_700_000_000_000uL)) +
@@ -1844,6 +1846,40 @@ class MatrixConversationTest {
             timeline.page.complete(true)
             val landed = conversation.state.first { !it.preview && !it.seekingTarget }
             assertEquals("\$r10", landed.highlight)
+        } finally {
+            conversation.close()
+        }
+    }
+
+    // capability: thread.open
+    @Test fun expiredTargetSearchClearsTargetSoLaterPagesDoNotHijackHighlight() = runTest {
+        val tail = listOf(conversationItem("r100", "\$r100", "Reply 100", timestamp = 1_700_000_100_000uL))
+        var pages = 0
+        val timeline = object : Timeline(NoHandle) {
+            private var listener: TimelineListener? = null
+            override suspend fun addListener(listener: TimelineListener): TaskHandle {
+                this.listener = listener
+                listener.onUpdate(listOf(TimelineDiff.Reset(tail)))
+                return object : TaskHandle(NoHandle) { override fun cancel() = Unit }
+            }
+            override suspend fun paginateBackwards(numEvents: UShort): Boolean {
+                pages++
+                val id = 100 - pages
+                val eventId = if (pages == 6) "\$very-old" else "\$r$id"
+                listener?.onUpdate(listOf(TimelineDiff.PushFront(
+                    conversationItem("r$id", eventId, "Reply $id", timestamp = 1_700_000_000_000uL + id.toULong() * 1_000uL),
+                )))
+                return pages >= 6
+            }
+        }
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$very-old")
+        try {
+            val afterSearch = conversation.state.first { !it.loading && !it.preview && !it.seekingTarget }
+            assertNull("Target beyond 5-page search cap is not highlighted", afterSearch.highlight)
+            assertEquals(5, pages)
+            conversation.loadOlder().join()
+            val afterManualPage = conversation.state.first { !it.hasMore }
+            assertNull("Expired target must stay cleared so later pages never hijack scroll/highlight", afterManualPage.highlight)
         } finally {
             conversation.close()
         }
