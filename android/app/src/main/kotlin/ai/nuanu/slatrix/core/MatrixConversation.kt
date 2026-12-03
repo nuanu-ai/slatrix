@@ -306,10 +306,10 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** A timeline that replaces [shown] once it holds [pendingAnchor], or with none at its first update. */
     @Volatile private var pending: Source? = null
     private var pendingAnchor: String? = null
-    /** Whether this conversation can stay warm in cache: live, settled, and without an in-flight load or jump. */
+    /** Whether this conversation can stay warm in cache: live, healthy, and without an in-flight target jump. */
     internal val canKeep: Boolean
-        get() = !mutableState.value.focused && !mutableState.value.preview && !mutableState.value.seekingTarget &&
-            (threadRoot == null || !mutableState.value.loading) && mutableState.value.error == null && pending == null
+        get() = !mutableState.value.focused && !mutableState.value.seekingTarget &&
+            mutableState.value.error == null && pending == null
     /**
      * Pages asked for since an older message last showed. Joins, topic changes and other hidden events can fill page
      * after page, so history stops loading on its own after a few of those, as on the Mac.
