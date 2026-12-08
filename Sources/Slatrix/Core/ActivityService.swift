@@ -91,8 +91,10 @@ enum ActivityBadge {
     static func isCoveredByReceipt(
         _ item: ActivityItem, receiptEventID: String, receiptTimestampMs: UInt64?
     ) -> Bool {
-        if item.kind != .reaction, let eventID = item.receiptEventID ?? item.eventID, receiptEventID == eventID {
-            return true
+        if item.kind != .reaction, let eventID = item.receiptEventID ?? item.eventID {
+            if receiptEventID == eventID { return true }
+            guard let receiptTimestampMs else { return false }
+            return receiptTimestampMs > milliseconds(for: item.timestamp)
         }
         guard let receiptTimestampMs else { return false }
         return receiptTimestampMs >= milliseconds(for: item.timestamp)

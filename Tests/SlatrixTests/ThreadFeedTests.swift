@@ -1386,6 +1386,14 @@ struct ThreadFeedDiscoveryTests {
         #expect(feed.failedRoomCount == 1)
         #expect(feed.items.first?.root.eventID == "$alice-root" && feed.items.first?.isUnread == true)
         #expect(feed.unreadRoomIDs == [channel.id])
+
+        // Once the room is marked read during a warm-refresh timeout, its snapshot falls back to the preserved card
+        // and clears it cleanly.
+        let snapshot = feed.snapshotLatestEventIDs(roomID: channel.id)
+        #expect(snapshot[ActivityService.key(roomID: channel.id, eventID: "$alice-root")] == "$bob-reply")
+        feed.markRoomRead(roomID: channel.id, snapshot: snapshot)
+        #expect(feed.items.first?.isUnread == false)
+        #expect(feed.unreadRoomIDs.isEmpty)
     }
 
     // capability: threads.feed
@@ -1445,30 +1453,71 @@ struct ThreadFeedDiscoveryTests {
                 eventID: "$r-b", receiptEventID: "$edit-mention", roomName: "Ops", senderID: "@alice:example.org",
                 senderName: "Alice", body: "@me edit", timestamp: Date(timeIntervalSince1970: 9), hasMention: true,
                 threadRootID: "$same-ms-root", kind: .message))
+        // Earlier valid Activity reply in `$redacted-root` must NOT be silently opened when `$r-redacted` fails and
+        // falls back to local redacted cleanup.
+        matrix.activity.record(
+            ActivityItem(
+                id: ActivityService.key(roomID: roomB.id, eventID: "$r-valid-before-redacted"), roomID: roomB.id,
+                eventID: "$r-valid-before-redacted", roomName: "ops", senderID: "@alice:example.org",
+                senderName: "Alice", body: "Earlier valid reply", timestamp: Date(timeIntervalSince1970: 5),
+                hasMention: false, threadRootID: "$redacted-root", kind: .message))
+        // Same-ms non-reaction Activity item with different eventID is not covered by an earlier receipt at the same ms.
+        let sameMsActivity = ActivityItem(
+            id: ActivityService.key(roomID: roomA.id, eventID: "$r-b"), roomID: roomA.id, eventID: "$r-b",
+            roomName: "Ops", senderID: "@alice:example.org", senderName: "Alice", body: "Reply B",
+            timestamp: Date(timeIntervalSince1970: 5), hasMention: false, threadRootID: "$same-ms-root", kind: .message)
+        #expect(!ActivityBadge.isCoveredByReceipt(sameMsActivity, receiptEventID: "$r-a", receiptTimestampMs: 5_000))
+        #expect(ActivityBadge.isCoveredByReceipt(sameMsActivity, receiptEventID: "$r-b", receiptTimestampMs: nil))
 
         await matrix.openThreads(workspaceID: nil)
         #expect(Set(matrix.threadFeed.items.map(\.root.eventID)) == ["$same-ms-root", "$redacted-root"])
+        // Marking a room read must never turn an unjoined thread into a known-participated thread.
+        matrix.threadFeed.markRoomRead(roomID: roomA.id)
+        #expect(!matrix.threadFeed.isKnownParticipated(roomID: roomA.id, rootID: "$unjoined-all-msg"))
+        await matrix.openThreads(workspaceID: nil)
+        // Re-open with a fresh service state where `$same-ms-root` is still unread (`$r-b`).
+        let freshFeedRoomA = FakeThreadRoom(
+            threads: FakeThreadList([sameMsThread, unjoinedThread]),
+            receipts: [
+                .thread(threadRootEventId: "$same-ms-root"): UserReceipt(
+                    eventId: "$r-a", receipt: Receipt(timestamp: 5_000))
+            ],
+            eventTimestamps: ["$r-a": 5_000])
+        let freshClient = FakeThreadClient(sdkRoom, rooms: [roomA.id: freshFeedRoomA, roomB.id: fakeB])
+        matrix.configureRoomOpenForChecks(
+            client: freshClient, roomList: FakeRoomListService(), user: ChatUser(id: me, name: "Me"))
+        matrix.threadFeed.reset()
+        await matrix.openThreads(workspaceID: nil)
 
         // Marking `$same-ms-root` card read sends a real server receipt on `$r-b` (even though `$r-a` shares 5_000ms)
         // AND preserves the later `$edit-mention` Activity item!
         let sameMsCard = try #require(matrix.threadFeed.items.first { $0.root.eventID == "$same-ms-root" })
         await matrix.markThreadFeedItemRead(sameMsCard)
-        #expect(fakeA.sentSingleReceipts.all.map(\.eventID) == ["$r-b"])
+        #expect(freshFeedRoomA.sentSingleReceipts.all.map(\.eventID) == ["$r-b"])
         #expect(matrix.activity.items.first { $0.receiptEventID == "$edit-mention" }?.opened == false)
 
-        // Overlapping workspace-A bulk read + global Shift-Esc bulk read queues cleanly; roomB's redacted reply clears
-        // locally instead of staying stuck, and unjoined `$r-unjoined` clears locally without a server receipt.
-        fakeA.singleReceiptGate.arm()
+        // Overlapping workspace-A bulk read + global Shift-Esc bulk read snapshots targets on click, so a reply arriving
+        // after the queued call is NOT swallowed; roomB's redacted reply clears only `$r-redacted` without discarding
+        // the earlier valid Activity item.
+        freshFeedRoomA.singleReceiptGate.arm()
         let wsRead = Task { await matrix.markAllThreadsRead(inWorkspace: "!ws-a:example.org") }
-        #expect(await eventually { fakeA.singleReceiptGate.isWaiting })
+        #expect(await eventually { freshFeedRoomA.singleReceiptGate.isWaiting })
         await matrix.markAllThreadsRead(inWorkspace: nil, excludingRooms: [])
-        fakeA.singleReceiptGate.release()
+        matrix.activity.record(
+            ActivityItem(
+                id: ActivityService.key(roomID: roomB.id, eventID: "$r-arrived-after-click"), roomID: roomB.id,
+                eventID: "$r-arrived-after-click", roomName: "ops", senderID: "@alice:example.org",
+                senderName: "Alice", body: "@me brand new", timestamp: Date(timeIntervalSince1970: 20),
+                hasMention: true, threadRootID: "$after-click-root", kind: .message))
+        freshFeedRoomA.singleReceiptGate.release()
         await wsRead.value
 
         #expect(matrix.activity.items.first { $0.eventID == "$r-unjoined" }?.opened == true)
-        #expect(!fakeA.sentSingleReceipts.all.contains { $0.eventID == "$r-unjoined" })
-        #expect(fakeA.sentSingleReceipts.all.contains { $0.eventID == "$edit-mention" })
+        #expect(!freshFeedRoomA.sentSingleReceipts.all.contains { $0.eventID == "$r-unjoined" })
+        #expect(freshFeedRoomA.sentSingleReceipts.all.contains { $0.eventID == "$edit-mention" })
         #expect(matrix.threadFeed.items.first { $0.root.eventID == "$redacted-root" }?.isUnread == false)
+        #expect(matrix.activity.items.first { $0.eventID == "$r-valid-before-redacted" }?.opened == false)
+        #expect(matrix.activity.items.first { $0.eventID == "$r-arrived-after-click" }?.opened == false)
     }
 
     // capability: threads.feed

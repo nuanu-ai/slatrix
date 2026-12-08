@@ -416,7 +416,6 @@ final class RoomSubscriptionCoordinator {
     /// Participated thread keys observed from own replies or thread receipts, retained if another person replies next.
     @ObservationIgnored private var observedParticipatedKeys = Set<String>()
     @ObservationIgnored private var receiptEventTimestamps: [String: UInt64] = [:]
-    @ObservationIgnored private var failedReceiptLookups = Set<String>()
     /// Cached rows per room captured when reopening a warm scope so a transient timeout does not erase unread rows.
     @ObservationIgnored private var previousItemsByRoom: [String: [ThreadFeedItem]] = [:]
     private static let firstScreen = 8
@@ -464,7 +463,6 @@ final class RoomSubscriptionCoordinator {
         self.notifiedThreadKeys = notifiedThreadKeys
         self.onReceiptTimestamps = onReceiptTimestamps
         self.subscriptions = subscriptions
-        failedReceiptLookups.removeAll(keepingCapacity: true)
         if !knownReceiptTimestamps.isEmpty { recordReceiptEventTimestamps(knownReceiptTimestamps, notifyOwner: false) }
         let token = generation
         if let cached = lastShownByScope[workspaceID] {
@@ -572,7 +570,6 @@ final class RoomSubscriptionCoordinator {
         locallyReadThreads = [:]
         observedParticipatedKeys = []
         receiptEventTimestamps = [:]
-        failedReceiptLookups = []
         if !unreadRoomIDs.isEmpty { unreadRoomIDs = [] }
     }
 
@@ -712,7 +709,7 @@ final class RoomSubscriptionCoordinator {
     /// Captures the current latest reply event ID for each known thread in `roomID`, before an async room-wide read.
     func snapshotLatestEventIDs(roomID: String) -> [String: String] {
         var result: [String: String] = [:]
-        if let record = records[roomID] {
+        if let record = records[roomID], !record.values.isEmpty {
             for value in record.values {
                 if let latestID = value.latestEvent?.eventId {
                     result[ActivityService.key(roomID: roomID, eventID: value.rootEvent.eventId)] = latestID
@@ -720,7 +717,8 @@ final class RoomSubscriptionCoordinator {
             }
         } else {
             var newestByKey: [String: (eventID: String, activityAt: Date)] = [:]
-            for cached in lastShownByScope.values {
+            let cachedLists = [previousItemsByRoom[roomID] ?? []] + Array(lastShownByScope.values)
+            for cached in cachedLists {
                 for item in cached where item.roomID == roomID {
                     guard let latestID = item.latest?.eventID else { continue }
                     if newestByKey[item.id].map({ item.lastActivityAt > $0.activityAt }) ?? true {
@@ -752,7 +750,7 @@ final class RoomSubscriptionCoordinator {
     /// Whether `Threads` already knows `(roomID, rootID)` as a participated thread (own root, own reply, or receipt).
     func isKnownParticipated(roomID: String, rootID: String) -> Bool {
         let key = ActivityService.key(roomID: roomID, eventID: rootID)
-        if observedParticipatedKeys.contains(key) || locallyReadThreads[key] != nil { return true }
+        if observedParticipatedKeys.contains(key) { return true }
         if isActive, items.contains(where: { $0.id == key }) { return true }
         return lastShownByScope.values.contains { cached in cached.contains { $0.id == key } }
     }
@@ -1080,14 +1078,6 @@ final class RoomSubscriptionCoordinator {
         if notifyOwner { onReceiptTimestamps?(discovered) }
     }
 
-    private func recordFailedReceiptLookups(_ failed: Set<String>) {
-        guard !failed.isEmpty else { return }
-        if failedReceiptLookups.count + failed.count > 4_000 {
-            failedReceiptLookups.removeAll(keepingCapacity: true)
-        }
-        failedReceiptLookups.formUnion(failed)
-    }
-
     private nonisolated static func sameThreadSummaries(_ lhs: [ThreadListItem], _ rhs: [ThreadListItem]) -> Bool {
         guard lhs.count == rhs.count else { return false }
         for index in lhs.indices {
@@ -1101,54 +1091,57 @@ final class RoomSubscriptionCoordinator {
     }
 
     private func refreshDirtyReceipts(token: UUID) async {
-        guard generation == token, isActive, let userID = ownUserID else { return }
-        let directByRoom = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0.isDirect) })
-        let dirty: [(String, Bool, Room, UUID, [ThreadListItem], Int)] = records.compactMap { roomID, record in
-            guard record.needsReceiptRefresh else { return nil }
-            record.needsReceiptRefresh = false
-            record.receiptTask?.cancel()
-            record.receiptTask = nil
-            record.receiptRevision += 1
-            return (
-                roomID, directByRoom[roomID] ?? false, record.room, record.token, record.values, record.receiptRevision
-            )
-        }
-        guard !dirty.isEmpty else { return }
-        let participated = effectiveParticipatedKeys
-        let knownTimestamps = receiptEventTimestamps
-        let failedLookups = failedReceiptLookups
-        let timeout = paginateTimeout
-        let lookupLimit = receiptLookupLimit
-        await withTaskGroup(of: (String, UUID, Int, ReceiptLoadResult).self) { group in
-            var cursor = 0
-            func addNext() {
-                guard cursor < dirty.count, !Task.isCancelled else { return }
-                let (roomID, isDirect, room, recordToken, values, revision) = dirty[cursor]
-                cursor += 1
-                group.addTask {
-                    let loaded = await Self.loadReceipts(
-                        room: room, roomID: roomID, isDirect: isDirect, values: values, ownUserID: userID,
-                        knownParticipated: participated, knownTimestamps: knownTimestamps,
-                        failedLookups: failedLookups, lookupTimeout: timeout, lookupLimit: lookupLimit)
-                    return (roomID, recordToken, revision, loaded)
-                }
+        for _ in 0..<3 {
+            guard generation == token, isActive, let userID = ownUserID, !Task.isCancelled else { return }
+            let directByRoom = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0.isDirect) })
+            let dirty: [(String, Bool, Room, UUID, [ThreadListItem], Int)] = records.compactMap { roomID, record in
+                guard record.needsReceiptRefresh else { return nil }
+                record.needsReceiptRefresh = false
+                record.receiptTask?.cancel()
+                record.receiptTask = nil
+                record.receiptRevision += 1
+                return (
+                    roomID, directByRoom[roomID] ?? false, record.room, record.token, record.values,
+                    record.receiptRevision
+                )
             }
-            for _ in 0..<min(Self.paginationConcurrency, dirty.count) { addNext() }
-            for await (roomID, recordToken, revision, loaded) in group {
-                guard generation == token, !Task.isCancelled else {
-                    group.cancelAll()
-                    continue
+            guard !dirty.isEmpty else { return }
+            let participated = effectiveParticipatedKeys
+            let knownTimestamps = receiptEventTimestamps
+            let timeout = paginateTimeout
+            let lookupLimit = receiptLookupLimit
+            await withTaskGroup(of: (String, UUID, Int, ReceiptLoadResult).self) { group in
+                var cursor = 0
+                func addNext() {
+                    guard cursor < dirty.count, !Task.isCancelled else { return }
+                    let (roomID, isDirect, room, recordToken, values, revision) = dirty[cursor]
+                    cursor += 1
+                    group.addTask {
+                        let loaded = await Self.loadReceipts(
+                            room: room, roomID: roomID, isDirect: isDirect, values: values, ownUserID: userID,
+                            knownParticipated: participated, knownTimestamps: knownTimestamps,
+                            lookupTimeout: timeout, lookupLimit: lookupLimit)
+                        return (roomID, recordToken, revision, loaded)
+                    }
                 }
-                recordReceiptEventTimestamps(loaded.timestamps)
-                recordFailedReceiptLookups(loaded.failedLookups)
-                if let current = records[roomID], current.token == recordToken, current.receiptRevision == revision {
-                    current.unthreadedReceipts = loaded.unthreaded
-                    current.threadReceipts = loaded.threads
-                    current.projected = nil
-                    rememberObservedParticipation(
-                        roomID: roomID, values: current.values, threadReceipts: loaded.threads)
+                for _ in 0..<min(Self.paginationConcurrency, dirty.count) { addNext() }
+                for await (roomID, recordToken, revision, loaded) in group {
+                    guard generation == token, !Task.isCancelled else {
+                        group.cancelAll()
+                        continue
+                    }
+                    recordReceiptEventTimestamps(loaded.timestamps)
+                    if let current = records[roomID], current.token == recordToken,
+                        current.receiptRevision == revision
+                    {
+                        current.unthreadedReceipts = loaded.unthreaded
+                        current.threadReceipts = loaded.threads
+                        current.projected = nil
+                        rememberObservedParticipation(
+                            roomID: roomID, values: current.values, threadReceipts: loaded.threads)
+                    }
+                    addNext()
                 }
-                addNext()
             }
         }
     }
@@ -1171,14 +1164,13 @@ final class RoomSubscriptionCoordinator {
         let values = record.values
         let participated = effectiveParticipatedKeys
         let knownTimestamps = receiptEventTimestamps
-        let failedLookups = failedReceiptLookups
         let timeout = paginateTimeout
         let lookupLimit = receiptLookupLimit
         record.receiptTask = Task { [weak self] in
             let loaded = await Self.loadReceipts(
                 room: room, roomID: roomID, isDirect: isDirect, values: values, ownUserID: userID,
-                knownParticipated: participated, knownTimestamps: knownTimestamps, failedLookups: failedLookups,
-                lookupTimeout: timeout, lookupLimit: lookupLimit)
+                knownParticipated: participated, knownTimestamps: knownTimestamps, lookupTimeout: timeout,
+                lookupLimit: lookupLimit)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, self.generation == token, let current = self.records[roomID],
@@ -1186,7 +1178,6 @@ final class RoomSubscriptionCoordinator {
                 else { return }
                 current.receiptTask = nil
                 self.recordReceiptEventTimestamps(loaded.timestamps)
-                self.recordFailedReceiptLookups(loaded.failedLookups)
                 current.unthreadedReceipts = loaded.unthreaded
                 current.threadReceipts = loaded.threads
                 current.projected = nil
@@ -1291,53 +1282,37 @@ final class RoomSubscriptionCoordinator {
         var unthreaded: [ThreadFeedReceipt] = []
         var threads: [String: [ThreadFeedReceipt]] = [:]
         var timestamps: [String: UInt64] = [:]
-        var failedLookups: Set<String> = []
     }
 
     private nonisolated static func resolveEventTimestamps(
-        _ eventIDs: [String], room: Room, roomID: String, known: [String: UInt64], failed: Set<String>,
+        _ eventIDs: [String], room: Room, roomID: String, known: [String: UInt64],
         timeout: Duration, limit: ConcurrencyLimit
-    ) async -> (resolved: [String: UInt64], failed: Set<String>) {
-        let missing = eventIDs.filter { id in
-            let cacheKey = "\(roomID)\0\(id)"
-            return known[cacheKey] == nil && !failed.contains(cacheKey)
-        }
-        guard !missing.isEmpty else { return ([:], []) }
-        return await withTaskGroup(of: (String, UInt64?, Bool).self) { group in
+    ) async -> [String: UInt64] {
+        let missing = eventIDs.filter { known["\(roomID)\0\($0)"] == nil }
+        guard !missing.isEmpty else { return [:] }
+        return await withTaskGroup(of: (String, UInt64?).self) { group in
             for eventID in missing {
                 group.addTask {
-                    guard !Task.isCancelled else { return (eventID, nil, false) }
-                    do {
-                        let ts = try await limit.run {
-                            try await Self.withTimeout(timeout) {
-                                try await room.loadOrFetchEvent(eventId: eventID).timestamp()
-                            }
+                    guard !Task.isCancelled else { return (eventID, nil) }
+                    let ts = try? await limit.run {
+                        try await Self.withTimeout(timeout) {
+                            try await room.loadOrFetchEvent(eventId: eventID).timestamp()
                         }
-                        return (eventID, ts, false)
-                    } catch is CancellationError {
-                        return (eventID, nil, false)
-                    } catch {
-                        return (eventID, nil, true)
                     }
+                    return (eventID, ts)
                 }
             }
             var resolved: [String: UInt64] = [:]
-            var failedKeys = Set<String>()
-            for await (eventID, ts, didFail) in group {
-                let cacheKey = "\(roomID)\0\(eventID)"
-                if let ts {
-                    resolved[cacheKey] = ts
-                } else if didFail {
-                    failedKeys.insert(cacheKey)
-                }
+            for await (eventID, ts) in group {
+                if let ts { resolved["\(roomID)\0\(eventID)"] = ts }
             }
-            return (resolved, failedKeys)
+            return resolved
         }
     }
 
     private nonisolated static func loadReceipts(
         room: Room, roomID: String, isDirect: Bool, values: [ThreadListItem], ownUserID: String?,
-        knownParticipated: Set<String>, knownTimestamps: [String: UInt64], failedLookups: Set<String>,
+        knownParticipated: Set<String>, knownTimestamps: [String: UInt64],
         lookupTimeout: Duration, lookupLimit: ConcurrencyLimit
     ) async -> ReceiptLoadResult {
         guard let ownUserID, !values.isEmpty else { return ReceiptLoadResult() }
@@ -1432,7 +1407,6 @@ final class RoomSubscriptionCoordinator {
         }
 
         var discoveredTimestamps: [String: UInt64] = [:]
-        var discoveredFailures = Set<String>()
         func makeReceipts(_ ids: [String]) -> [ThreadFeedReceipt] {
             ids.map { eventID in
                 let cacheKey = "\(roomID)\0\(eventID)"
@@ -1444,10 +1418,9 @@ final class RoomSubscriptionCoordinator {
         // Resolve the room's 1-2 unthreaded receipts first so already-covered rooms avoid per-thread event fetches.
         if !unresolvedCandidates.isEmpty && !unthreadedIDs.isEmpty {
             let unthreadedBatch = await resolveEventTimestamps(
-                unthreadedIDs, room: room, roomID: roomID, known: seededTimestamps, failed: failedLookups,
+                unthreadedIDs, room: room, roomID: roomID, known: seededTimestamps,
                 timeout: lookupTimeout, limit: lookupLimit)
-            discoveredTimestamps.merge(unthreadedBatch.resolved) { _, new in new }
-            discoveredFailures.formUnion(unthreadedBatch.failed)
+            discoveredTimestamps.merge(unthreadedBatch) { _, new in new }
         }
         let resolvedUnthreaded = makeReceipts(unthreadedIDs)
 
@@ -1456,19 +1429,18 @@ final class RoomSubscriptionCoordinator {
         where !ThreadFeedMapping.isRead(candidate.latest, by: resolvedUnthreaded) {
             for eventID in candidate.threadIDs { threadEventIDsToResolve.insert(eventID) }
         }
-        if !threadEventIDsToResolve.isEmpty {
+        let remainingThreadIDs = Array(threadEventIDsToResolve.subtracting(unthreadedIDs))
+        if !remainingThreadIDs.isEmpty {
             let threadBatch = await resolveEventTimestamps(
-                Array(threadEventIDsToResolve), room: room, roomID: roomID, known: seededTimestamps,
-                failed: failedLookups.union(discoveredFailures), timeout: lookupTimeout, limit: lookupLimit)
-            discoveredTimestamps.merge(threadBatch.resolved) { _, new in new }
-            discoveredFailures.formUnion(threadBatch.failed)
+                remainingThreadIDs, room: room, roomID: roomID, known: seededTimestamps,
+                timeout: lookupTimeout, limit: lookupLimit)
+            discoveredTimestamps.merge(threadBatch) { _, new in new }
         }
 
         return ReceiptLoadResult(
             unthreaded: resolvedUnthreaded,
             threads: rawThreadReceipts.mapValues(makeReceipts),
-            timestamps: discoveredTimestamps,
-            failedLookups: discoveredFailures)
+            timestamps: discoveredTimestamps)
     }
 
     private func paginate(roomIDs: [String]) async {
@@ -1523,7 +1495,6 @@ final class RoomSubscriptionCoordinator {
         let userID = ownUserID
         let participated = effectiveParticipatedKeys
         let knownTimestamps = receiptEventTimestamps
-        let failedLookups = failedReceiptLookups
         let timeout = paginateTimeout
         await withTaskGroup(
             of: (String, UUID, String?, [ThreadListItem], ReceiptLoadResult, Int, Int).self
@@ -1549,7 +1520,7 @@ final class RoomSubscriptionCoordinator {
                     let loaded = await Self.loadReceipts(
                         room: room, roomID: id, isDirect: isDirect, values: values, ownUserID: userID,
                         knownParticipated: participated, knownTimestamps: knownTimestamps,
-                        failedLookups: failedLookups, lookupTimeout: timeout, lookupLimit: lookupLimit)
+                        lookupTimeout: timeout, lookupLimit: lookupLimit)
                     return (id, recordToken, failure, values, loaded, startRevision, startReceiptRevision)
                 }
             }
@@ -1560,7 +1531,6 @@ final class RoomSubscriptionCoordinator {
                     continue
                 }
                 recordReceiptEventTimestamps(loaded.timestamps)
-                recordFailedReceiptLookups(loaded.failedLookups)
                 if let record = records[roomID], record.token == recordToken {
                     let valuesChanged = record.revision != startRevision
                     if !valuesChanged { record.values = values }

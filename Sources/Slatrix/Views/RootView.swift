@@ -1703,12 +1703,12 @@ struct RootView: View {
                 onMarkRoomRead: { markReadState($0, unread: false) },
                 onMarkItemRead: { item in
                     guard item.kind != .invite else { return }
-                    if let room = matrix.rooms.first(where: { $0.id == item.roomID }),
+                    if item.threadRootID != nil {
+                        Task { await matrix.markActivityThreadItemRead(item) }
+                    } else if let room = matrix.rooms.first(where: { $0.id == item.roomID }),
                         room.membership == "join", room.hasUnread || room.mentions > 0
                     {
                         markReadState(room, unread: false)
-                    } else if item.threadRootID != nil {
-                        Task { await matrix.markActivityThreadItemRead(item) }
                     } else {
                         matrix.activity.markSeen { $0.id == item.id }
                     }

@@ -1024,8 +1024,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     let verification = VerificationService()
     let threadFeed = ThreadFeedService()
     private(set) var isMarkingAllThreadsRead = false
-    @ObservationIgnored private var queuedMarkAllThreadsScopes: [(workspaceID: String?, excludingRooms: Set<String>)] =
-        []
+    @ObservationIgnored private var queuedMarkAllThreadsPlans: [MarkAllThreadsPlan] = []
     @ObservationIgnored private var participatedThreadKeys = Set<String>()
     let activity = ActivityService()
     let people = PeopleService()
@@ -2218,7 +2217,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         sharedFiles.attach(nil)
         threadFeed.reset()
         isMarkingAllThreadsRead = false
-        queuedMarkAllThreadsScopes = []
+        queuedMarkAllThreadsPlans = []
         participatedThreadKeys = []
         locallyMarkedUnreadRooms = []
         activity.clear()
@@ -3390,7 +3389,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         if let destination {
             sends[Conversation(roomID: destination, threadRootID: threadRootID), default: 0] += 1
-            if let threadRootID { recordParticipatedThread(roomID: destination, rootID: threadRootID) }
+            if session == sessionGeneration, let threadRootID {
+                recordParticipatedThread(roomID: destination, rootID: threadRootID)
+            }
         }
         if let echo {
             // A session that ended while the send was out has already let go of its copies.
@@ -4268,6 +4269,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         try assertDestination(roomID)
         let destination = roomID ?? selectedRoomID
         let token = selection
+        let session = sessionGeneration
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
@@ -4339,7 +4341,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         if let destination {
             sends[Conversation(roomID: destination, threadRootID: threadRootID), default: 0] += 1
-            if let threadRootID { recordParticipatedThread(roomID: destination, rootID: threadRootID) }
+            if session == sessionGeneration, let threadRootID {
+                recordParticipatedThread(roomID: destination, rootID: threadRootID)
+            }
         }
         await returnToLive(after: token, threadRootID: threadRootID)
     }
@@ -4636,6 +4640,13 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         let cutoff: Date
     }
 
+    private struct MarkAllThreadsPlan {
+        var targets: [ThreadReadTarget]
+        var localOnlyActivityIDs: Set<String>
+        var openRoomID: String?
+        var localOnlyOpenRoots: [(rootID: String, cutoff: Date, eventID: String?)]
+    }
+
     private func sendThreadedReadReceipt(
         _ target: ThreadReadTarget, deferBatchRefresh: Bool = false
     ) async throws -> Bool {
@@ -4660,17 +4671,18 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             guard self.sessionGeneration == session, self.connectionStopTask == nil, !self.isPreview, !Task.isCancelled
             else { throw CancellationError() }
             self.recordReceiptEventTimestamps(check.timestamps)
+            var serverReceiptCovered = true
             if check.decision != .alreadyCovered {
                 do {
                     try await room.sendSingleReceipt(
                         receiptType: .read, thread: .thread(threadRootEventId: target.rootID), eventId: target.eventID)
                 } catch {
-                    // Synapse rejects threaded receipts on redacted replies (`M_INVALID_PARAM`); if the reply is
-                    // confirmed redacted on the server, clear the stale unread state instead of getting stuck.
+                    // Synapse rejects threaded receipts on redacted replies (`M_INVALID_PARAM`); if confirmed redacted,
+                    // clear ONLY that exact redacted reply locally so earlier valid replies stay eligible for receipts.
                     if let fetched = try? await room.loadOrFetchEvent(eventId: target.eventID),
                         MatrixMapping.isRedacted(fetched)
                     {
-                        // Treated as cleared below.
+                        serverReceiptCovered = false
                     } else {
                         throw error
                     }
@@ -4678,16 +4690,17 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 guard self.sessionGeneration == session, !Task.isCancelled else { throw CancellationError() }
             }
             self.threadFeed.markThreadRead(
-                roomID: target.roomID, rootID: target.rootID, eventID: target.eventID, acknowledgedAt: target.cutoff,
+                roomID: target.roomID, rootID: target.rootID, eventID: target.eventID,
+                acknowledgedAt: serverReceiptCovered ? target.cutoff : nil,
                 deferPublish: deferBatchRefresh)
             let openedItems = self.activity.markSeen { item in
                 guard item.roomID == target.roomID, item.threadRootID == target.rootID else { return false }
                 let effectiveID = item.receiptEventID ?? item.eventID
                 if let effectiveID {
                     if effectiveID == target.eventID { return true }
-                    return item.timestamp < target.cutoff
+                    return serverReceiptCovered && item.timestamp < target.cutoff
                 }
-                return item.timestamp <= target.cutoff
+                return serverReceiptCovered && item.timestamp <= target.cutoff
             }
             withdrawKeys.insert(ActivityService.key(roomID: target.roomID, eventID: target.eventID))
             for item in openedItems {
@@ -4700,7 +4713,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 }
             }
             if let pending = self.pendingActivityReceipts[pendingKey],
-                pending.eventID == target.eventID || pending.timestamp < target.cutoff
+                pending.eventID == target.eventID || (serverReceiptCovered && pending.timestamp < target.cutoff)
             {
                 self.pendingActivityReceipts.removeValue(forKey: pendingKey)
             }
@@ -4741,7 +4754,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         let key = ActivityService.key(roomID: item.roomID, eventID: rootID)
         let isDirect = rooms.first(where: { $0.id == item.roomID })?.isDirect ?? false
         let participated =
-            isDirect || item.hasMention || participatedThreadKeys.contains(key)
+            isDirect || threadParticipationKeys().contains(key)
             || threadFeed.isKnownParticipated(roomID: item.roomID, rootID: rootID)
             || (selectedRoomID == item.roomID && unreadThreadRootIDs.contains(rootID))
         let eventID = item.receiptEventID ?? item.eventID
@@ -4759,44 +4772,20 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
     }
 
-    /// Marks every unread thread in `workspaceID` (feed, unopened thread Activity, and open-room unread thread bars)
-    /// read via threaded read receipts, leaving main-channel unread state untouched. Overlapping requests queue cleanly
-    /// so a global `⇧Esc` during a workspace pass is never dropped.
-    func markAllThreadsRead(inWorkspace workspaceID: String?, excludingRooms: Set<String> = []) async {
-        guard !isPreview, connectionStopTask == nil, client != nil else { return }
-        if isMarkingAllThreadsRead {
-            queuedMarkAllThreadsScopes.append((workspaceID, excludingRooms))
-            return
-        }
-        let session = sessionGeneration
-        isMarkingAllThreadsRead = true
-        defer {
-            if sessionGeneration == session {
-                isMarkingAllThreadsRead = false
-                queuedMarkAllThreadsScopes = []
-            }
-        }
-        var nextRequest: (workspaceID: String?, excludingRooms: Set<String>)? = (workspaceID, excludingRooms)
-        while let current = nextRequest, sessionGeneration == session, connectionStopTask == nil, client != nil {
-            await performMarkAllThreadsRead(
-                inWorkspace: current.workspaceID, excludingRooms: current.excludingRooms, session: session)
-            guard sessionGeneration == session, !queuedMarkAllThreadsScopes.isEmpty else {
-                nextRequest = nil
-                break
-            }
-            nextRequest = queuedMarkAllThreadsScopes.removeFirst()
-        }
-    }
-
-    private func performMarkAllThreadsRead(
-        inWorkspace workspaceID: String?, excludingRooms: Set<String>, session: UUID
-    ) async {
+    /// Captures the exact unread thread targets visible at click/keypress time so queued bulk reads never swallow
+    /// replies that arrive later.
+    private func snapshotMarkAllThreadsPlan(
+        inWorkspace workspaceID: String?, excludingRooms: Set<String>
+    ) -> MarkAllThreadsPlan {
         let inScopeRooms = rooms.filter {
             ThreadFeedMapping.isInScope($0, workspaceID: workspaceID) && !excludingRooms.contains($0.id)
         }
         let inScopeRoomIDs = Set(inScopeRooms.map(\.id))
-        guard !inScopeRoomIDs.isEmpty else { return }
+        guard !inScopeRoomIDs.isEmpty else {
+            return MarkAllThreadsPlan(targets: [], localOnlyActivityIDs: [], openRoomID: nil, localOnlyOpenRoots: [])
+        }
         let directByRoom = Dictionary(uniqueKeysWithValues: inScopeRooms.map { ($0.id, $0.isDirect) })
+        let knownParticipated = threadParticipationKeys()
 
         var targetsByThread: [String: ThreadReadTarget] = [:]
         func mergeTarget(_ candidate: ThreadReadTarget) {
@@ -4818,7 +4807,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
 
         var localOnlyOpenRoots: [(rootID: String, cutoff: Date, eventID: String?)] = []
-        if let openRoomID = selectedRoomID, inScopeRoomIDs.contains(openRoomID), !unreadThreadRootIDs.isEmpty {
+        let activeOpenRoomID = selectedRoomID.flatMap { inScopeRoomIDs.contains($0) ? $0 : nil }
+        if let openRoomID = activeOpenRoomID, !unreadThreadRootIDs.isEmpty {
             for rootID in unreadThreadRootIDs {
                 guard let reply = messages.first(where: { $0.eventID == rootID })?.lastReply else { continue }
                 if let eventID = reply.eventID, UnreadNavigation.isRemoteEventID(eventID), eventID != rootID {
@@ -4836,8 +4826,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             guard let rootID = item.threadRootID else { continue }
             let threadKey = ActivityService.key(roomID: item.roomID, eventID: rootID)
             let participated =
-                targetsByThread[threadKey] != nil || (directByRoom[item.roomID] ?? false) || item.hasMention
-                || participatedThreadKeys.contains(threadKey)
+                targetsByThread[threadKey] != nil || (directByRoom[item.roomID] ?? false)
+                || knownParticipated.contains(threadKey)
                 || threadFeed.isKnownParticipated(roomID: item.roomID, rootID: rootID)
                 || (selectedRoomID == item.roomID && unreadThreadRootIDs.contains(rootID))
             let eventID = item.receiptEventID ?? item.eventID
@@ -4851,12 +4841,47 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             }
         }
 
-        if !localOnlyActivityIDs.isEmpty { activity.markSeen { localOnlyActivityIDs.contains($0.id) } }
-        if let openRoomID = selectedRoomID, !localOnlyOpenRoots.isEmpty {
-            markLocalThreadRootsRead(roomID: openRoomID, roots: localOnlyOpenRoots, clearVisibleRoots: true)
+        return MarkAllThreadsPlan(
+            targets: Array(targetsByThread.values), localOnlyActivityIDs: localOnlyActivityIDs,
+            openRoomID: activeOpenRoomID, localOnlyOpenRoots: localOnlyOpenRoots)
+    }
+
+    /// Marks every unread thread in `workspaceID` (feed, unopened thread Activity, and open-room unread thread bars)
+    /// read via threaded read receipts, leaving main-channel unread state untouched. Overlapping requests snapshot their
+    /// targets immediately and queue cleanly so a global `⇧Esc` during a workspace pass is never dropped or broadened.
+    func markAllThreadsRead(inWorkspace workspaceID: String?, excludingRooms: Set<String> = []) async {
+        guard !isPreview, connectionStopTask == nil, client != nil else { return }
+        let plan = snapshotMarkAllThreadsPlan(inWorkspace: workspaceID, excludingRooms: excludingRooms)
+        if isMarkingAllThreadsRead {
+            queuedMarkAllThreadsPlans.append(plan)
+            return
+        }
+        let session = sessionGeneration
+        isMarkingAllThreadsRead = true
+        defer {
+            if sessionGeneration == session {
+                isMarkingAllThreadsRead = false
+                queuedMarkAllThreadsPlans = []
+            }
+        }
+        var nextPlan: MarkAllThreadsPlan? = plan
+        while let current = nextPlan, sessionGeneration == session, connectionStopTask == nil, client != nil {
+            await executeMarkAllThreadsPlan(current, session: session)
+            guard sessionGeneration == session, !queuedMarkAllThreadsPlans.isEmpty else {
+                nextPlan = nil
+                break
+            }
+            nextPlan = queuedMarkAllThreadsPlans.removeFirst()
+        }
+    }
+
+    private func executeMarkAllThreadsPlan(_ plan: MarkAllThreadsPlan, session: UUID) async {
+        if !plan.localOnlyActivityIDs.isEmpty { activity.markSeen { plan.localOnlyActivityIDs.contains($0.id) } }
+        if let openRoomID = plan.openRoomID, !plan.localOnlyOpenRoots.isEmpty {
+            markLocalThreadRootsRead(roomID: openRoomID, roots: plan.localOnlyOpenRoots, clearVisibleRoots: true)
         }
 
-        let byRoom = Dictionary(grouping: Array(targetsByThread.values), by: \.roomID)
+        let byRoom = Dictionary(grouping: plan.targets, by: \.roomID)
         let roomGroups = Array(byRoom.values)
         guard !roomGroups.isEmpty else { return }
 
