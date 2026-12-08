@@ -11,12 +11,8 @@ struct ActivityFeedView: View {
     var onMarkItemRead: (ActivityItem) -> Void = { _ in }
     var onMarkAllRead: () -> Void = {}
     @EnvironmentObject private var appearance: AppearanceStore
-    @State private var filter = ActivityFilter.all
+    @State private var filter = ActivityFeedFilter.all
     @State private var unreadOnly = false
-    private enum ActivityFilter: String, CaseIterable {
-        case all = "All"
-        case mentions = "Mentions"
-    }
     private var colors: AppColors { appearance.colors }
     private var scoped: (rooms: [ChatRoom], items: [ActivityItem]) {
         ActivityBadge.scoped(rooms: matrix.rooms, items: activity.items, workspaceID: workspaceID)
@@ -24,19 +20,10 @@ struct ActivityFeedView: View {
     private func filteredItems(
         _ scope: (rooms: [ChatRoom], items: [ActivityItem]), roomsByID: [String: ChatRoom]
     ) -> [ActivityItem] {
-        scope.items.filter { item in
-            (filter == .all || item.hasMention)
-                && (!unreadOnly || ActivityBadge.isUnread(item, room: roomsByID[item.roomID]))
-        }
-        .sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp }
+        ActivityFeedPolicy.filteredItems(scope.items, roomsByID: roomsByID, filter: filter, unreadOnly: unreadOnly)
     }
     private func filteredSummaryRooms(_ scope: (rooms: [ChatRoom], items: [ActivityItem])) -> [ChatRoom] {
-        scope.rooms.filter { ActivityBadge.isSummaryRoom($0, mentionsOnly: filter == .mentions) }
-            .sorted {
-                $0.membership == "invite" && $1.membership != "invite"
-                    || ($0.membership == $1.membership
-                        && $0.name.localizedStandardCompare($1.name) == .orderedAscending)
-            }
+        ActivityFeedPolicy.summaryRooms(scope.rooms, items: scope.items, filter: filter)
     }
 
     var body: some View {
@@ -52,7 +39,9 @@ struct ActivityFeedView: View {
                 })
         VStack(spacing: 0) {
             HStack(spacing: m.sp12) {
-                TabBar(tabs: ActivityFilter.allCases.map { .init(value: $0, title: $0.rawValue) }, selection: $filter)
+                TabBar(
+                    tabs: ActivityFeedFilter.allCases.map { .init(value: $0, title: $0.rawValue) },
+                    selection: $filter)
                 Spacer()
                 if hasMarkableUnread {
                     Button("Mark all as read", action: onMarkAllRead)
@@ -67,10 +56,13 @@ struct ActivityFeedView: View {
             Divider().overlay(colors.border)
             if items.isEmpty && summaryRooms.isEmpty {
                 EmptyStateView(
-                    symbol: filter == .mentions ? "at" : "bell",
+                    symbol: filter == .mentions
+                        ? "at" : filter == .threads ? "bubble.left.and.bubble.right" : "bell",
                     title: filter == .mentions
                         ? (unreadOnly ? "No unread mentions" : "No mentions")
-                        : "You’re all caught up")
+                        : filter == .threads
+                            ? (unreadOnly ? "No unread thread replies" : "No thread replies")
+                            : "You’re all caught up")
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {

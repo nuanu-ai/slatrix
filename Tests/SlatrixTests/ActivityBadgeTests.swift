@@ -245,4 +245,178 @@ struct ActivityBadgeTests {
         #expect(matrix.activity.items.first { $0.id == "reaction-later" }?.opened == true)
         #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == 0)
     }
+
+    // capability: activity.feed
+    @Test("Activity summary rooms sort newest first, hide rooms already covered by Recent, and clear on Threads tab")
+    func summaryRoomsSortByRecencyAndDeduplicate() {
+        var alphaOld = ChatRoom(id: "!alpha", name: "Alpha", unread: 1, unreadMessages: 1)
+        alphaOld.latest = LatestMessage(body: "Older", timestamp: Date(timeIntervalSince1970: 100), isOwn: false)
+        var zebraNew = ChatRoom(id: "!zebra", name: "Zebra", unread: 1, unreadMessages: 1)
+        zebraNew.latest = LatestMessage(body: "Newest", timestamp: Date(timeIntervalSince1970: 500), isOwn: false)
+        var covered = ChatRoom(id: "!covered", name: "Covered", unread: 1, unreadMessages: 1)
+        covered.latest = LatestMessage(body: "Covered", timestamp: Date(timeIntervalSince1970: 600), isOwn: false)
+        var mentionRoom = ChatRoom(id: "!mention", name: "Mentions", mentions: 1)
+        mentionRoom.latest = LatestMessage(body: "@me", timestamp: Date(timeIntervalSince1970: 300), isOwn: false)
+        var invite = ChatRoom(id: "!invite", name: "Zeta Invite", membership: "invite")
+        invite.latest = nil
+        let rooms = [alphaOld, zebraNew, covered, mentionRoom, invite]
+
+        let coveredItem = ActivityItem(
+            id: "covered-1", roomID: "!covered", eventID: "$c1", roomName: "Covered",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Hello",
+            timestamp: Date(timeIntervalSince1970: 600), hasMention: false, threadRootID: nil, kind: .message)
+        let threadItem = ActivityItem(
+            id: "thread-1", roomID: "!zebra", eventID: "$t1", roomName: "Zebra",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Thread reply",
+            timestamp: Date(timeIntervalSince1970: 550), hasMention: false, threadRootID: "$root", kind: .message)
+
+        // Invites first, then newest activity first; `!covered` is hidden because `coveredItem` is unread below,
+        // and `!zebra` is also covered by `threadItem`.
+        let summaryAll = ActivityFeedPolicy.summaryRooms(rooms, items: [coveredItem, threadItem], filter: .all)
+        #expect(summaryAll.map(\.id) == ["!invite", "!mention", "!alpha"])
+
+        // Once the mention itself is shown unread in Recent, `!mention` drops from Mentions summary (leaving only invites).
+        let mentionItem = ActivityItem(
+            id: "mention-1", roomID: "!mention", eventID: "$m1", roomName: "Mentions",
+            senderID: "@alice:example.org", senderName: "Alice", body: "@me",
+            timestamp: Date(timeIntervalSince1970: 300), hasMention: true, threadRootID: nil, kind: .message)
+        let inviteItem = ActivityItem(
+            id: "invite-1", roomID: "!invite", eventID: nil, roomName: "Zeta Invite",
+            senderID: "@alice:example.org", senderName: "Alice", body: "You were invited",
+            timestamp: Date(timeIntervalSince1970: 700), hasMention: false, threadRootID: nil, kind: .invite)
+        // Invites do not appear as individual rows in Mentions, so the invite summary stays visible on Mentions
+        // even after its live `.invite` Activity row arrives (while All deduplicates it).
+        #expect(
+            ActivityFeedPolicy.summaryRooms(rooms, items: [mentionItem, inviteItem], filter: .mentions).map(\.id)
+                == ["!invite"])
+        #expect(
+            !ActivityFeedPolicy.summaryRooms(rooms, items: [inviteItem], filter: .all).contains { $0.id == "!invite" })
+
+        // Manually marked-unread rooms remain surfaced in All even when all mentions already appear in Recent.
+        var markedMention = ChatRoom(id: "!marked", name: "Marked", isMarkedUnread: true, mentions: 1)
+        markedMention.latest = nil
+        let markedItem = ActivityItem(
+            id: "marked-1", roomID: "!marked", eventID: "$mk1", roomName: "Marked",
+            senderID: "@alice:example.org", senderName: "Alice", body: "@me",
+            timestamp: Date(timeIntervalSince1970: 800), hasMention: true, threadRootID: nil, kind: .message)
+        #expect(
+            ActivityFeedPolicy.summaryRooms([alphaOld, markedMention], items: [markedItem], filter: .all).map(\.id)
+                == ["!marked", "!alpha"])
+
+        // Threads tab shows only thread replies and never room-level summary rows.
+        let roomsByID = Dictionary(rooms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        #expect(ActivityFeedPolicy.summaryRooms(rooms, items: [coveredItem, threadItem], filter: .threads).isEmpty)
+        let threadOnly = ActivityFeedPolicy.filteredItems(
+            [coveredItem, threadItem, mentionItem], roomsByID: roomsByID, filter: .threads, unreadOnly: true)
+        #expect(threadOnly.map(\.id) == ["thread-1"])
+    }
+
+    // capability: activity.open-item
+    @Test(
+        "Seeing an Activity mention or thread reply sends a targeted receipt forward without moving older receipts back"
+    )
+    func acknowledgeSeenActivitySendsForwardReceiptsOnly() async throws {
+        let room = FakeOpenRoom("!act:example.org", cached: [])
+        room.eventTimestamps = ["$older-read": 1_000, "$newer-read": 9_000]
+        room.receipts = [
+            .main: UserReceipt(eventId: "$older-read", receipt: Receipt(timestamp: 1_000)),
+            .thread(threadRootEventId: "$root"): UserReceipt(
+                eventId: "$older-read", receipt: Receipt(timestamp: 1_000)),
+        ]
+        let mainTimeline = ActionTimeline()
+        let threadTimeline = ActionTimeline()
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        matrix.rooms = [ChatRoom(id: "!act:example.org", name: "Act", unread: 2, unreadMessages: 2, mentions: 1)]
+        matrix.selectedRoomID = "!act:example.org"
+        matrix.configureThreadReadForChecks(
+            client: FakeClient(rooms: [room]), main: mainTimeline, thread: threadTimeline, rootID: "$root",
+            sessionID: matrix.notificationSessionID, selectionID: matrix.timelineSelectionID,
+            threadID: UUID(), ready: true)
+
+        let mention = ActivityItem(
+            id: "m1", roomID: "!act:example.org", eventID: "$mention-5", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "@me",
+            timestamp: Date(timeIntervalSince1970: 5), hasMention: true, threadRootID: nil, kind: .message)
+        let threadReply = ActivityItem(
+            id: "t1", roomID: "!act:example.org", eventID: "$reply-6", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Reply",
+            timestamp: Date(timeIntervalSince1970: 6), hasMention: false, threadRootID: "$root", kind: .message)
+        let rootSelf = ActivityItem(
+            id: "r0", roomID: "!act:example.org", eventID: "$root", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Root",
+            timestamp: Date(timeIntervalSince1970: 7), hasMention: false, threadRootID: "$root", kind: .message)
+
+        await matrix.acknowledgeSeenActivity([mention, threadReply, rootSelf]).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
+        #expect(threadTimeline.writes.all == ["read:$reply-6"])
+
+        // Once a newer receipt already covers these items, acknowledging them again must not move receipts backwards.
+        room.receipts = [
+            .main: UserReceipt(eventId: "$newer-read", receipt: Receipt(timestamp: 9_000)),
+            .thread(threadRootEventId: "$root"): UserReceipt(
+                eventId: "$newer-read", receipt: Receipt(timestamp: 9_000)),
+        ]
+        await matrix.acknowledgeSeenActivity([mention, threadReply], retries: []).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
+        #expect(threadTimeline.writes.all == ["read:$reply-6"])
+
+        // Undecrypted messages, manual unread holds, and unresolvable existing receipts must never send receipts.
+        let encryptedMsg = ChatMessage(
+            id: "$locked-10", roomID: "!act:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: ActivityService.encryptedPlaceholder, timestamp: Date(timeIntervalSince1970: 10),
+            kind: "m.room.encrypted")
+        matrix.messages = [encryptedMsg]
+        let lockedItem = ActivityItem(
+            id: "enc-10", roomID: "!act:example.org", eventID: "$locked-10", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Decrypted preview",
+            timestamp: Date(timeIntervalSince1970: 10), hasMention: true, threadRootID: nil, kind: .message)
+        room.receipts = [:]
+        await matrix.acknowledgeSeenActivity([lockedItem], retries: []).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
+
+        let laterMention = ActivityItem(
+            id: "m-11", roomID: "!act:example.org", eventID: "$mention-11", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "@me again",
+            timestamp: Date(timeIntervalSince1970: 11), hasMention: true, threadRootID: nil, kind: .message)
+        // Blocked by manual unread hold (`canSend == false`).
+        await matrix.acknowledgeSeenActivity([laterMention], retries: [], canSend: { false }).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
+
+        // Fail closed when an existing receipt points at an event whose timestamp cannot be resolved.
+        room.receipts = [.main: UserReceipt(eventId: "$missing-ts", receipt: Receipt(timestamp: 1_000))]
+        await matrix.acknowledgeSeenActivity([laterMention], retries: []).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
+
+        // Edit-mentions do not send targeted receipts that would skip intervening unread messages.
+        room.receipts = [:]
+        let editMention = ActivityItem(
+            id: "edit-12", roomID: "!act:example.org", eventID: "$mention-5", receiptEventID: "$edit-12",
+            roomName: "Act", senderID: "@alice:example.org", senderName: "Alice", body: "@me",
+            timestamp: Date(timeIntervalSince1970: 12), hasMention: true, threadRootID: nil, kind: .message)
+        await matrix.acknowledgeSeenActivity([editMention], retries: []).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
+
+        // Two messages in the same millisecond advance to the later one in timeline order, even if the Activity item's
+        // cached body is still the encrypted placeholder once the timeline row has decrypted.
+        let sameMsA = ChatMessage(
+            id: "$same-A", roomID: "!act:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "First", timestamp: Date(timeIntervalSince1970: 15))
+        let sameMsB = ChatMessage(
+            id: "$same-B", roomID: "!act:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "Second", timestamp: Date(timeIntervalSince1970: 15))
+        matrix.messages = [sameMsA, sameMsB]
+        let itemA = ActivityItem(
+            id: "a", roomID: "!act:example.org", eventID: "$same-A", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "First",
+            timestamp: Date(timeIntervalSince1970: 15), hasMention: true, threadRootID: nil, kind: .message)
+        let itemB = ActivityItem(
+            id: "b", roomID: "!act:example.org", eventID: "$same-B", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: ActivityService.encryptedPlaceholder,
+            timestamp: Date(timeIntervalSince1970: 15), hasMention: true, threadRootID: nil, kind: .message)
+        await matrix.acknowledgeSeenActivity([itemA, itemB], retries: []).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5", "read:$same-B"])
+    }
 }

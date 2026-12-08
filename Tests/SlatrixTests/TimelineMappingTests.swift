@@ -84,7 +84,7 @@ struct TimelineMappingTests {
             message.lastReply
                 == ThreadReply(
                     senderID: "@julia:example.org", senderName: "Julia", avatarURL: "mxc://example.org/julia",
-                    timestamp: Date(timeIntervalSince1970: 1_800_000_000)))
+                    timestamp: Date(timeIntervalSince1970: 1_800_000_000), eventID: "$last"))
     }
 
     // capability: message.image

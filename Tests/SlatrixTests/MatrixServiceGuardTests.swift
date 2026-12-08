@@ -36,6 +36,15 @@ struct HomeserverAndSessionTests {
         #expect(shown == "Couldn’t send the file. It’s still attached, so send again.")
     }
 
+    @Test("Request timeouts report a connection problem rather than a generic failure")
+    func safeErrorMapsTimeouts() {
+        #expect(
+            MatrixService.safeError(URLError(.timedOut)) == "Can’t reach the server. Check your connection.")
+        #expect(
+            MatrixService.safeError(ClientError.Generic(msg: "Http(Reqwest(TimedOut))", details: nil))
+                == "Can’t reach the server. Check your connection.")
+    }
+
     @Test(
         "Only an unknown-token error ends the local session; network and permission errors keep it",
         arguments: [

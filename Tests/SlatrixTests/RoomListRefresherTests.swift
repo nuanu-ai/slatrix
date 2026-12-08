@@ -305,4 +305,62 @@ extension RoomListRefresherTests {
         refresher.attach(FakeClient(rooms: []))
         #expect(!refresher.loaded)
     }
+
+    // capability: home.unread-badges
+    @Test("Non-message notifications such as thread edits never bold a read channel or inflate a DM badge")
+    func nonMessageNotificationsNeverBoldReadChannel() async {
+        var channelInfo = roomInfo(id: "!edits:example.org", name: "Immunity AI")
+        channelInfo.numUnreadMessages = 0
+        channelInfo.numUnreadNotifications = 2
+        channelInfo.numUnreadMentions = 0
+
+        var dmInfo = roomInfo(id: "!dm:example.org", name: "Alex", isDirect: true)
+        dmInfo.numUnreadMessages = 1
+        dmInfo.numUnreadNotifications = 4
+        dmInfo.numUnreadMentions = 0
+
+        var mentionEditInfo = roomInfo(id: "!mention:example.org", name: "Design")
+        mentionEditInfo.numUnreadMessages = 0
+        mentionEditInfo.numUnreadNotifications = 1
+        mentionEditInfo.numUnreadMentions = 1
+
+        let refresher = RoomListRefresher()
+        refresher.attach(FakeClient(rooms: [FakeRoom(channelInfo), FakeRoom(dmInfo), FakeRoom(mentionEditInfo)]))
+        refresher.request()
+        #expect(await eventually { refresher.rooms.count == 3 })
+
+        let byID = Dictionary(uniqueKeysWithValues: refresher.rooms.map { ($0.id, $0) })
+        let channel = byID["!edits:example.org"]!
+        let dm = byID["!dm:example.org"]!
+        let mentionEdit = byID["!mention:example.org"]!
+        #expect(channel.unread == 0 && UnreadBadge(channel) == .none)
+        #expect(dm.unread == 1 && UnreadBadge(dm) == .count("1"))
+        #expect(mentionEdit.mentions == 1 && UnreadBadge(mentionEdit) == .count("1"))
+    }
+
+    // capability: activity.feed
+    @Test("Unread channels load their newest message timestamp for Activity recency while read channels skip it")
+    func unreadChannelCarriesLatestTimestamp() async {
+        var unreadChannelInfo = roomInfo(id: "!unread-ch:example.org", name: "Zulu")
+        unreadChannelInfo.numUnreadMessages = 1
+        unreadChannelInfo.numUnreadNotifications = 1
+        let unreadChannel = FakeRoom(unreadChannelInfo)
+        unreadChannel.latest = .remote(
+            timestamp: 5_000, sender: "@alice:example.org", isOwn: false, profile: .unavailable,
+            content: text("Newest channel post"))
+
+        let readChannel = FakeRoom(roomInfo(id: "!read-ch:example.org", name: "Alpha"))
+        readChannel.latest = .remote(
+            timestamp: 9_000, sender: "@alice:example.org", isOwn: false, profile: .unavailable,
+            content: text("Already read"))
+
+        let refresher = RoomListRefresher()
+        refresher.attach(FakeClient(rooms: [unreadChannel, readChannel]))
+        refresher.request()
+        #expect(await eventually { refresher.rooms.count == 2 })
+
+        let byID = Dictionary(uniqueKeysWithValues: refresher.rooms.map { ($0.id, $0) })
+        #expect(byID["!unread-ch:example.org"]?.latest?.timestamp == Date(timeIntervalSince1970: 5))
+        #expect(byID["!read-ch:example.org"]?.latest == nil)
+    }
 }

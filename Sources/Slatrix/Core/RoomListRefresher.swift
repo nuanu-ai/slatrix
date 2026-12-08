@@ -279,7 +279,11 @@ final class RoomListRefresher {
             }
             let isEncrypted = await room.isEncrypted()
             // A room's info changes with its newest event, so this pass sees each new one.
-            let latest = info.isDirect ? MatrixMapping.latestMessage(await room.latestEvent()) : nil
+            let wantsLatest =
+                info.isDirect
+                || (info.membership == .joined && !info.isSpace
+                    && (info.isMarkedUnread || info.numUnreadMessages > 0 || info.numUnreadMentions > 0))
+            let latest = wantsLatest ? MatrixMapping.latestMessage(await room.latestEvent()) : nil
             if let knownParents {
                 return .listed(info, isEncrypted: isEncrypted, parents: knownParents, latest: latest)
             }
@@ -313,13 +317,17 @@ final class RoomListRefresher {
             case .invite, .knock, .private: true
             default: false
             }
+        // Cap client-computed notifications at unread messages: under All messages, the SDK counts non-message
+        // events (like edits, including edits in threads) in `numUnreadNotifications` with zero unread messages.
+        let unreadMessages = Int(info.numUnreadMessages)
+        let unreadNotifications = min(Int(info.numUnreadNotifications), unreadMessages)
         return .room(
             ChatRoom(
                 id: info.id, name: info.displayName ?? info.id, topic: info.topic ?? "",
                 isDirect: info.isDirect,
                 partnerID: info.isDirect && info.heroes.count == 1 ? info.heroes[0].userId : nil,
                 isEncrypted: isEncrypted, isPrivate: isPrivate,
-                unread: Int(info.numUnreadNotifications), unreadMessages: Int(info.numUnreadMessages),
+                unread: unreadNotifications, unreadMessages: unreadMessages,
                 isMarkedUnread: info.isMarkedUnread, mentions: Int(info.numUnreadMentions),
                 favorite: info.isFavourite, muted: info.cachedUserDefinedNotificationMode == .mute,
                 memberCount: Int(info.activeMembersCount), spaceIDs: ancestors.sorted(),

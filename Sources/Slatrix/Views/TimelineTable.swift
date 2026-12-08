@@ -48,6 +48,8 @@ struct TimelineMessageEntry: Hashable {
     var seenBy: [String]? = nil
     /// The reader collapsed this message's image or video.
     var mediaCollapsed = false
+    /// This message starts a thread with replies newer than the reader's receipt.
+    var unreadReplies = false
 }
 
 /// Isolated pin-permission state read only by the active hover toolbar and menus, never by resting rows.
@@ -1754,7 +1756,8 @@ struct TimelineRow: View, Equatable {
                     message: message, grouped: row.grouped, followsAttachment: row.followsAttachment,
                     isThread: context.isThread,
                     own: own, highlighted: row.highlighted, isSaved: row.saved,
-                    isPinned: row.pinned, sendFailure: row.sendFailure, sendWaitStatus: row.sendWaitStatus,
+                    isPinned: row.pinned, hasUnreadReplies: row.unreadReplies, sendFailure: row.sendFailure,
+                    sendWaitStatus: row.sendWaitStatus,
                     sendBusy: row.sendBusy, hovered: hovered,
                     timeLabel: row.time,
                     seen: row.seenBy.map { readers in

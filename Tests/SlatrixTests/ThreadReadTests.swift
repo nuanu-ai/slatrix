@@ -1,4 +1,5 @@
 import Foundation
+import MatrixRustSDK
 import Testing
 
 @testable import Slatrix
@@ -46,6 +47,120 @@ struct ThreadReadPolicyTests {
         var context = Self.visible
         reason.apply(to: &context)
         #expect(ThreadReadPolicy.target(context) == nil)
+    }
+
+    // capability: thread.read-state
+    @Test("A thread summary bar is unread only when another person replied after stored receipts and local reads")
+    func summaryUnreadPolicy() {
+        let me = "@reader:example.org"
+        let reply = ThreadReply(
+            senderID: "@alice:example.org", senderName: "Alice", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 5))
+        let ownReply = ThreadReply(
+            senderID: me, senderName: "Reader", avatarURL: nil, timestamp: Date(timeIntervalSince1970: 5))
+        #expect(
+            !ThreadReadPolicy.isSummaryUnread(
+                lastReply: nil, ownUserID: me, threadReceiptMs: nil, unthreadedReceiptMs: nil))
+        #expect(
+            !ThreadReadPolicy.isSummaryUnread(
+                lastReply: ownReply, ownUserID: me, threadReceiptMs: nil, unthreadedReceiptMs: nil))
+        #expect(
+            ThreadReadPolicy.isSummaryUnread(
+                lastReply: reply, ownUserID: me, threadReceiptMs: nil, unthreadedReceiptMs: nil))
+        #expect(
+            ThreadReadPolicy.isSummaryUnread(
+                lastReply: reply, ownUserID: me, threadReceiptMs: 4_000, unthreadedReceiptMs: 3_000))
+        #expect(
+            !ThreadReadPolicy.isSummaryUnread(
+                lastReply: reply, ownUserID: me, threadReceiptMs: 5_000, unthreadedReceiptMs: nil))
+        #expect(
+            !ThreadReadPolicy.isSummaryUnread(
+                lastReply: reply, ownUserID: me, threadReceiptMs: 4_000, unthreadedReceiptMs: 6_000))
+        #expect(
+            !ThreadReadPolicy.isSummaryUnread(
+                lastReply: reply, ownUserID: me, threadReceiptMs: nil, unthreadedReceiptMs: nil,
+                locallyReadAt: Date(timeIntervalSince1970: 5)))
+        #expect(
+            ThreadReadPolicy.isSummaryUnread(
+                lastReply: reply, ownUserID: me, threadReceiptMs: nil, unthreadedReceiptMs: nil,
+                locallyReadAt: Date(timeIntervalSince1970: 4)))
+
+        // Event-ID matching distinguishes same-millisecond replies and clears exact matches when lookup fails.
+        let replyA = ThreadReply(
+            senderID: "@alice:example.org", senderName: "Alice", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 5), eventID: "$rA")
+        let replyB = ThreadReply(
+            senderID: "@alice:example.org", senderName: "Alice", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 5), eventID: "$rB")
+        #expect(
+            !ThreadReadPolicy.isSummaryUnread(
+                lastReply: replyA, ownUserID: me, threadReceiptMs: nil, unthreadedReceiptMs: nil,
+                receiptEventIDs: ["$rA"]))
+        #expect(
+            ThreadReadPolicy.isSummaryUnread(
+                lastReply: replyB, ownUserID: me, threadReceiptMs: 5_000, unthreadedReceiptMs: nil,
+                receiptEventIDs: ["$rA"]))
+    }
+
+    // capability: threads.feed
+    @Test("The sidebar Threads indicator follows workspace scope, mute state, and every thread unread source")
+    func sidebarThreadsUnreadIndicator() {
+        var roomA = ChatRoom(id: "!a:example.org", name: "Alpha")
+        roomA.spaceIDs = ["!space-1"]
+        var roomB = ChatRoom(id: "!b:example.org", name: "Beta")
+        roomB.spaceIDs = ["!space-2"]
+        var muted = ChatRoom(id: "!m:example.org", name: "Muted", muted: true)
+        muted.spaceIDs = ["!space-1"]
+        let rooms = [roomA, roomB, muted]
+
+        let replyOtherSpace = ActivityItem(
+            id: "other", roomID: "!b:example.org", eventID: "$r1", roomName: "Beta",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Reply",
+            timestamp: Date(timeIntervalSince1970: 1), hasMention: false, threadRootID: "$root", kind: .message)
+        let replyMuted = ActivityItem(
+            id: "muted", roomID: "!m:example.org", eventID: "$r2", roomName: "Muted",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Reply",
+            timestamp: Date(timeIntervalSince1970: 2), hasMention: false, threadRootID: "$root", kind: .message)
+        let mentionMuted = ActivityItem(
+            id: "muted-mention", roomID: "!m:example.org", eventID: "$r3", roomName: "Muted",
+            senderID: "@alice:example.org", senderName: "Alice", body: "@me",
+            timestamp: Date(timeIntervalSince1970: 3), hasMention: true, threadRootID: "$root", kind: .message)
+        let replyA = ActivityItem(
+            id: "a-reply", roomID: "!a:example.org", eventID: "$r4", roomName: "Alpha",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Hi",
+            timestamp: Date(timeIntervalSince1970: 4), hasMention: false, threadRootID: "$root", kind: .message)
+
+        // Unread threads in another space or muted rooms without mentions stay quiet.
+        #expect(
+            !ThreadUnreadIndicator.hasUnreadThreads(
+                workspaceID: "!space-1", rooms: rooms, activityItems: [replyOtherSpace, replyMuted],
+                threadFeedUnreadRooms: ["!b:example.org", "!m:example.org"], openRoomID: "!m:example.org",
+                openUnreadThreadRootIDs: ["$root"]))
+        // An in-workspace activity reply lights Threads up until opened.
+        #expect(
+            ThreadUnreadIndicator.hasUnreadThreads(
+                workspaceID: "!space-1", rooms: rooms, activityItems: [replyA], threadFeedUnreadRooms: [],
+                openRoomID: nil, openUnreadThreadRootIDs: []))
+        var openedA = replyA
+        openedA.opened = true
+        #expect(
+            !ThreadUnreadIndicator.hasUnreadThreads(
+                workspaceID: "!space-1", rooms: rooms, activityItems: [openedA], threadFeedUnreadRooms: [],
+                openRoomID: nil, openUnreadThreadRootIDs: []))
+        // A mention inside a muted room's thread still lights Threads up.
+        #expect(
+            ThreadUnreadIndicator.hasUnreadThreads(
+                workspaceID: "!space-1", rooms: rooms, activityItems: [mentionMuted], threadFeedUnreadRooms: [],
+                openRoomID: nil, openUnreadThreadRootIDs: []))
+        // Cached thread feed unread rooms and open-room unread summaries each light Threads up.
+        #expect(
+            ThreadUnreadIndicator.hasUnreadThreads(
+                workspaceID: "!space-1", rooms: rooms, activityItems: [], threadFeedUnreadRooms: ["!a:example.org"],
+                openRoomID: nil, openUnreadThreadRootIDs: []))
+        #expect(
+            ThreadUnreadIndicator.hasUnreadThreads(
+                workspaceID: "!space-1", rooms: rooms, activityItems: [], threadFeedUnreadRooms: [],
+                openRoomID: "!a:example.org", openUnreadThreadRootIDs: ["$root"]))
     }
 }
 
@@ -409,5 +524,94 @@ struct ThreadReadTests {
         #expect(f.service.activity.items.first { $0.id == "newer-reply" }?.opened == false)
         #expect(f.service.activity.items.first { $0.id == "other-thread-reply" }?.opened == false)
         #expect(ActivityBadge.count(rooms: [], items: f.service.activity.items) == 2)
+    }
+
+    // capability: thread.read-state
+    @Test(
+        "A thread with no remote reply from anyone else sends no threaded read receipt on the root",
+        arguments: [false, true])
+    func rootOnlyOrOwnRepliesOnlySendNoThreadReceipt(hasOwnReply: Bool) async throws {
+        let f = fixture()
+        let root = f.message(f.rootID, sender: "@alice:example.org")
+        var items = [root]
+        if hasOwnReply {
+            items.append(f.message("$mine", inThread: true, sender: "@reader:example.org"))
+        }
+        f.service.threadMessages = items
+        let latestID = try #require(items.last?.eventID)
+        let target = ThreadReadReceiptTarget(identity: try #require(f.service.threadReadIdentity), eventID: latestID)
+        await #expect(throws: CancellationError.self) {
+            try await f.service.markVisibleThreadRead(target, retries: [], isVisible: { true })
+        }
+        #expect(f.thread.writes.all.isEmpty)
+    }
+
+    // capability: thread.read-state
+    @Test("Open room thread summaries reflect stored thread receipts and clear immediately once read")
+    func openRoomUnreadThreadRootsTrackReceiptsAndClearOnRead() async throws {
+        let room = FakeOpenRoom("!threads:example.org", cached: [])
+        room.eventTimestamps = ["$read-reply": 2_000]
+        room.receipts = [
+            .thread(threadRootEventId: "$t1"): UserReceipt(
+                eventId: "$read-reply", receipt: Receipt(timestamp: 2_000))
+        ]
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@reader:example.org", name: "Reader"))
+        matrix.rooms = [ChatRoom(id: "!threads:example.org", name: "Threads")]
+        matrix.selectedRoomID = "!threads:example.org"
+
+        var readRoot = ChatMessage(
+            id: "$t1", roomID: "!threads:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "Already read", timestamp: Date(timeIntervalSince1970: 1))
+        readRoot.replyCount = 1
+        readRoot.lastReply = ThreadReply(
+            senderID: "@alice:example.org", senderName: "Alice", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 2))
+
+        var unreadRoot = ChatMessage(
+            id: "$t2", roomID: "!threads:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "Unread thread", timestamp: Date(timeIntervalSince1970: 1))
+        unreadRoot.replyCount = 1
+        unreadRoot.lastReply = ThreadReply(
+            senderID: "@alice:example.org", senderName: "Alice", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 3))
+
+        var ownReplyRoot = ChatMessage(
+            id: "$t3", roomID: "!threads:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "Own latest reply", timestamp: Date(timeIntervalSince1970: 1))
+        ownReplyRoot.replyCount = 1
+        ownReplyRoot.lastReply = ThreadReply(
+            senderID: "@reader:example.org", senderName: "Reader", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 4))
+
+        // A receipt whose event lookup fails must not use client receipt wall-clock time to hide a newer reply.
+        room.receipts[.thread(threadRootEventId: "$t4")] = UserReceipt(
+            eventId: "$earlier-unresolvable", receipt: Receipt(timestamp: 99_000))
+        var unresolvableReceiptRoot = ChatMessage(
+            id: "$t4", roomID: "!threads:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "Unresolvable earlier receipt", timestamp: Date(timeIntervalSince1970: 1))
+        unresolvableReceiptRoot.replyCount = 2
+        unresolvableReceiptRoot.lastReply = ThreadReply(
+            senderID: "@alice:example.org", senderName: "Alice", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 5), eventID: "$newer-reply")
+
+        matrix.messages = [readRoot, unreadRoot, ownReplyRoot, unresolvableReceiptRoot]
+        #expect(await eventually { matrix.unreadThreadRootIDs == ["$t2", "$t4"] })
+
+        // Reading `$t2` clears its unread indicator immediately, before sync echoes the receipt back.
+        let reply = ChatMessage(
+            id: "$r2", roomID: "!threads:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "New reply", timestamp: Date(timeIntervalSince1970: 3), threadRootID: "$t2")
+        let timeline = ActionTimeline()
+        matrix.threadMessages = [unreadRoot, reply]
+        matrix.configureThreadReadForChecks(
+            client: FakeClient(rooms: [room]), main: timeline, thread: timeline, rootID: "$t2",
+            sessionID: matrix.notificationSessionID, selectionID: matrix.timelineSelectionID,
+            threadID: UUID(), ready: true)
+        let target = ThreadReadReceiptTarget(identity: try #require(matrix.threadReadIdentity), eventID: "$r2")
+        try await matrix.markVisibleThreadRead(target, retries: [], isVisible: { true })
+        #expect(matrix.unreadThreadRootIDs == ["$t4"])
     }
 }

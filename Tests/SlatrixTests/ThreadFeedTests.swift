@@ -115,11 +115,13 @@ struct ThreadFeedMappingTests {
 }
 
 private final class NotificationEvent: TimelineEvent, @unchecked Sendable {
+    var id = "$notification"
     var sender = "@alice:example.org"
+    var timestampMs: UInt64 = 1_000
     var value: TimelineEventContent?
-    override func eventId() -> String { "$notification" }
+    override func eventId() -> String { id }
     override func senderId() -> String { sender }
-    override func timestamp() -> UInt64 { 1_000 }
+    override func timestamp() -> UInt64 { timestampMs }
     override func threadRootEventId() -> String? { "$thread" }
     override func content() throws -> TimelineEventContent {
         value
@@ -214,6 +216,297 @@ struct ActivityTests {
         }
         #expect(activity.receive(notification(event), roomID: room.id, ownUserID: me) == nil)
         #expect(activity.items.isEmpty)
+    }
+
+    // capability: activity.feed
+    @Test(
+        "Plain edits stay out of Activity while edits adding a mention keep the original jump target and edit receipt"
+    )
+    func editEventsIgnoredUnlessMentioning() {
+        var plainEdit = notification(NotificationEvent(noHandle: .init()), actions: [.notify])
+        plainEdit.hasMention = false
+        plainEdit.rawEvent = """
+            {"type":"m.room.message","content":{"body":"* edited","m.relates_to":{"rel_type":"m.replace","event_id":"$orig"}}}
+            """
+        #expect(activity.receive(plainEdit, roomID: room.id, ownUserID: me) == nil)
+        #expect(activity.items.isEmpty)
+
+        let editEvent = NotificationEvent(noHandle: .init())
+        editEvent.id = "$edit-mention"
+        editEvent.timestampMs = 5_000
+        var mentionEdit = notification(editEvent, actions: [.notify])
+        mentionEdit.hasMention = true
+        mentionEdit.rawEvent = """
+            {"type":"m.room.message","content":{"body":"* @me ping","m.new_content":{"msgtype":"m.text","body":"@me ping"},"m.relates_to":{"rel_type":"m.replace","event_id":"$orig"}}}
+            """
+        let kept = activity.receive(mentionEdit, roomID: room.id, ownUserID: me)
+        #expect(kept?.eventID == "$orig")
+        #expect(kept?.receiptEventID == "$edit-mention")
+        #expect(kept?.hasMention == true)
+        #expect(kept?.body == "@me ping")
+        // An older receipt on `$orig` must not clear a newer mention introduced by `$edit-mention`.
+        if let kept {
+            #expect(!ActivityBadge.isCoveredByReceipt(kept, receiptEventID: "$orig", receiptTimestampMs: 1_000))
+            #expect(ActivityBadge.isCoveredByReceipt(kept, receiptEventID: "$edit-mention", receiptTimestampMs: nil))
+        }
+    }
+
+    // capability: activity.feed
+    @Test(
+        "Live notification hasMention is authoritative, backfill never consumes live alerts, and redactions stay gone"
+    )
+    func liveMentionBackfillAndRedactionGuards() {
+        // Plain-text MXID with SDK `hasMention == false` must not become a self-mention.
+        let literalEvent = NotificationEvent(noHandle: .init())
+        literalEvent.id = "$literal"
+        literalEvent.value = .messageLike(
+            content: .roomMessage(
+                messageType: .text(content: TextMessageContent(body: "Talking about \(me)", formatted: nil)),
+                inReplyToEventId: nil))
+        var literalNote = notification(literalEvent, actions: [.notify])
+        literalNote.hasMention = false
+        let literalItem = activity.receive(literalNote, roomID: room.id, ownUserID: me)
+        #expect(literalItem?.hasMention == false)
+
+        // Backfilling an item first must not swallow the subsequent live SDK notification for the same event.
+        let liveEvent = NotificationEvent(noHandle: .init())
+        liveEvent.id = "$race-1"
+        let backfilled = ActivityItem(
+            id: ActivityService.key(roomID: room.id, eventID: "$race-1"), roomID: room.id, eventID: "$race-1",
+            roomName: "One", senderID: "@alice:example.org", senderName: "Alice", body: "Hello",
+            timestamp: Date(timeIntervalSince1970: 1), hasMention: true, threadRootID: nil, kind: .message,
+            allowsNativeNotification: false)
+        #expect(activity.recordBackfilled(backfilled))
+        let liveReceived = activity.receive(notification(liveEvent, actions: [.notify]), roomID: room.id, ownUserID: me)
+        #expect(liveReceived?.allowsNativeNotification == true)
+        #expect(activity.receive(notification(liveEvent, actions: [.notify]), roomID: room.id, ownUserID: me) == nil)
+
+        // Removing a key before an in-flight backfill finishes prevents resurrection.
+        let goneKey = ActivityService.key(roomID: room.id, eventID: "$deleted-1")
+        activity.remove([goneKey])
+        let staleCopy = ActivityItem(
+            id: goneKey, roomID: room.id, eventID: "$deleted-1", roomName: "One",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Deleted text",
+            timestamp: Date(timeIntervalSince1970: 2), hasMention: false, threadRootID: nil, kind: .message,
+            allowsNativeNotification: false)
+        #expect(!activity.recordBackfilled(staleCopy))
+        #expect(!activity.items.contains { $0.id == goneKey })
+    }
+
+    // capability: activity.feed
+    @Test(
+        "Server /notifications payloads parse thread roots, highlights, reactions, and pagination while skipping invalid timestamps, plain edits, and redactions"
+    )
+    func parsesServerNotificationsPayload() throws {
+        let json = """
+            {
+              "next_token": "tok-2",
+              "notifications": [
+                {
+                  "actions": ["notify", {"set_tweak": "highlight"}],
+                  "read": false,
+                  "room_id": "!imm:example.org",
+                  "ts": 5000,
+                  "event": {
+                    "event_id": "$thread-reply",
+                    "room_id": "!imm:example.org",
+                    "sender": "@alice:example.org",
+                    "origin_server_ts": 5000,
+                    "type": "m.room.message",
+                    "content": {
+                      "msgtype": "m.text",
+                      "body": "Check this thread",
+                      "m.relates_to": {"rel_type": "m.thread", "event_id": "$root-1"}
+                    }
+                  }
+                },
+                {
+                  "actions": ["notify", {"set_tweak": "highlight", "value": false}],
+                  "read": true,
+                  "room_id": "!imm:example.org",
+                  "ts": 4000,
+                  "event": {
+                    "event_id": "$enc-1",
+                    "room_id": "!imm:example.org",
+                    "sender": "@bob:example.org",
+                    "origin_server_ts": 4000,
+                    "type": "m.room.encrypted",
+                    "content": {}
+                  }
+                },
+                {
+                  "actions": ["notify"],
+                  "read": false,
+                  "room_id": "!imm:example.org",
+                  "ts": 3500,
+                  "event": {
+                    "event_id": "$react-1",
+                    "room_id": "!imm:example.org",
+                    "sender": "@alice:example.org",
+                    "origin_server_ts": 3500,
+                    "type": "m.reaction",
+                    "content": {
+                      "m.relates_to": {"rel_type": "m.annotation", "event_id": "$root-1", "key": "👍"}
+                    }
+                  }
+                },
+                {
+                  "actions": ["notify", {"set_tweak": "highlight"}],
+                  "read": false,
+                  "room_id": "!imm:example.org",
+                  "ts": 3200,
+                  "event": {
+                    "event_id": "$edit-hl",
+                    "room_id": "!imm:example.org",
+                    "sender": "@alice:example.org",
+                    "origin_server_ts": 3200,
+                    "type": "m.room.message",
+                    "content": {
+                      "body": "* @me check",
+                      "m.new_content": {"msgtype": "m.text", "body": "@me check"},
+                      "m.relates_to": {"rel_type": "m.replace", "event_id": "$root-1"}
+                    }
+                  }
+                },
+                {
+                  "actions": ["notify"],
+                  "read": false,
+                  "room_id": "!imm:example.org",
+                  "ts": 3000,
+                  "event": {
+                    "event_id": "$edit-plain",
+                    "room_id": "!imm:example.org",
+                    "sender": "@alice:example.org",
+                    "origin_server_ts": 3000,
+                    "type": "m.room.message",
+                    "content": {
+                      "body": "* fixed typo",
+                      "m.relates_to": {"rel_type": "m.replace", "event_id": "$root-1"}
+                    }
+                  }
+                },
+                {
+                  "actions": ["notify"],
+                  "read": false,
+                  "room_id": "!imm:example.org",
+                  "ts": -5,
+                  "event": {
+                    "event_id": "$bad-ts",
+                    "room_id": "!imm:example.org",
+                    "sender": "@alice:example.org",
+                    "origin_server_ts": -5,
+                    "type": "m.room.message",
+                    "content": {"msgtype": "m.text", "body": "Bad timestamp"}
+                  }
+                },
+                {
+                  "actions": ["notify"],
+                  "read": false,
+                  "room_id": "!imm:example.org",
+                  "ts": 2000,
+                  "event": {
+                    "event_id": "$redacted-1",
+                    "room_id": "!imm:example.org",
+                    "sender": "@alice:example.org",
+                    "origin_server_ts": 2000,
+                    "type": "m.room.message",
+                    "content": {},
+                    "unsigned": {"redacted_because": {"event_id": "$del"}}
+                  }
+                }
+              ]
+            }
+            """
+        let page = ActivityService.parseServerNotificationsPage(Data(json.utf8))
+        #expect(page.nextToken == "tok-2")
+        let parsed = page.entries
+        #expect(parsed.count == 4)
+        #expect(parsed[0].eventID == "$thread-reply" && parsed[0].threadRootID == "$root-1" && parsed[0].hasHighlight)
+        #expect(!parsed[0].read)
+        #expect(parsed[1].eventID == "$enc-1" && !parsed[1].hasHighlight && parsed[1].read)
+        #expect(
+            parsed[2].eventID == "$react-1" && parsed[2].reactionTargetID == "$root-1"
+                && parsed[2].reactionKey == "👍")
+        #expect(
+            parsed[3].eventID == "$edit-hl" && parsed[3].editedEventID == "$root-1" && parsed[3].body == "@me check")
+    }
+
+    // capability: activity.feed
+    @Test("Backfilling server notifications hydrates encrypted thread replies and reconciles stored receipts")
+    func ingestsEncryptedServerNotificationsWithoutNativeBanners() async {
+        let openRoom = FakeOpenRoom("!imm:example.org", cached: [])
+        openRoom.threadRoots = ["$enc-reply": "$root-1"]
+        openRoom.eventTimestamps = ["$enc-reply": 5_000]
+        openRoom.receipts = [
+            .thread(threadRootEventId: "$root-1"): UserReceipt(
+                eventId: "$enc-reply", receipt: Receipt(timestamp: 5_000))
+        ]
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [openRoom]), roomList: FakeRoomListService(),
+            user: ChatUser(id: me, name: "Me"))
+        matrix.rooms = [ChatRoom(id: "!imm:example.org", name: "Immunity AI")]
+
+        let entries = [
+            ServerNotificationEntry(
+                eventID: "$enc-reply", roomID: "!imm:example.org", senderID: "@alice:example.org",
+                eventType: "m.room.encrypted", timestampMs: 5_000, read: false, hasHighlight: false),
+            ServerNotificationEntry(
+                eventID: "$plain-reply", roomID: "!imm:example.org", senderID: "@bob:example.org",
+                eventType: "m.room.message", timestampMs: 6_000, read: false, hasHighlight: true,
+                body: "@me please check", threadRootID: "$root-2"),
+            ServerNotificationEntry(
+                eventID: "$own-msg", roomID: "!imm:example.org", senderID: me,
+                eventType: "m.room.message", timestampMs: 7_000, read: false, hasHighlight: false,
+                body: "My own"),
+        ]
+        await matrix.ingestServerNotifications(entries)
+
+        #expect(matrix.activity.items.count == 2)
+        #expect(matrix.activity.items.allSatisfy { !$0.allowsNativeNotification })
+        let decrypted = matrix.activity.items.first { $0.eventID == "$enc-reply" }
+        #expect(decrypted?.threadRootID == "$root-1" && decrypted?.roomName == "Immunity AI")
+        let plain = matrix.activity.items.first { $0.eventID == "$plain-reply" }
+        #expect(plain?.hasMention == true && plain?.threadRootID == "$root-2")
+        // Stored thread receipt on `$root-1` reconciles `$enc-reply` to opened.
+        #expect(await eventually { matrix.activity.items.first { $0.eventID == "$enc-reply" }?.opened == true })
+        #expect(matrix.activity.items.first { $0.eventID == "$plain-reply" }?.opened == false)
+
+        // A locked encrypted placeholder upgrades in place when a later backfill decrypts it.
+        let placeholder = ActivityItem(
+            id: ActivityService.key(roomID: "!imm:example.org", eventID: "$late-decrypt"),
+            roomID: "!imm:example.org", eventID: "$late-decrypt", roomName: "Immunity AI",
+            senderID: "@alice:example.org", senderName: "Alice", body: ActivityService.encryptedPlaceholder,
+            timestamp: Date(timeIntervalSince1970: 8), hasMention: false, threadRootID: nil, kind: .message,
+            allowsNativeNotification: false)
+        #expect(matrix.activity.recordBackfilled(placeholder))
+        openRoom.eventTimestamps["$late-decrypt"] = 8_000
+        openRoom.eventBodies["$late-decrypt"] = "Now decrypted"
+        await matrix.ingestServerNotifications([
+            ServerNotificationEntry(
+                eventID: "$late-decrypt", roomID: "!imm:example.org", senderID: "@alice:example.org",
+                eventType: "m.room.encrypted", timestampMs: 8_000, read: false, hasHighlight: false)
+        ])
+        #expect(matrix.activity.items.first { $0.eventID == "$late-decrypt" }?.body == "Now decrypted")
+
+        // Synapse's room-level `read: true` must not hide an unread thread reply without a thread receipt, and an
+        // edit-mention targeting a thread reply recovers its thread root from the edited reply.
+        openRoom.threadRoots["$orig-thread-reply"] = "$root-3"
+        openRoom.eventTimestamps["$orig-thread-reply"] = 8_500
+        openRoom.eventTimestamps["$edit-on-thread"] = 9_000
+        await matrix.ingestServerNotifications([
+            ServerNotificationEntry(
+                eventID: "$unread-thread-marked-read", roomID: "!imm:example.org", senderID: "@bob:example.org",
+                eventType: "m.room.message", timestampMs: 8_600, read: true, hasHighlight: false,
+                body: "Unread in another thread", threadRootID: "$root-4"),
+            ServerNotificationEntry(
+                eventID: "$edit-on-thread", roomID: "!imm:example.org", senderID: "@alice:example.org",
+                eventType: "m.room.message", timestampMs: 9_000, read: false, hasHighlight: true,
+                body: "@me in thread", editedEventID: "$orig-thread-reply"),
+        ])
+        #expect(matrix.activity.items.first { $0.eventID == "$unread-thread-marked-read" }?.opened == false)
+        let threadEdit = matrix.activity.items.first { $0.receiptEventID == "$edit-on-thread" }
+        #expect(threadEdit?.eventID == "$orig-thread-reply" && threadEdit?.threadRootID == "$root-3")
     }
 
     @Test(
@@ -692,5 +985,56 @@ struct ThreadFeedDiscoveryTests {
         await feed.loadOlder()
         #expect(!feed.hasOlderThreads)
         #expect(pagedList.pages.all.count == 2)
+    }
+
+    // capability: threads.feed
+    @Test("Unread thread rooms stay tracked after closing the feed and clear when marked read, synced, or reset")
+    func unreadRoomIDsSurviveCloseAndClearOnRead() async {
+        let me = "@me:example.org"
+        var dm = ChatRoom(id: "!dm:example.org", name: "Alex", isDirect: true)
+        dm.spaceIDs = []
+        let list = FakeThreadList([
+            ThreadListItem(
+                rootEvent: threadEvent("$root", timestamp: 1_000),
+                latestEvent: threadEvent("$reply", timestamp: 2_000, sender: "@alice:example.org"), numReplies: 1)
+        ])
+        let fakeDM = FakeThreadRoom(threads: list)
+        let client = FakeThreadClient(fakeDM)
+        // Open in All Workspaces (`nil`) so the DM thread caches unread there.
+        await feed.open(client: client, rooms: [dm], workspaceID: nil, ownUserID: me) { _ in }
+        #expect(feed.unreadRoomIDs == [dm.id])
+        feed.close()
+        #expect(feed.unreadRoomIDs == [dm.id])
+
+        // Reading the DM on another device while viewing a specific workspace clears the stale All Workspaces cache.
+        fakeDM.receipts[.thread(threadRootEventId: "$root")] = UserReceipt(
+            eventId: "$reply", receipt: Receipt(timestamp: 2_000))
+        await feed.open(client: client, rooms: [dm], workspaceID: "!ws-a:example.org", ownUserID: me) { _ in }
+        #expect(feed.unreadRoomIDs.isEmpty)
+        feed.close()
+        #expect(feed.unreadRoomIDs.isEmpty)
+
+        // When another workspace only loaded page 1 (`hasMore == true`), an older unread DM thread cached on page 2
+        // stays tracked instead of being wiped.
+        list.values = [
+            ThreadListItem(
+                rootEvent: threadEvent("$older-root", timestamp: 500),
+                latestEvent: threadEvent("$older-reply", timestamp: 600, sender: "@alice:example.org"), numReplies: 1)
+        ]
+        await feed.open(client: client, rooms: [dm], workspaceID: nil, ownUserID: me) { _ in }
+        #expect(feed.unreadRoomIDs == [dm.id])
+        feed.close()
+        list.values = [
+            ThreadListItem(
+                rootEvent: threadEvent("$root", timestamp: 1_000),
+                latestEvent: threadEvent("$reply", timestamp: 2_000, sender: "@alice:example.org"), numReplies: 1)
+        ]
+        list.remainingPages = 2
+        await feed.open(client: client, rooms: [dm], workspaceID: "!ws-a:example.org", ownUserID: me) { _ in }
+        #expect(feed.unreadRoomIDs == [dm.id])
+        feed.close()
+        #expect(feed.unreadRoomIDs == [dm.id])
+        feed.reset()
+        #expect(feed.unreadRoomIDs.isEmpty)
     }
 }

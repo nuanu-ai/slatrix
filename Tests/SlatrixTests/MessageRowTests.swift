@@ -431,21 +431,26 @@ struct MessageRowTests {
         let appearance = AppearanceStore()
         let reply = ThreadReply(
             senderID: "@bo:example.org", senderName: "Bo", timestamp: Date(timeIntervalSince1970: 1_800_000_000))
-        func size(hovering: Bool, offered: CGFloat) -> CGSize {
+        func size(hovering: Bool, unread: Bool = false, offered: CGFloat) -> CGSize {
             let host = NSHostingController(
                 rootView: ThreadRepliesBar(
-                    count: 3, lastReply: reply, avatar: AvatarView(name: "Bo", size: m.avatarSmall),
+                    count: 3, lastReply: reply, avatar: AvatarView(name: "Bo", size: m.avatarSmall), isUnread: unread,
                     prepare: {}, action: {}, hovering: hovering
                 ).environmentObject(appearance).environment(\.metrics, m))
             return host.sizeThatFits(in: CGSize(width: offered, height: 100))
         }
         let rest = size(hovering: false, offered: 700)
         let hovered = size(hovering: true, offered: 700)
+        let unread = size(hovering: false, unread: true, offered: 700)
         let narrow = size(hovering: false, offered: 170)
+        let narrowUnread = size(hovering: false, unread: true, offered: 170)
         #expect(rest.width <= ThreadRepliesBar.maxWidth + 1)
         #expect(hovered.width <= ThreadRepliesBar.maxWidth + 1)
+        #expect(unread.width <= ThreadRepliesBar.maxWidth + 1)
         #expect(abs(rest.width - hovered.width) < 0.5, "Hovering must not shrink the hit area under the pointer")
         #expect(abs(rest.height - hovered.height) < 0.5)
+        #expect(abs(rest.height - unread.height) < 0.5, "Unread dot must never change the row height")
+        #expect(abs(narrow.height - narrowUnread.height) < 0.5)
         #expect(rest.height >= 26 - 0.5)
         #expect(
             abs(narrow.height - rest.height) < 0.5,
