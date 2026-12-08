@@ -533,13 +533,18 @@ struct RootView: View {
                     // Nothing says when a message is deleted in a conversation that isn't open, so coming back asks.
                     matrix.recheckCopies()
                     matrix.reconcileActivityReceipts()
+                    matrix.refreshUnreadThreads(force: true)
                 }
             }
             .background(
                 ReadTracking(
                     matrix: matrix, inputs: readInputs, onReadContext: { readHold.observe($0) },
                     acknowledgeTimeline: { await acknowledgeVisibleTimeline() },
-                    acknowledgeThread: { await acknowledgeVisibleThread() }))
+                    acknowledgeThread: { await acknowledgeVisibleThread() },
+                    acknowledgeActivity: { newlySeen in
+                        guard !readHold.blocks(readContext) else { return }
+                        matrix.acknowledgeSeenActivity(newlySeen) { !readHold.blocks(readContext) }
+                    }))
     }
 
     private var notificationAwareContent: some View {
@@ -2198,7 +2203,8 @@ struct RootView: View {
                 if let resumeAnchor, eventID == nil {
                     if !shownRoom { await matrix.resumeRoom(id, at: resumeAnchor) }
                 } else if let destinationEventID {
-                    replyRootID = await matrix.jumpToMessage(roomID: id, eventID: destinationEventID)
+                    replyRootID = await matrix.jumpToMessage(
+                        roomID: id, eventID: destinationEventID, threadRootHint: threadRootHint)
                 } else if !shownRoom && (thread == nil || requiresRoomSelection) {
                     await matrix.selectRoom(id)
                 }
@@ -3373,12 +3379,21 @@ private struct ReadInputs {
         let thread = threadReadContext(matrix)
         let messages = TimelinePositions(matrix.messages.lazy.map(\.eventID))
         let replies = TimelinePositions(matrix.threadMessages.lazy.map(\.eventID))
+        let encryptedMessages = Set(
+            matrix.messages.lazy.filter { $0.kind == "m.room.encrypted" }.map(\.eventID))
+        let encryptedReplies = Set(
+            matrix.threadMessages.lazy.filter { $0.kind == "m.room.encrypted" }.map(\.eventID))
         let reports = (conversation: matrix.shownConversationReport, thread: matrix.shownThreadReport)
         return { eventID, roomID, threadRootID, isReaction in
             if isReaction && threadRootID == nil {
                 return ReadStatePolicy.seenReaction(
                     eventID, roomID: roomID, conversation: conversation, thread: thread, messages: messages,
                     replies: replies, conversationReport: reports.conversation, threadReport: reports.thread)
+            }
+            if !isReaction {
+                let encrypted =
+                    threadRootID == nil ? encryptedMessages.contains(eventID) : encryptedReplies.contains(eventID)
+                if encrypted { return false }
             }
             let shown = ReadStatePolicy.isShown(
                 roomID: roomID, threadRootID: threadRootID, conversation: conversation, thread: thread)
@@ -3395,17 +3410,19 @@ private struct SeenInputs: Equatable {
     let thread: ThreadReadContext
     let reports: [PaneReport?]
     let items: [String]
-    /// The shown timelines' lengths and ends: a page of older messages changes what is seen without moving a report.
+    /// The shown timelines' lengths and ends: a page of older messages or decryption changes what is seen.
     let timelines: [Ends]
 
     struct Ends: Equatable {
         let count: Int
         let first: String?
         let last: String?
+        let locked: Int
         init(_ messages: [ChatMessage]) {
             count = messages.count
             first = messages.first?.eventID
             last = messages.last?.eventID
+            locked = messages.count { $0.kind == "m.room.encrypted" }
         }
     }
 }
@@ -3425,6 +3442,7 @@ private struct ReadTracking: View {
     let onReadContext: (ReadStateContext) -> Void
     let acknowledgeTimeline: () async -> Void
     let acknowledgeThread: () async -> Void
+    let acknowledgeActivity: ([ActivityItem]) -> Void
     var body: some View {
         let context = inputs.readContext(matrix)
         let thread = inputs.threadReadContext(matrix)
@@ -3455,9 +3473,7 @@ private struct ReadTracking: View {
                 let newlySeen = matrix.activity.markSeen { item in
                     item.eventID.flatMap { seen($0, item.roomID, item.threadRootID, item.kind == .reaction) } == true
                 }
-                if !newlySeen.isEmpty && !inputs.readHold.blocks(context) {
-                    matrix.acknowledgeSeenActivity(newlySeen)
-                }
+                if !newlySeen.isEmpty { acknowledgeActivity(newlySeen) }
             }
     }
 }

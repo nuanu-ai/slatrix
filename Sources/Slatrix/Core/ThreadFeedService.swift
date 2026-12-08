@@ -502,20 +502,26 @@ final class RoomSubscriptionCoordinator {
     }
 
     /// Clears a thread's unread indicator once a read receipt succeeds, before sync echoes it back.
-    func markThreadRead(roomID: String, rootID: String, eventID: String? = nil) {
+    func markThreadRead(roomID: String, rootID: String, eventID: String? = nil, acknowledgedAt: Date? = nil) {
         let key = ActivityService.key(roomID: roomID, eventID: rootID)
         let newestCached = lastShownByScope.values.lazy.flatMap { $0 }
             .filter { $0.id == key }
             .max { $0.lastActivityAt < $1.lastActivityAt }
-        let readEventID =
-            eventID
-            ?? records[roomID]?.values.first(where: { $0.rootEvent.eventId == rootID })?.latestEvent?.eventId
-            ?? newestCached?.latest?.eventID
+        let recordLatest = records[roomID]?.values.first(where: { $0.rootEvent.eventId == rootID })?.latestEvent
+        let readEventID = eventID ?? recordLatest?.eventId ?? newestCached?.latest?.eventID
+        let effectiveCutoff =
+            acknowledgedAt
+            ?? (recordLatest.flatMap {
+                $0.eventId == readEventID ? Date(timeIntervalSince1970: Double($0.timestamp) / 1000) : nil
+            })
         if let readEventID { locallyReadThreads[key] = readEventID }
         for (scope, var cached) in lastShownByScope {
             var changed = false
             for index in cached.indices where cached[index].id == key && cached[index].isUnread {
-                let matchesReply = readEventID == nil || cached[index].latest?.eventID == readEventID
+                let matchesReply =
+                    readEventID == nil
+                    || cached[index].latest?.eventID == readEventID
+                    || effectiveCutoff.map { cached[index].lastActivityAt <= $0 } == true
                 if matchesReply {
                     cached[index].isUnread = false
                     changed = true
@@ -1033,16 +1039,51 @@ final class RoomSubscriptionCoordinator {
         // Rooms report their thread lists again and again as sync runs; an unchanged list must not redraw the feed.
         let next = sortedItems()
         if next != items { items = next }
+        syncReadyRoomsIntoCachedScopes(next)
         updateUnreadRoomIDs()
+    }
+
+    /// Propagates live read state for ready rooms into other cached scopes (e.g. DMs cached under All Workspaces)
+    /// so a cross-device read doesn't linger in `unreadRoomIDs` while open or after closing Threads.
+    private func syncReadyRoomsIntoCachedScopes(_ liveItems: [ThreadFeedItem]) {
+        guard isActive else { return }
+        let readyRooms = Set(roomStates.filter { $0.state == .ready }.map(\.id))
+        guard !readyRooms.isEmpty else { return }
+        let unreadThreadIDs = Set(liveItems.filter(\.isUnread).map(\.id))
+        var liveActivityByThread: [String: Date] = [:]
+        for item in liveItems {
+            if liveActivityByThread[item.id].map({ item.lastActivityAt > $0 }) ?? true {
+                liveActivityByThread[item.id] = item.lastActivityAt
+            }
+        }
+        for (scope, var cached) in lastShownByScope where scope != workspaceID {
+            var changed = false
+            for index in cached.indices where readyRooms.contains(cached[index].roomID) && cached[index].isUnread {
+                let threadID = cached[index].id
+                if !unreadThreadIDs.contains(threadID),
+                    liveActivityByThread[threadID].map({ $0 >= cached[index].lastActivityAt }) ?? true
+                {
+                    cached[index].isUnread = false
+                    changed = true
+                }
+            }
+            if changed { lastShownByScope[scope] = cached }
+        }
     }
 
     private func updateUnreadRoomIDs() {
         var rooms = Set<String>()
+        let liveReadyRooms: Set<String>
         if isActive {
             for item in items where item.isUnread { rooms.insert(item.roomID) }
+            liveReadyRooms = isDiscovering ? [] : Set(roomStates.filter { $0.state == .ready }.map(\.id))
+        } else {
+            liveReadyRooms = []
         }
         for (scope, cached) in lastShownByScope where !isActive || scope != workspaceID {
-            for item in cached where item.isUnread { rooms.insert(item.roomID) }
+            for item in cached where item.isUnread && !liveReadyRooms.contains(item.roomID) {
+                rooms.insert(item.roomID)
+            }
         }
         if rooms != unreadRoomIDs { unreadRoomIDs = rooms }
     }

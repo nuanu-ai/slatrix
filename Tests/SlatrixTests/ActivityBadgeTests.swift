@@ -280,8 +280,28 @@ struct ActivityBadgeTests {
             id: "mention-1", roomID: "!mention", eventID: "$m1", roomName: "Mentions",
             senderID: "@alice:example.org", senderName: "Alice", body: "@me",
             timestamp: Date(timeIntervalSince1970: 300), hasMention: true, threadRootID: nil, kind: .message)
+        let inviteItem = ActivityItem(
+            id: "invite-1", roomID: "!invite", eventID: nil, roomName: "Zeta Invite",
+            senderID: "@alice:example.org", senderName: "Alice", body: "You were invited",
+            timestamp: Date(timeIntervalSince1970: 700), hasMention: false, threadRootID: nil, kind: .invite)
+        // Invites do not appear as individual rows in Mentions, so the invite summary stays visible on Mentions
+        // even after its live `.invite` Activity row arrives (while All deduplicates it).
         #expect(
-            ActivityFeedPolicy.summaryRooms(rooms, items: [mentionItem], filter: .mentions).map(\.id) == ["!invite"])
+            ActivityFeedPolicy.summaryRooms(rooms, items: [mentionItem, inviteItem], filter: .mentions).map(\.id)
+                == ["!invite"])
+        #expect(
+            !ActivityFeedPolicy.summaryRooms(rooms, items: [inviteItem], filter: .all).contains { $0.id == "!invite" })
+
+        // Manually marked-unread rooms remain surfaced in All even when all mentions already appear in Recent.
+        var markedMention = ChatRoom(id: "!marked", name: "Marked", isMarkedUnread: true, mentions: 1)
+        markedMention.latest = nil
+        let markedItem = ActivityItem(
+            id: "marked-1", roomID: "!marked", eventID: "$mk1", roomName: "Marked",
+            senderID: "@alice:example.org", senderName: "Alice", body: "@me",
+            timestamp: Date(timeIntervalSince1970: 800), hasMention: true, threadRootID: nil, kind: .message)
+        #expect(
+            ActivityFeedPolicy.summaryRooms([alphaOld, markedMention], items: [markedItem], filter: .all).map(\.id)
+                == ["!marked", "!alpha"])
 
         // Threads tab shows only thread replies and never room-level summary rows.
         let roomsByID = Dictionary(rooms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -339,8 +359,35 @@ struct ActivityBadgeTests {
             .thread(threadRootEventId: "$root"): UserReceipt(
                 eventId: "$newer-read", receipt: Receipt(timestamp: 9_000)),
         ]
-        await matrix.acknowledgeSeenActivity([mention, threadReply]).value
+        await matrix.acknowledgeSeenActivity([mention, threadReply], retries: []).value
         #expect(mainTimeline.writes.all == ["read:$mention-5"])
         #expect(threadTimeline.writes.all == ["read:$reply-6"])
+
+        // Undecrypted messages, manual unread holds, and unresolvable existing receipts must never send receipts.
+        let encryptedMsg = ChatMessage(
+            id: "$locked-10", roomID: "!act:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: ActivityService.encryptedPlaceholder, timestamp: Date(timeIntervalSince1970: 10),
+            kind: "m.room.encrypted")
+        matrix.messages = [encryptedMsg]
+        let lockedItem = ActivityItem(
+            id: "enc-10", roomID: "!act:example.org", eventID: "$locked-10", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Decrypted preview",
+            timestamp: Date(timeIntervalSince1970: 10), hasMention: true, threadRootID: nil, kind: .message)
+        room.receipts = [:]
+        await matrix.acknowledgeSeenActivity([lockedItem], retries: []).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
+
+        let laterMention = ActivityItem(
+            id: "m-11", roomID: "!act:example.org", eventID: "$mention-11", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "@me again",
+            timestamp: Date(timeIntervalSince1970: 11), hasMention: true, threadRootID: nil, kind: .message)
+        // Blocked by manual unread hold (`canSend == false`).
+        await matrix.acknowledgeSeenActivity([laterMention], retries: [], canSend: { false }).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
+
+        // Fail closed when an existing receipt points at an event whose timestamp cannot be resolved.
+        room.receipts = [.main: UserReceipt(eventId: "$missing-ts", receipt: Receipt(timestamp: 1_000))]
+        await matrix.acknowledgeSeenActivity([laterMention], retries: []).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
     }
 }

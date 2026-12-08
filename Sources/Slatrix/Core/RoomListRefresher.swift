@@ -279,7 +279,11 @@ final class RoomListRefresher {
             }
             let isEncrypted = await room.isEncrypted()
             // A room's info changes with its newest event, so this pass sees each new one.
-            let latest = info.isDirect ? MatrixMapping.latestMessage(await room.latestEvent()) : nil
+            let wantsLatest =
+                info.isDirect
+                || (info.membership == .joined && !info.isSpace
+                    && (info.isMarkedUnread || info.numUnreadMessages > 0 || info.numUnreadMentions > 0))
+            let latest = wantsLatest ? MatrixMapping.latestMessage(await room.latestEvent()) : nil
             if let knownParents {
                 return .listed(info, isEncrypted: isEncrypted, parents: knownParents, latest: latest)
             }

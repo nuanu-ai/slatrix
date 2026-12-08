@@ -57,13 +57,26 @@ enum ThreadReadPolicy {
     /// Whether a channel timeline's thread summary bar has an unread reply from someone else.
     static func isSummaryUnread(
         lastReply: ThreadReply?, ownUserID: String?, threadReceiptMs: UInt64?, unthreadedReceiptMs: UInt64?,
-        locallyReadAt: Date? = nil
+        locallyReadAt: Date? = nil, receiptEventIDs: Set<String> = [], locallyReadEventID: String? = nil
     ) -> Bool {
         guard let lastReply, let ownUserID, lastReply.senderID != ownUserID else { return false }
-        if let locallyReadAt, locallyReadAt >= lastReply.timestamp { return false }
-        let replyMs = UInt64(max(0, (lastReply.timestamp.timeIntervalSince1970 * 1000).rounded()))
-        if let threadReceiptMs, threadReceiptMs >= replyMs { return false }
-        if let unthreadedReceiptMs, unthreadedReceiptMs >= replyMs { return false }
+        if let replyEventID = lastReply.eventID {
+            if locallyReadEventID == replyEventID || receiptEventIDs.contains(replyEventID) { return false }
+            if let locallyReadAt, locallyReadAt > lastReply.timestamp { return false }
+            if locallyReadEventID == nil, let locallyReadAt, locallyReadAt >= lastReply.timestamp { return false }
+        } else if let locallyReadAt, locallyReadAt >= lastReply.timestamp {
+            return false
+        }
+        let replyMs = ActivityBadge.milliseconds(for: lastReply.timestamp)
+        // When `lastReply.eventID` is known and did not match `receiptEventIDs`, require a strictly newer receipt
+        // event timestamp so a same-millisecond newer reply is never cleared by a receipt on an earlier reply.
+        if lastReply.eventID != nil {
+            if let threadReceiptMs, threadReceiptMs > replyMs { return false }
+            if let unthreadedReceiptMs, unthreadedReceiptMs > replyMs { return false }
+        } else {
+            if let threadReceiptMs, threadReceiptMs >= replyMs { return false }
+            if let unthreadedReceiptMs, unthreadedReceiptMs >= replyMs { return false }
+        }
         return true
     }
 }

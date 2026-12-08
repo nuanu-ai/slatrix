@@ -601,7 +601,9 @@ extension NotificationDeliveryTests {
         let f = ActionFixture()
         f.service.notifications = serviceDelivery
         f.service.messages = [f.message(f.rootID)]
-        f.service.threadMessages = [f.message(f.rootID), f.message("$reply", inThread: true)]
+        f.service.threadMessages = [
+            f.message(f.rootID), f.message("$reply", inThread: true, sender: "@alice:example.org"),
+        ]
         f.service.configureThreadReadForChecks(
             client: f.client, main: f.main, thread: f.thread, rootID: f.rootID, sessionID: f.session,
             selectionID: f.selection, threadID: f.threadLoad, ready: true)

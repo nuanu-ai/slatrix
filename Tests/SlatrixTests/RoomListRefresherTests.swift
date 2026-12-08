@@ -337,4 +337,30 @@ extension RoomListRefresherTests {
         #expect(dm.unread == 1 && UnreadBadge(dm) == .count("1"))
         #expect(mentionEdit.mentions == 1 && UnreadBadge(mentionEdit) == .count("1"))
     }
+
+    // capability: activity.feed
+    @Test("Unread channels load their newest message timestamp for Activity recency while read channels skip it")
+    func unreadChannelCarriesLatestTimestamp() async {
+        var unreadChannelInfo = roomInfo(id: "!unread-ch:example.org", name: "Zulu")
+        unreadChannelInfo.numUnreadMessages = 1
+        unreadChannelInfo.numUnreadNotifications = 1
+        let unreadChannel = FakeRoom(unreadChannelInfo)
+        unreadChannel.latest = .remote(
+            timestamp: 5_000, sender: "@alice:example.org", isOwn: false, profile: .unavailable,
+            content: text("Newest channel post"))
+
+        let readChannel = FakeRoom(roomInfo(id: "!read-ch:example.org", name: "Alpha"))
+        readChannel.latest = .remote(
+            timestamp: 9_000, sender: "@alice:example.org", isOwn: false, profile: .unavailable,
+            content: text("Already read"))
+
+        let refresher = RoomListRefresher()
+        refresher.attach(FakeClient(rooms: [unreadChannel, readChannel]))
+        refresher.request()
+        #expect(await eventually { refresher.rooms.count == 2 })
+
+        let byID = Dictionary(uniqueKeysWithValues: refresher.rooms.map { ($0.id, $0) })
+        #expect(byID["!unread-ch:example.org"]?.latest?.timestamp == Date(timeIntervalSince1970: 5))
+        #expect(byID["!read-ch:example.org"]?.latest == nil)
+    }
 }

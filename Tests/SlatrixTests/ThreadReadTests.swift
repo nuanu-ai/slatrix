@@ -84,6 +84,22 @@ struct ThreadReadPolicyTests {
             ThreadReadPolicy.isSummaryUnread(
                 lastReply: reply, ownUserID: me, threadReceiptMs: nil, unthreadedReceiptMs: nil,
                 locallyReadAt: Date(timeIntervalSince1970: 4)))
+
+        // Event-ID matching distinguishes same-millisecond replies and clears exact matches when lookup fails.
+        let replyA = ThreadReply(
+            senderID: "@alice:example.org", senderName: "Alice", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 5), eventID: "$rA")
+        let replyB = ThreadReply(
+            senderID: "@alice:example.org", senderName: "Alice", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 5), eventID: "$rB")
+        #expect(
+            !ThreadReadPolicy.isSummaryUnread(
+                lastReply: replyA, ownUserID: me, threadReceiptMs: nil, unthreadedReceiptMs: nil,
+                receiptEventIDs: ["$rA"]))
+        #expect(
+            ThreadReadPolicy.isSummaryUnread(
+                lastReply: replyB, ownUserID: me, threadReceiptMs: 5_000, unthreadedReceiptMs: nil,
+                receiptEventIDs: ["$rA"]))
     }
 
     // capability: threads.feed
@@ -570,8 +586,19 @@ struct ThreadReadTests {
             senderID: "@reader:example.org", senderName: "Reader", avatarURL: nil,
             timestamp: Date(timeIntervalSince1970: 4))
 
-        matrix.messages = [readRoot, unreadRoot, ownReplyRoot]
-        #expect(await eventually { matrix.unreadThreadRootIDs == ["$t2"] })
+        // A receipt whose event lookup fails must not use client receipt wall-clock time to hide a newer reply.
+        room.receipts[.thread(threadRootEventId: "$t4")] = UserReceipt(
+            eventId: "$earlier-unresolvable", receipt: Receipt(timestamp: 99_000))
+        var unresolvableReceiptRoot = ChatMessage(
+            id: "$t4", roomID: "!threads:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "Unresolvable earlier receipt", timestamp: Date(timeIntervalSince1970: 1))
+        unresolvableReceiptRoot.replyCount = 2
+        unresolvableReceiptRoot.lastReply = ThreadReply(
+            senderID: "@alice:example.org", senderName: "Alice", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 5), eventID: "$newer-reply")
+
+        matrix.messages = [readRoot, unreadRoot, ownReplyRoot, unresolvableReceiptRoot]
+        #expect(await eventually { matrix.unreadThreadRootIDs == ["$t2", "$t4"] })
 
         // Reading `$t2` clears its unread indicator immediately, before sync echoes the receipt back.
         let reply = ChatMessage(
@@ -585,6 +612,6 @@ struct ThreadReadTests {
             threadID: UUID(), ready: true)
         let target = ThreadReadReceiptTarget(identity: try #require(matrix.threadReadIdentity), eventID: "$r2")
         try await matrix.markVisibleThreadRead(target, retries: [], isVisible: { true })
-        #expect(matrix.unreadThreadRootIDs.isEmpty)
+        #expect(matrix.unreadThreadRootIDs == ["$t4"])
     }
 }

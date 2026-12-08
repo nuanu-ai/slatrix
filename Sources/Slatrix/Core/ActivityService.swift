@@ -7,6 +7,9 @@ struct ActivityItem: Identifiable, Hashable {
     var id: String
     var roomID: String
     var eventID: String?
+    /// Server event ID to acknowledge in read receipts when it differs from the jumped-to `eventID` (e.g. an edit
+    /// event introducing a mention on an older message).
+    var receiptEventID: String? = nil
     var roomName: String
     var senderID: String
     var senderName: String
@@ -76,15 +79,23 @@ enum ActivityBadge {
         return item.hasMention ? room.mentions > 0 : UnreadBadge(room) != .none
     }
 
+    nonisolated static func milliseconds(for date: Date) -> UInt64 {
+        let ms = (date.timeIntervalSince1970 * 1000).rounded()
+        guard ms.isFinite, ms > 0 else { return 0 }
+        guard ms < Double(UInt64.max) else { return UInt64.max }
+        return UInt64(ms)
+    }
+
     /// Whether a server read receipt at `(receiptEventID, receiptTimestampMs)` covers `item`. Reactions match by
     /// timestamp only because `item.eventID` is the reacted message, which may have been read before the reaction.
     static func isCoveredByReceipt(
         _ item: ActivityItem, receiptEventID: String, receiptTimestampMs: UInt64?
     ) -> Bool {
-        if item.kind != .reaction, let eventID = item.eventID, receiptEventID == eventID { return true }
+        if item.kind != .reaction, let eventID = item.receiptEventID ?? item.eventID, receiptEventID == eventID {
+            return true
+        }
         guard let receiptTimestampMs else { return false }
-        let itemMs = UInt64(max(0, (item.timestamp.timeIntervalSince1970 * 1000).rounded()))
-        return receiptTimestampMs >= itemMs
+        return receiptTimestampMs >= milliseconds(for: item.timestamp)
     }
 }
 
@@ -119,7 +130,12 @@ enum ActivityFeedPolicy {
         var unreadItemsByRoom: [String: Int] = [:]
         var unreadMentionsByRoom: [String: Int] = [:]
         var unreadInvitesByRoom = Set<String>()
-        for item in items where ActivityBadge.isUnread(item, room: roomsByID[item.roomID]) {
+        var latestActivityByRoom: [String: Date] = [:]
+        for item in items {
+            if latestActivityByRoom[item.roomID].map({ item.timestamp > $0 }) ?? true {
+                latestActivityByRoom[item.roomID] = item.timestamp
+            }
+            guard ActivityBadge.isUnread(item, room: roomsByID[item.roomID]) else { continue }
             if item.kind == .invite {
                 unreadInvitesByRoom.insert(item.roomID)
             } else {
@@ -129,18 +145,23 @@ enum ActivityFeedPolicy {
         }
         return rooms.filter { room in
             guard ActivityBadge.isSummaryRoom(room, mentionsOnly: filter == .mentions) else { return false }
-            if room.membership == "invite" { return !unreadInvitesByRoom.contains(room.id) }
+            if room.membership == "invite" {
+                // Invites only appear as individual rows in All; Mentions keeps the summary row.
+                return filter == .mentions || !unreadInvitesByRoom.contains(room.id)
+            }
+            if filter == .all, room.isMarkedUnread { return true }
             if filter == .mentions || room.mentions > 0 {
                 return (unreadMentionsByRoom[room.id] ?? 0) < room.mentions
             }
-            if room.isMarkedUnread { return true }
             return (unreadItemsByRoom[room.id] ?? 0) == 0
         }
         .sorted { lhs, rhs in
             let lhsInvite = lhs.membership == "invite"
             let rhsInvite = rhs.membership == "invite"
             if lhsInvite != rhsInvite { return lhsInvite }
-            switch (lhs.latest?.timestamp, rhs.latest?.timestamp) {
+            let lhsTime = [lhs.latest?.timestamp, latestActivityByRoom[lhs.id]].compactMap { $0 }.max()
+            let rhsTime = [rhs.latest?.timestamp, latestActivityByRoom[rhs.id]].compactMap { $0 }.max()
+            switch (lhsTime, rhsTime) {
             case (let a?, let b?) where a != b: return a > b
             case (_?, nil): return true
             case (nil, _?): return false
@@ -165,6 +186,7 @@ struct ServerNotificationEntry: Equatable, Sendable {
     var formattedBody: String? = nil
     var threadRootID: String? = nil
     var inReplyToID: String? = nil
+    var editedEventID: String? = nil
     var reactionTargetID: String? = nil
     var reactionKey: String? = nil
 }
@@ -175,14 +197,29 @@ struct ServerNotificationEntry: Equatable, Sendable {
     var mentions: [ActivityItem] { items.filter(\.hasMention) }
     private var seen: [String] = []
     private var seenIDs = Set<String>()
+    private var removed: [String] = []
+    private var removedIDs = Set<String>()
+    /// Rows inserted by `/notifications` backfill only, so a subsequent live SDK event can still alert natively once.
+    private var backfilledOnlyIDs = Set<String>()
     static let maximumItems = 300
+    nonisolated static let encryptedPlaceholder = "Encrypted message · Unlock encryption to read it"
 
-    func contains(id: String) -> Bool { seenIDs.contains(id) }
+    func contains(id: String) -> Bool { seenIDs.contains(id) || removedIDs.contains(id) }
+
+    /// True for unseen events and for backfilled encrypted placeholders that may now decrypt after key restore.
+    func needsHydration(id: String) -> Bool {
+        if removedIDs.contains(id) { return false }
+        if !seenIDs.contains(id) { return true }
+        return items.first(where: { $0.id == id })?.body == Self.encryptedPlaceholder
+    }
 
     func clear() {
         items = []
         seen = []
         seenIDs = []
+        removed = []
+        removedIDs = []
+        backfilledOnlyIDs = []
     }
 
     /// Only notifications delivered by SDK sync enter this session-local feed.
@@ -194,15 +231,20 @@ struct ServerNotificationEntry: Equatable, Sendable {
         var item: ActivityItem
         switch notification.event {
         case .timeline(let event):
-            // Deleted before it synced or an edit event, it still notifies under All messages; skip it.
-            guard !Self.isEditEvent(notification.rawEvent),
+            let meta = Self.rawEventMeta(notification.rawEvent)
+            let hasMention = notification.hasMention == true
+            // Plain edits under All messages shouldn't clutter Activity; edits that add a mention still notify.
+            guard !meta.isEdit || hasMention else { return nil }
+            let bodyOverride: (body: String, formatted: FormattedBody?)? =
+                meta.isEdit ? meta.newBody.map { ($0, meta.newFormattedBody) } : nil
+            guard
                 let built = Self.timelineItem(
                     from: event, roomID: roomID, roomName: notification.roomInfo.displayName, ownUserID: ownUserID,
                     senderName: Self.senderName(notification, event.senderId()),
-                    avatarURL: notification.senderInfo.avatarUrl,
-                    hasMention: notification.hasMention == true,
+                    avatarURL: notification.senderInfo.avatarUrl, hasMention: hasMention,
                     threadRootID: notification.threadId ?? event.threadRootEventId(),
-                    reactionKey: Self.reactionKey(notification.rawEvent), names: names, opened: false)
+                    reactionKey: meta.reactionKey, names: names, opened: false, detectEncryptedMention: false,
+                    targetEventID: meta.isEdit ? meta.editedEventID : nil, bodyOverride: bodyOverride)
             else { return nil }
             item = built
         case .invite(let sender):
@@ -213,76 +255,120 @@ struct ServerNotificationEntry: Equatable, Sendable {
                 body: "You were invited to this conversation", timestamp: receivedAt, hasMention: false,
                 threadRootID: nil, kind: .invite, avatarURL: notification.senderInfo.avatarUrl)
         }
+        guard !isRemoved(item) else { return nil }
         item.allowsNativeNotification = notification.actions.map { $0.contains(.notify) } ?? true
-        return record(item) ? item : nil
+        let wasBackfilledOnly = backfilledOnlyIDs.remove(item.id) != nil
+        let inserted = record(item)
+        return (inserted || wasBackfilledOnly) ? item : nil
+    }
+
+    /// Records a backfilled server notification without suppressing a live native alert for the same event, and
+    /// upgrades an earlier locked encrypted placeholder in place once keys are restored.
+    @discardableResult
+    func recordBackfilled(_ item: ActivityItem) -> Bool {
+        guard !isRemoved(item) else { return false }
+        if seenIDs.contains(item.id) {
+            if let index = items.firstIndex(where: { $0.id == item.id }),
+                items[index].body == Self.encryptedPlaceholder, item.body != Self.encryptedPlaceholder
+            {
+                var updated = item
+                updated.opened = items[index].opened
+                items[index] = updated
+            }
+            return false
+        }
+        backfilledOnlyIDs.insert(item.id)
+        return record(item)
     }
 
     nonisolated static func timelineItem(
         from event: TimelineEvent, roomID: String, roomName: String, ownUserID: String, senderName: String,
         avatarURL: String?, hasMention: Bool, threadRootID: String?, reactionKey: String,
-        names: [String: String] = [:], opened: Bool = false
+        names: [String: String] = [:], opened: Bool = false, detectEncryptedMention: Bool = false,
+        targetEventID: String? = nil, bodyOverride: (body: String, formatted: FormattedBody?)? = nil
     ) -> ActivityItem? {
         guard event.senderId() != ownUserID, !MatrixMapping.isRedacted(event) else { return nil }
         var body = "Message preview unavailable"
         var kind: ActivityItem.Kind = .message
-        var targetEventID = event.eventId()
-        var detectedSelfMention = false
+        var resolvedEventID = event.eventId()
+        var receiptEventID: String?
+        var detectedMention = false
         if let content = try? event.content() {
             guard case .messageLike(let like) = content else { return nil }
             switch like {
             case .roomMessage(let type, let inReplyTo):
                 let reply = inReplyTo != nil
-                switch type {
-                case .text(let value):
-                    body = Self.previewBody(value.body, formatted: value.formatted, names: names, reply: reply)
-                    detectedSelfMention = Self.mentionsUser(ownUserID, body: value.body, formatted: value.formatted)
-                case .notice(let value):
-                    body = Self.previewBody(value.body, formatted: value.formatted, names: names, reply: reply)
-                    detectedSelfMention = Self.mentionsUser(ownUserID, body: value.body, formatted: value.formatted)
-                case .emote(let value):
-                    body = Self.previewBody(value.body, formatted: value.formatted, names: names, reply: reply)
-                    detectedSelfMention = Self.mentionsUser(ownUserID, body: value.body, formatted: value.formatted)
-                default: body = "Shared an attachment"
+                let text: (body: String, formatted: FormattedBody?)? =
+                    if let bodyOverride {
+                        bodyOverride
+                    } else {
+                        switch type {
+                        case .text(let value): (value.body, value.formatted)
+                        case .notice(let value): (value.body, value.formatted)
+                        case .emote(let value): (value.body, value.formatted)
+                        default: nil
+                        }
+                    }
+                if let text {
+                    body = Self.previewBody(text.body, formatted: text.formatted, names: names, reply: reply)
+                    // Synapse cannot evaluate push rules on ciphertext; infer mention from HTML mention pill only.
+                    if detectEncryptedMention {
+                        detectedMention = Self.mentionsUser(ownUserID, formatted: text.formatted)
+                    }
+                } else {
+                    body = "Shared an attachment"
+                }
+                if let targetEventID, targetEventID != event.eventId() {
+                    resolvedEventID = targetEventID
+                    receiptEventID = event.eventId()
                 }
             case .reactionContent(let relatedEventID):
                 kind = .reaction
-                targetEventID = relatedEventID
+                resolvedEventID = relatedEventID
                 body = reactionKey.isEmpty ? "Reacted to a message" : "Reacted \(reactionKey)"
             case .poll(let question): body = "Poll: " + String(question.prefix(4096))
             case .sticker: body = "Shared a sticker"
-            case .roomEncrypted: body = "Encrypted message · Unlock encryption to read it"
+            case .roomEncrypted: body = Self.encryptedPlaceholder
             default: return nil
             }
         }
         return ActivityItem(
-            id: Self.key(roomID: roomID, eventID: event.eventId()), roomID: roomID, eventID: targetEventID,
-            roomName: roomName, senderID: event.senderId(), senderName: senderName, body: String(body.prefix(4096)),
+            id: Self.key(roomID: roomID, eventID: event.eventId()), roomID: roomID, eventID: resolvedEventID,
+            receiptEventID: receiptEventID, roomName: roomName, senderID: event.senderId(), senderName: senderName,
+            body: String(body.prefix(4096)),
             timestamp: Date(timeIntervalSince1970: Double(event.timestamp()) / 1000),
-            hasMention: kind == .message && (hasMention || detectedSelfMention),
+            hasMention: kind == .message && (hasMention || detectedMention),
             threadRootID: kind == .message ? threadRootID : nil,
             kind: kind, avatarURL: avatarURL, opened: opened)
     }
 
     nonisolated static func parseServerNotifications(_ data: Data) -> [ServerNotificationEntry] {
+        parseServerNotificationsPage(data).entries
+    }
+
+    nonisolated static func parseServerNotificationsPage(_ data: Data) -> (
+        entries: [ServerNotificationEntry], nextToken: String?
+    ) {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let rawList = root["notifications"] as? [[String: Any]]
-        else { return [] }
+        else { return ([], nil) }
+        let nextToken = (root["next_token"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let bounded = rawList.prefix(100)
         var entries: [ServerNotificationEntry] = []
-        entries.reserveCapacity(rawList.count)
-        for item in rawList {
+        entries.reserveCapacity(bounded.count)
+        for item in bounded {
             guard let event = item["event"] as? [String: Any],
                 let eventID = event["event_id"] as? String, UnreadNavigation.isRemoteEventID(eventID),
                 let roomID = (item["room_id"] as? String) ?? (event["room_id"] as? String), roomID.hasPrefix("!"),
                 let senderID = event["sender"] as? String,
-                let eventType = event["type"] as? String
+                let eventType = event["type"] as? String,
+                let timestampMs = Self.validatedTimestampMs(event["origin_server_ts"])
+                    ?? Self.validatedTimestampMs(item["ts"])
             else { continue }
             if let unsigned = event["unsigned"] as? [String: Any], unsigned["redacted_because"] != nil { continue }
             let content = event["content"] as? [String: Any]
             let relatesTo = content?["m.relates_to"] as? [String: Any]
             let relType = relatesTo?["rel_type"] as? String
-            if relType == "m.replace" { continue }
-            let tsNumber = (event["origin_server_ts"] as? NSNumber) ?? (item["ts"] as? NSNumber)
-            let timestampMs = tsNumber?.uint64Value ?? 0
             let read = item["read"] as? Bool ?? false
             var hasHighlight = false
             if let actions = item["actions"] as? [Any] {
@@ -290,6 +376,21 @@ struct ServerNotificationEntry: Equatable, Sendable {
                     if let dict = action as? [String: Any], dict["set_tweak"] as? String == "highlight" {
                         if (dict["value"] as? Bool) ?? true { hasHighlight = true }
                     }
+                }
+            }
+            var editedEventID: String?
+            var body = content?["body"] as? String
+            var formattedBody = content?["formatted_body"] as? String
+            if relType == "m.replace" {
+                guard let target = relatesTo?["event_id"] as? String, UnreadNavigation.isRemoteEventID(target) else {
+                    continue
+                }
+                // Plaintext edits without a highlight are noise; encrypted edits are checked after decryption.
+                if eventType != "m.room.encrypted", !hasHighlight { continue }
+                editedEventID = target
+                if let newContent = content?["m.new_content"] as? [String: Any] {
+                    body = (newContent["body"] as? String) ?? body
+                    formattedBody = (newContent["formatted_body"] as? String) ?? formattedBody
                 }
             }
             let threadRootID = relType == "m.thread" ? relatesTo?["event_id"] as? String : nil
@@ -300,38 +401,59 @@ struct ServerNotificationEntry: Equatable, Sendable {
                 ServerNotificationEntry(
                     eventID: eventID, roomID: roomID, senderID: senderID, eventType: eventType,
                     timestampMs: timestampMs, read: read, hasHighlight: hasHighlight,
-                    body: content?["body"] as? String,
-                    formattedBody: content?["formatted_body"] as? String,
-                    threadRootID: threadRootID, inReplyToID: inReplyToID,
+                    body: body, formattedBody: formattedBody,
+                    threadRootID: threadRootID, inReplyToID: inReplyToID, editedEventID: editedEventID,
                     reactionTargetID: reactionTargetID, reactionKey: reactionKey))
         }
-        return entries
+        return (entries, nextToken)
     }
 
-    nonisolated static func isEditEvent(_ rawEvent: String) -> Bool {
+    private nonisolated static func validatedTimestampMs(_ value: Any?) -> UInt64? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let double = number.doubleValue
+        // Reject negative, non-finite, or absurd values that would trap on Date -> UInt64 ms round-trips.
+        guard double.isFinite, double >= 0, double <= 4_102_444_800_000 else { return nil }
+        return UInt64(double.rounded(.towardZero))
+    }
+
+    private struct RawEventMeta {
+        var isEdit = false
+        var editedEventID: String?
+        var newBody: String?
+        var newFormattedBody: FormattedBody?
+        var reactionKey = ""
+    }
+
+    private nonisolated static func rawEventMeta(_ rawEvent: String) -> RawEventMeta {
         guard let data = rawEvent.data(using: .utf8),
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let content = json["content"] as? [String: Any],
             let relatesTo = content["m.relates_to"] as? [String: Any]
-        else { return false }
-        return relatesTo["rel_type"] as? String == "m.replace"
+        else { return RawEventMeta() }
+        var meta = RawEventMeta()
+        if relatesTo["rel_type"] as? String == "m.replace" {
+            meta.isEdit = true
+            if let target = relatesTo["event_id"] as? String, UnreadNavigation.isRemoteEventID(target) {
+                meta.editedEventID = target
+            }
+            if let newContent = content["m.new_content"] as? [String: Any] {
+                meta.newBody = newContent["body"] as? String
+                if let html = newContent["formatted_body"] as? String,
+                    newContent["format"] as? String == "org.matrix.custom.html"
+                {
+                    meta.newFormattedBody = FormattedBody(format: .html, body: html)
+                }
+            }
+        }
+        if let key = relatesTo["key"] as? String { meta.reactionKey = key }
+        return meta
     }
 
-    private nonisolated static func mentionsUser(_ userID: String, body: String, formatted: FormattedBody?) -> Bool {
-        let runs = MessageBodyRenderer.shared.render(
-            body: body, formattedBody: MatrixMapping.htmlBody(formatted)
-        ).runs
-        return runs.contains { $0.mention == userID }
-    }
+    nonisolated static func isEditEvent(_ rawEvent: String) -> Bool { rawEventMeta(rawEvent).isEdit }
 
-    private nonisolated static func reactionKey(_ rawEvent: String) -> String {
-        guard let data = rawEvent.data(using: .utf8),
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let content = json["content"] as? [String: Any],
-            let relatesTo = content["m.relates_to"] as? [String: Any],
-            let key = relatesTo["key"] as? String
-        else { return "" }
-        return key
+    private nonisolated static func mentionsUser(_ userID: String, formatted: FormattedBody?) -> Bool {
+        guard let html = MatrixMapping.htmlBody(formatted) else { return false }
+        return MessageBodyRenderer.shared.render(body: "", formattedBody: html).runs.contains { $0.mention == userID }
     }
 
     private nonisolated static func senderName(_ notification: NotificationItem, _ userID: String) -> String {
@@ -380,9 +502,27 @@ struct ServerNotificationEntry: Equatable, Sendable {
         return mentionedIDs(event)
     }
 
-    /// Drops the rows of deleted messages, by key. They stay recorded, so they never come back.
+    private func isRemoved(_ item: ActivityItem) -> Bool {
+        if removedIDs.contains(item.id) { return true }
+        if item.kind == .message, item.receiptEventID != nil, let targetID = item.eventID,
+            removedIDs.contains(Self.key(roomID: item.roomID, eventID: targetID))
+        {
+            return true
+        }
+        return false
+    }
+
+    /// Drops the rows of deleted messages, by key. They stay tombstoned so an in-flight backfill cannot resurrect them.
     func remove(_ keys: Set<String>) {
-        let kept = items.filter { !keys.contains($0.id) }
+        guard !keys.isEmpty else { return }
+        for key in keys {
+            backfilledOnlyIDs.remove(key)
+            if removedIDs.insert(key).inserted {
+                removed.append(key)
+                if removed.count > Self.maximumItems * 4 { removedIDs.remove(removed.removeFirst()) }
+            }
+        }
+        let kept = items.filter { !isRemoved($0) }
         if kept.count != items.count { items = kept }
     }
 
@@ -399,6 +539,7 @@ struct ServerNotificationEntry: Equatable, Sendable {
 
     @discardableResult
     func record(_ item: ActivityItem) -> Bool {
+        guard !isRemoved(item) else { return false }
         if seenIDs.contains(item.id) {
             // A later decryption may improve the same notification without notifying twice.
             if let index = items.firstIndex(where: { $0.id == item.id }) {
@@ -411,7 +552,11 @@ struct ServerNotificationEntry: Equatable, Sendable {
         }
         seenIDs.insert(item.id)
         seen.append(item.id)
-        if seen.count > Self.maximumItems * 4 { seenIDs.remove(seen.removeFirst()) }
+        if seen.count > Self.maximumItems * 4 {
+            let evicted = seen.removeFirst()
+            seenIDs.remove(evicted)
+            backfilledOnlyIDs.remove(evicted)
+        }
         items.append(item)
         items.sort { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp }
         if items.count > Self.maximumItems { items.removeLast(items.count - Self.maximumItems) }

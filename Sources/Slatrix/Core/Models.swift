@@ -42,7 +42,7 @@ struct ChatRoom: Identifiable, Hashable {
     var canInvite: Bool? = nil
     /// nil until the room's power levels are known; the composer shows until then.
     var canPostMessages: Bool? = nil
-    /// Read for direct messages only, which the DMs page lists with it.
+    /// Read for direct messages and unread conversations (for DMs previews and Activity recency).
     var latest: LatestMessage? = nil
 
     /// The name in running text: Slack's "#design" for a channel anyone can join. Text has no lock, so a private
@@ -207,6 +207,7 @@ struct ThreadReply: Hashable {
     var senderName: String
     var avatarURL: String?
     var timestamp: Date
+    var eventID: String? = nil
 
     /// "Last reply 2 hours ago", as Slack's replies bar puts it.
     static func lastReplyText(_ date: Date, now: Date, locale: Locale = .current) -> String {
