@@ -8,6 +8,7 @@ final class FakeThreadList: ThreadListService, @unchecked Sendable {
     private var storedFailPaginate = false
     private var storedRemainingPages = 1
     let pages = Recorder<Void>()
+    let paginateGate = Gate()
     private var listeners: [ThreadListEntriesListener] = []
     init(_ values: [ThreadListItem] = []) {
         self.storedValues = values
@@ -28,6 +29,7 @@ final class FakeThreadList: ThreadListService, @unchecked Sendable {
     }
     override func paginate() async throws {
         pages.append(())
+        await paginateGate.wait()
         let shouldFail = lock.withLock {
             if storedFailPaginate { return true }
             if storedRemainingPages > 0 { storedRemainingPages -= 1 }

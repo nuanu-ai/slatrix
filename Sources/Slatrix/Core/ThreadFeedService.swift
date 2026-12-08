@@ -58,6 +58,22 @@ enum ThreadFeedMapping {
             && WorkspaceMembership.includes(direct: room.isDirect, spaceIDs: room.spaceIDs, spaceID: workspaceID)
     }
 
+    static func roomPriorityBefore(_ lhs: ChatRoom, _ rhs: ChatRoom) -> Bool {
+        if (lhs.mentions > 0) != (rhs.mentions > 0) { return lhs.mentions > 0 }
+        if lhs.favorite != rhs.favorite { return lhs.favorite }
+        if lhs.hasUnread != rhs.hasUnread { return lhs.hasUnread }
+        if lhs.latest?.timestamp != rhs.latest?.timestamp {
+            switch (lhs.latest?.timestamp, rhs.latest?.timestamp) {
+            case (let l?, let r?): return l > r
+            case (.some, .none): return true
+            case (.none, .some): return false
+            case (.none, .none): break
+            }
+        }
+        return lhs.name == rhs.name
+            ? lhs.id < rhs.id : lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+    }
+
     static func message(_ event: ThreadListItemEvent, roomID: String) -> ChatMessage {
         let name = MatrixMapping.profileName(event.senderProfile, userID: event.sender)
         var message: ChatMessage
@@ -297,10 +313,11 @@ final class RoomSubscriptionCoordinator {
     /// in its final order, instead of rows arriving and moving under the reader.
     private(set) var isDiscovering = false
     // Separate concurrency budgets so preview hydration never stalls room discovery or vice versa.
-    private nonisolated static let paginationConcurrency = 6
+    private nonisolated static let paginationConcurrency = 16
     private let paginationLimit = ConcurrencyLimit(slots: paginationConcurrency)
-    private let previewLimit = ConcurrencyLimit(slots: 6)
-    @ObservationIgnored var hydrationTimeout: Duration = .seconds(1.5)
+    private let previewLimit = ConcurrencyLimit(slots: 12)
+    @ObservationIgnored var hydrationTimeout: Duration = .milliseconds(400)
+    @ObservationIgnored var paginateTimeout: Duration = .seconds(5)
     private var client: Client?
     private var workspaceID: String?
     private var ownUserID: String?
@@ -694,13 +711,26 @@ final class RoomSubscriptionCoordinator {
 
     func updateRooms(_ candidates: [ChatRoom]) {
         guard isActive else { return }
-        let next = candidates.filter { ThreadFeedMapping.isInScope($0, workspaceID: workspaceID) }
-            .sorted { lhs, rhs in
-                if (lhs.mentions > 0) != (rhs.mentions > 0) { return lhs.mentions > 0 }
-                if lhs.favorite != rhs.favorite { return lhs.favorite }
-                return lhs.name == rhs.name
-                    ? lhs.id < rhs.id : lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        let scoped = candidates.filter { ThreadFeedMapping.isInScope($0, workspaceID: workspaceID) }
+        let next: [ChatRoom]
+        if rooms.isEmpty {
+            next = scoped.sorted(by: ThreadFeedMapping.roomPriorityBefore)
+        } else {
+            // Preserve existing room order while open so frequent unread/latest ticks never churn projections.
+            let byID = Dictionary(scoped.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var ordered: [ChatRoom] = []
+            ordered.reserveCapacity(scoped.count)
+            var seen = Set<String>()
+            for existing in rooms {
+                if let current = byID[existing.id] {
+                    ordered.append(current)
+                    seen.insert(current.id)
+                }
             }
+            let added = scoped.filter { !seen.contains($0.id) }.sorted(by: ThreadFeedMapping.roomPriorityBefore)
+            ordered.append(contentsOf: added)
+            next = ordered
+        }
         var becameRead: [String] = []
         var nextUnread: [String: UnreadSnapshot] = [:]
         nextUnread.reserveCapacity(next.count)
@@ -974,10 +1004,11 @@ final class RoomSubscriptionCoordinator {
         let values = record.values
         let notified = notifiedThreadKeys
         let knownTimestamps = receiptEventTimestamps
+        let timeout = paginateTimeout
         record.receiptTask = Task { [weak self] in
             let receipts = await Self.loadReceipts(
                 room: room, roomID: roomID, isDirect: isDirect, values: values, ownUserID: userID,
-                notifiedThreadKeys: notified, knownTimestamps: knownTimestamps)
+                notifiedThreadKeys: notified, knownTimestamps: knownTimestamps, lookupTimeout: timeout)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, self.generation == token, let current = self.records[roomID],
@@ -1002,9 +1033,85 @@ final class RoomSubscriptionCoordinator {
         }
     }
 
+    private final class TimeoutState<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Value, Error>?
+        private var result: Result<Value, Error>?
+        private var worker: Task<Void, Never>?
+        private var timer: Task<Void, Never>?
+
+        func setContinuation(_ continuation: CheckedContinuation<Value, Error>) {
+            let pending: Result<Value, Error>? = lock.withLock {
+                if let result { return result }
+                self.continuation = continuation
+                return nil
+            }
+            if let pending { continuation.resume(with: pending) }
+        }
+
+        func attach(worker: Task<Void, Never>, timer: Task<Void, Never>) {
+            let alreadyDone = lock.withLock {
+                self.worker = worker
+                self.timer = timer
+                return result != nil
+            }
+            if alreadyDone {
+                worker.cancel()
+                timer.cancel()
+            }
+        }
+
+        private struct PendingFinish {
+            var continuation: CheckedContinuation<Value, Error>?
+            var timer: Task<Void, Never>?
+            var worker: Task<Void, Never>?
+        }
+
+        func finish(_ outcome: Result<Value, Error>, cancelWorker: Bool = false) {
+            let pending = lock.withLock { () -> PendingFinish in
+                guard result == nil else { return PendingFinish() }
+                result = outcome
+                let next = PendingFinish(
+                    continuation: continuation, timer: timer, worker: cancelWorker ? worker : nil)
+                continuation = nil
+                timer = nil
+                if cancelWorker { worker = nil }
+                return next
+            }
+            pending.timer?.cancel()
+            pending.worker?.cancel()
+            pending.continuation?.resume(with: outcome)
+        }
+    }
+
+    private nonisolated static func withTimeout<Value: Sendable>(
+        _ timeout: Duration, operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        let state = TimeoutState<Value>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                state.setContinuation(continuation)
+                let worker = Task {
+                    do {
+                        state.finish(.success(try await operation()))
+                    } catch {
+                        state.finish(.failure(error))
+                    }
+                }
+                let timer = Task(priority: .utility) {
+                    try? await Task.sleep(for: timeout)
+                    state.finish(.failure(MatrixServiceError.request("Request timed out.")), cancelWorker: true)
+                }
+                state.attach(worker: worker, timer: timer)
+            }
+        } onCancel: {
+            state.finish(.failure(CancellationError()), cancelWorker: true)
+        }
+    }
+
     private nonisolated static func loadReceipts(
         room: Room, roomID: String, isDirect: Bool, values: [ThreadListItem], ownUserID: String?,
-        notifiedThreadKeys: Set<String>, knownTimestamps: [String: UInt64]
+        notifiedThreadKeys: Set<String>, knownTimestamps: [String: UInt64], lookupTimeout: Duration
     ) async -> (unthreaded: [ThreadFeedReceipt], threads: [String: [ThreadFeedReceipt]], timestamps: [String: UInt64]) {
         guard let ownUserID, !values.isEmpty else { return ([], [:], [:]) }
         var newestByRoot: [String: ThreadListItem] = [:]
@@ -1104,7 +1211,9 @@ final class RoomSubscriptionCoordinator {
                     cursor += 1
                     group.addTask {
                         guard !Task.isCancelled else { return (eventID, nil) }
-                        let ts = try? await room.loadOrFetchEvent(eventId: eventID).timestamp()
+                        let ts = try? await Self.withTimeout(lookupTimeout) {
+                            try await room.loadOrFetchEvent(eventId: eventID).timestamp()
+                        }
                         return (eventID, ts)
                     }
                 }
@@ -1177,6 +1286,7 @@ final class RoomSubscriptionCoordinator {
         let userID = ownUserID
         let notified = notifiedThreadKeys
         let knownTimestamps = receiptEventTimestamps
+        let timeout = paginateTimeout
         await withTaskGroup(
             of: (
                 String, String?, [ThreadListItem],
@@ -1193,13 +1303,15 @@ final class RoomSubscriptionCoordinator {
                 group.addTask {
                     let failure: String?
                     do {
-                        try await limit.run { try await service.paginate() }
+                        try await limit.run {
+                            try await Self.withTimeout(timeout) { try await service.paginate() }
+                        }
                         failure = nil
                     } catch { failure = await MatrixService.safeError(error) }
                     let values = service.items()
                     let receipts = await Self.loadReceipts(
                         room: room, roomID: id, isDirect: isDirect, values: values, ownUserID: userID,
-                        notifiedThreadKeys: notified, knownTimestamps: knownTimestamps)
+                        notifiedThreadKeys: notified, knownTimestamps: knownTimestamps, lookupTimeout: timeout)
                     return (id, failure, values, receipts, startRevision, startReceiptRevision)
                 }
             }

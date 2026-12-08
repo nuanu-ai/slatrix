@@ -913,6 +913,8 @@ struct ThreadFeedDiscoveryTests {
     @Test("Opening Threads across many rooms updates subscriptions once with the top 32 priority rooms")
     func discoversRoomsInOneBatch() async {
         var many = (0..<36).map { ChatRoom(id: "!many\($0):example.org", name: String(format: "Room %02d", $0)) }
+        many[32].latest = LatestMessage(body: "Recent", timestamp: Date(timeIntervalSince1970: 10_000), isOwn: false)
+        many[33].unread = 2
         many[34].mentions = 2
         many[35].favorite = true
         let perRoom = Dictionary(uniqueKeysWithValues: many.map { ($0.id, FakeThreadRoom()) })
@@ -922,6 +924,8 @@ struct ThreadFeedDiscoveryTests {
         }
         #expect(snapshots.count == 1)
         #expect(snapshots.first?.count == 32)
+        #expect(snapshots.first?.contains(many[32].id) == true)
+        #expect(snapshots.first?.contains(many[33].id) == true)
         #expect(snapshots.first?.contains(many[34].id) == true)
         #expect(snapshots.first?.contains(many[35].id) == true)
         #expect(feed.checkedRoomCount == many.count)
@@ -1293,5 +1297,47 @@ struct ThreadFeedDiscoveryTests {
         #expect(matrix.activity.items.first { $0.eventID == "$reply-act" }?.opened == true)
         #expect(matrix.activity.items.first { $0.eventID == "$reply-a-newer" }?.opened == true)
         #expect(fakeA.sentSingleReceipts.all.last?.eventID == "$reply-a-newer")
+    }
+
+    // capability: threads.feed
+    @Test("A hung room times out cleanly without stalling the rest of Threads and recovers on retry")
+    func hungRoomTimesOutAndRecoversOnRetry() async {
+        let me = "@me:example.org"
+        let hungItem = ThreadListItem(
+            rootEvent: threadEvent("$hung-root", timestamp: 1_000, sender: me, isOwn: true),
+            latestEvent: threadEvent("$hung-reply", timestamp: 2_000), numReplies: 1)
+        let hungList = FakeThreadList([])
+        hungList.paginateGate.arm()
+        let fastList = FakeThreadList([
+            ThreadListItem(
+                rootEvent: threadEvent("$fast-root", timestamp: 1_000, sender: me, isOwn: true),
+                latestEvent: threadEvent("$fast-reply", timestamp: 3_000), numReplies: 1)
+        ])
+        let client = FakeThreadClient(
+            sdkRoom,
+            rooms: [
+                rooms[0].id: FakeThreadRoom(threads: hungList),
+                rooms[1].id: FakeThreadRoom(threads: fastList),
+            ])
+        feed.paginateTimeout = .milliseconds(30)
+        var finished = false
+        let opening = Task {
+            await feed.open(client: client, rooms: [rooms[0], rooms[1]], workspaceID: nil, ownUserID: me) { _ in }
+            finished = true
+        }
+        let settled = await eventually(timeout: .seconds(1)) { finished }
+        if !settled { hungList.paginateGate.release() }
+        await opening.value
+        #expect(settled)
+        #expect(!feed.isDiscovering)
+        #expect(feed.failedRoomCount == 1)
+        #expect(feed.items.map(\.root.eventID) == ["$fast-root"])
+
+        // Once the slow room unblocks, retrying recovers its thread cleanly.
+        hungList.values = [hungItem]
+        hungList.paginateGate.release()
+        await feed.retryFailed()
+        #expect(feed.failedRoomCount == 0)
+        #expect(Set(feed.items.map(\.root.eventID)) == ["$fast-root", "$hung-root"])
     }
 }
