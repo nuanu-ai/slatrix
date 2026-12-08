@@ -7,7 +7,10 @@ final class FakeThreadList: ThreadListService, @unchecked Sendable {
     private var storedValues: [ThreadListItem]
     private var storedFailPaginate = false
     private var storedRemainingPages = 1
+    private var storedLoading = false
+    var emulateSDKLoadingNoOp = false
     let pages = Recorder<Void>()
+    let paginateGate = Gate()
     private var listeners: [ThreadListEntriesListener] = []
     init(_ values: [ThreadListItem] = []) {
         self.storedValues = values
@@ -27,7 +30,19 @@ final class FakeThreadList: ThreadListService, @unchecked Sendable {
         set { lock.withLock { storedRemainingPages = newValue } }
     }
     override func paginate() async throws {
+        if emulateSDKLoadingNoOp {
+            let alreadyLoading = lock.withLock {
+                if storedLoading { return true }
+                storedLoading = true
+                return false
+            }
+            if alreadyLoading { return }
+        }
+        defer {
+            if emulateSDKLoadingNoOp { lock.withLock { storedLoading = false } }
+        }
         pages.append(())
+        await paginateGate.wait()
         let shouldFail = lock.withLock {
             if storedFailPaginate { return true }
             if storedRemainingPages > 0 { storedRemainingPages -= 1 }
@@ -37,7 +52,10 @@ final class FakeThreadList: ThreadListService, @unchecked Sendable {
     }
     override func items() -> [ThreadListItem] { values }
     override func paginationState() -> ThreadListPaginationState {
-        .idle(endReached: lock.withLock { storedRemainingPages == 0 })
+        lock.withLock {
+            if storedLoading { return .loading }
+            return .idle(endReached: storedRemainingPages == 0)
+        }
     }
     override func subscribeToItemsUpdates(listener: ThreadListEntriesListener) -> TaskHandle {
         let current = lock.withLock {
@@ -107,22 +125,31 @@ final class FakeEventTimeline: Timeline, @unchecked Sendable {
 /// A joined room with a thread list and event-focused timelines keyed by event ID.
 final class FakeThreadRoom: Room, @unchecked Sendable {
     let threads: FakeThreadList
+    var nextThreadLists: [FakeThreadList] = []
     let timelines: [String: FakeEventTimeline]
     let configurations = Recorder<TimelineConfiguration>()
+    let sentSingleReceipts = Recorder<(type: ReceiptType, thread: ReceiptThread, eventID: String)>()
+    let markedRoomReceipts = Recorder<ReceiptType>()
     let receiptGate = Gate()
+    let singleReceiptGate = Gate()
     let timelineGate = Gate()
     private let lock = NSLock()
     private var storedReceipts: [ReceiptThread: UserReceipt]
     private var storedPrivateReceipts: [ReceiptThread: UserReceipt]
+    var eventTimestamps: [String: UInt64]
+    var redactedEventIDs = Set<String>()
     var fail = false
+    var failSingleReceipt = false
     init(
         threads: FakeThreadList = FakeThreadList(), timelines: [String: FakeEventTimeline] = [:],
-        receipts: [ReceiptThread: UserReceipt] = [:], privateReceipts: [ReceiptThread: UserReceipt] = [:]
+        receipts: [ReceiptThread: UserReceipt] = [:], privateReceipts: [ReceiptThread: UserReceipt] = [:],
+        eventTimestamps: [String: UInt64] = [:]
     ) {
         self.threads = threads
         self.timelines = timelines
         self.storedReceipts = receipts
         self.storedPrivateReceipts = privateReceipts
+        self.eventTimestamps = eventTimestamps
         super.init(noHandle: .init())
     }
     required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
@@ -135,7 +162,11 @@ final class FakeThreadRoom: Room, @unchecked Sendable {
         set { lock.withLock { storedPrivateReceipts = newValue } }
     }
     override func membership() -> Membership { .joined }
-    override func threadListService() -> ThreadListService { threads }
+    override func threadListService() -> ThreadListService {
+        lock.withLock {
+            nextThreadLists.isEmpty ? threads : nextThreadLists.removeFirst()
+        }
+    }
     override func loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String) async throws
         -> UserReceipt?
     {
@@ -145,6 +176,24 @@ final class FakeThreadRoom: Room, @unchecked Sendable {
         case .readPrivate: return lock.withLock { storedPrivateReceipts[thread] }
         case .fullyRead: return nil
         }
+    }
+    override func loadOrFetchEvent(eventId: String) async throws -> TimelineEvent {
+        let (isRedacted, ts) = lock.withLock { (redactedEventIDs.contains(eventId), eventTimestamps[eventId]) }
+        if isRedacted {
+            return FakeRedactedTimelineEvent(eventID: eventId, ts: ts ?? 0)
+        }
+        if let ts {
+            return FakeThreadReply(eventID: eventId, root: nil, ts: ts, body: "Event")
+        }
+        throw URLError(.resourceUnavailable)
+    }
+    override func sendSingleReceipt(receiptType: ReceiptType, thread: ReceiptThread, eventId: String) async throws {
+        await singleReceiptGate.wait()
+        if failSingleReceipt { throw ClientError.Generic(msg: "receipt failed", details: nil) }
+        sentSingleReceipts.append((receiptType, thread, eventId))
+    }
+    override func markAsRead(receiptType: ReceiptType) async throws {
+        markedRoomReceipts.append(receiptType)
     }
     override func timelineWithConfiguration(configuration: TimelineConfiguration) async throws -> Timeline {
         configurations.append(configuration)
@@ -176,4 +225,21 @@ func threadEvent(
     ThreadListItemEvent(
         eventId: id, timestamp: timestamp, sender: sender, senderProfile: .unavailable, isOwn: isOwn,
         content: content ?? textEvent(id, body: "Original snapshot").content)
+}
+
+private final class FakeRedactedTimelineEvent: TimelineEvent, @unchecked Sendable {
+    let id: String
+    let ts: UInt64
+    init(eventID: String, ts: UInt64) {
+        self.id = eventID
+        self.ts = ts
+        super.init(noHandle: .init())
+    }
+    required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+    override func eventId() -> String { id }
+    override func timestamp() -> UInt64 { ts }
+    override func senderId() -> String { "@alice:example.org" }
+    override func content() throws -> TimelineEventContent {
+        throw ClientError.Generic(msg: "Failed to get original content", details: nil)
+    }
 }

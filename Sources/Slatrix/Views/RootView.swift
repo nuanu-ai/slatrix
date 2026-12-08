@@ -1703,7 +1703,9 @@ struct RootView: View {
                 onMarkRoomRead: { markReadState($0, unread: false) },
                 onMarkItemRead: { item in
                     guard item.kind != .invite else { return }
-                    if let room = matrix.rooms.first(where: { $0.id == item.roomID }),
+                    if item.threadRootID != nil {
+                        Task { await matrix.markActivityThreadItemRead(item) }
+                    } else if let room = matrix.rooms.first(where: { $0.id == item.roomID }),
                         room.membership == "join", room.hasUnread || room.mentions > 0
                     {
                         markReadState(room, unread: false)
@@ -2584,10 +2586,13 @@ struct RootView: View {
         let roomsToRead = scope.rooms.filter { $0.membership == "join" && UnreadBadge($0) != .none }
         let readRoomIDs = Set(roomsToRead.map(\.id))
         for room in roomsToRead { markReadState(room, unread: false) }
-        // Rooms written above mark their own items seen on success; mark local replies for already-read rooms at once.
-        let localItemIDs = Set(
-            scope.items.filter { $0.kind != .invite && !readRoomIDs.contains($0.roomID) }.map(\.id))
-        if !localItemIDs.isEmpty { matrix.activity.markSeen { localItemIDs.contains($0.id) } }
+        // Rooms written above mark their own items seen on success; mark non-thread local items for already-read rooms
+        // immediately and send threaded receipts for unread threads in already-read rooms.
+        let localNonThreadIDs = Set(
+            scope.items.filter { $0.kind != .invite && $0.threadRootID == nil && !readRoomIDs.contains($0.roomID) }
+                .map(\.id))
+        if !localNonThreadIDs.isEmpty { matrix.activity.markSeen { localNonThreadIDs.contains($0.id) } }
+        Task { await matrix.markAllThreadsRead(inWorkspace: spaceID, excludingRooms: readRoomIDs) }
     }
     private func updateActionThreadVisibility() {
         matrix.setMessageActionThread(rootID: threadRoot?.eventID == threadReadyID ? threadReadyID : nil)

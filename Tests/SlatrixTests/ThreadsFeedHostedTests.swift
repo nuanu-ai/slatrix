@@ -49,7 +49,8 @@ struct ThreadsFeedHostedTests {
                     let time = UInt64(1_761_192_000_000 - index * 60_000)
                     threads.append(
                         ThreadListItem(
-                            rootEvent: threadEvent(rootID, timestamp: time),
+                            rootEvent: threadEvent(
+                                rootID, timestamp: time, sender: "@reader:example.org", isOwn: true),
                             latestEvent: threadEvent(rootID + "-reply", timestamp: time + 30_000), numReplies: 3))
                     for (offset, eventID) in [rootID, rootID + "-reply"].enumerated() {
                         let body = bodies[index * 2 + offset]

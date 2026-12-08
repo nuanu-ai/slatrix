@@ -91,8 +91,10 @@ enum ActivityBadge {
     static func isCoveredByReceipt(
         _ item: ActivityItem, receiptEventID: String, receiptTimestampMs: UInt64?
     ) -> Bool {
-        if item.kind != .reaction, let eventID = item.receiptEventID ?? item.eventID, receiptEventID == eventID {
-            return true
+        if item.kind != .reaction, let eventID = item.receiptEventID ?? item.eventID {
+            if receiptEventID == eventID { return true }
+            guard let receiptTimestampMs else { return false }
+            return receiptTimestampMs > milliseconds(for: item.timestamp)
         }
         guard let receiptTimestampMs else { return false }
         return receiptTimestampMs >= milliseconds(for: item.timestamp)
@@ -464,6 +466,13 @@ struct ServerNotificationEntry: Equatable, Sendable {
 
     nonisolated static func key(roomID: String, eventID: String) -> String {
         "\(roomID.utf8.count):\(roomID)\(eventID)"
+    }
+
+    nonisolated static func roomID(fromKey key: String) -> String? {
+        guard let colon = key.firstIndex(of: ":"), let count = Int(key[..<colon]), count > 0 else { return nil }
+        let start = key.utf8.index(after: colon)
+        guard let end = key.utf8.index(start, offsetBy: count, limitedBy: key.utf8.endIndex) else { return nil }
+        return String(key[start..<end])
     }
 
     nonisolated static func previewBody(
