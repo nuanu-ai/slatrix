@@ -187,4 +187,18 @@ class ActivityScreenTest {
         }
         compose.onNodeWithText("1 unread mention").assertExists()
     }
+
+    // capability: threads.feed
+    @Test fun threadsFilterChipShowsUnreadStateWhenUnreadThreadsExist() {
+        val unread = androidx.compose.runtime.mutableStateOf(false)
+        compose.setContent {
+            SlatrixTheme {
+                ActivityScreen(emptyList(), {}, {}, hasUnreadThreads = unread.value)
+            }
+        }
+        compose.onNodeWithText("Threads").assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+        compose.runOnIdle { unread.value = true }
+        compose.waitForIdle()
+        compose.onNodeWithText("Threads").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread"))
+    }
 }

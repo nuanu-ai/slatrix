@@ -57,7 +57,7 @@ class MatrixThreadFeedTest {
                 latest = event("\$answer", "@sam:example.org", 50u, "Yes, Friday")),
             thread(root = event("\$elsewhere", "@sam:example.org", 3u, "Lunch plans"),
                 latest = event("\$elsewhere-reply", "@mira:example.org", 60u, "Pizza")),
-        ))
+        ), eventTimestamps = mapOf("\$room-latest" to 60u))
         val client = object : Client(NoHandle) {
             override fun getRoom(roomId: String): Room? = design.takeIf { it.roomId == roomId }
         }
@@ -120,12 +120,63 @@ class MatrixThreadFeedTest {
         feed.refresh(design.roomId)
         assertEquals(false, feed.state.first { !it.items.single().unread }.items.single().unread)
     }
+
+    // capability: threads.feed
+    @Test fun privateReceiptsSameMillisecondRepliesAndUnresolvableReceiptsRespectExactServerOrder() = runTest {
+        val design = FeedRoom("!design:example.org", listOf(
+            // Joined only through a private thread receipt on `$priv-r1`.
+            thread(root = event("\$priv", "@sam:example.org", 1u, "Private receipt thread"),
+                latest = event("\$priv-r1", "@mira:example.org", 50u, "Read privately")),
+            // Thread receipt points to `$same-1` at t=50, while a newer reply `$same-2` arrived in the same millisecond.
+            thread(root = event("\$same", "@alex:example.org", 2u, "Same ms thread"),
+                latest = event("\$same-2", "@sam:example.org", 50u, "Second reply same ms")),
+            // Thread with an unresolvable unthreaded receipt target whose client send timestamp is huge.
+            thread(root = event("\$uncached", "@alex:example.org", 3u, "Uncached receipt test"),
+                latest = event("\$u1", "@sam:example.org", 50u, "Still unread")),
+        ),
+            receipts = mapOf("\$same" to UserReceipt("\$same-1", Receipt(50u))),
+            privateReceipts = mapOf("\$priv" to UserReceipt("\$priv-r1", Receipt(50u))),
+            eventTimestamps = mapOf("\$same-1" to 50u, "\$priv-r1" to 50u),
+        )
+        design.unthreadedReceipt = UserReceipt("\$missing-event", Receipt(9_999u))
+        val client = object : Client(NoHandle) {
+            override fun getRoom(roomId: String): Room? = design.takeIf { it.roomId == roomId }
+        }
+        val feed = MatrixThreadFeed(backgroundScope, client, "@alex:example.org",
+            listOf(RoomSummary(design.roomId, "design", false, "", UnreadBadge.Bold, "D", 0)))
+
+        val items = feed.state.first { !it.loading }.items.associateBy { it.rootId }
+        assertEquals("Private thread receipt counts as participation", setOf("\$priv", "\$same", "\$uncached"), items.keys)
+        assertEquals("Private thread receipt clears matching reply", false, items.getValue("\$priv").unread)
+        assertEquals("Same-ms newer reply with different eventId stays unread", true, items.getValue("\$same").unread)
+        assertEquals("Unresolvable receipt target never falls back to client receipt wall-clock time",
+            true, items.getValue("\$uncached").unread)
+
+        // Pre-await room snapshot clears listed replies without wiping a reply that arrives before markRoomRead applies.
+        val snapshot = feed.snapshotRoomThreads(design.roomId)
+        design.change(listOf(
+            thread(root = event("\$priv", "@sam:example.org", 1u, "Private receipt thread"),
+                latest = event("\$priv-r1", "@mira:example.org", 50u, "Read privately")),
+            thread(root = event("\$same", "@alex:example.org", 2u, "Same ms thread"),
+                latest = event("\$same-2", "@sam:example.org", 50u, "Second reply same ms")),
+            thread(root = event("\$uncached", "@alex:example.org", 3u, "Uncached receipt test"),
+                latest = event("\$u2", "@sam:example.org", 60u, "Arrived mid-flight")),
+        ))
+        feed.state.first { it.items.firstOrNull { item -> item.rootId == "\$uncached" }?.latest?.body == "Arrived mid-flight" }
+        feed.markRoomRead(design.roomId, snapshot)
+        val after = feed.state.first { it.items.firstOrNull { item -> item.rootId == "\$same" }?.unread == false }
+            .items.associateBy { it.rootId }
+        assertEquals("Snapshotted thread clears", false, after.getValue("\$same").unread)
+        assertEquals("Reply arriving after snapshot stays unread", true, after.getValue("\$uncached").unread)
+    }
 }
 
 private class FeedRoom(val roomId: String, private val threads: List<ThreadListItem>,
     private val receipts: Map<String, UserReceipt> = emptyMap(),
+    private val privateReceipts: Map<String, UserReceipt> = emptyMap(),
     private val eventTimestamps: Map<String, ULong> = emptyMap()) : Room(NoHandle) {
     @Volatile var unthreadedReceipt: UserReceipt? = null
+    @Volatile var unthreadedPrivateReceipt: UserReceipt? = null
     private var loaded = emptyList<ThreadListItem>()
     private var listener: ThreadListEntriesListener? = null
     fun change(threads: List<ThreadListItem>) {
@@ -148,9 +199,17 @@ private class FeedRoom(val roomId: String, private val threads: List<ThreadListI
         }
     }
     override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? =
-        when (thread) {
-            is ReceiptThread.Thread -> receipts[thread.threadRootEventId]
-            ReceiptThread.Unthreaded -> unthreadedReceipt
+        when (receiptType) {
+            ReceiptType.READ -> when (thread) {
+                is ReceiptThread.Thread -> receipts[thread.threadRootEventId]
+                ReceiptThread.Unthreaded -> unthreadedReceipt
+                else -> null
+            }
+            ReceiptType.READ_PRIVATE -> when (thread) {
+                is ReceiptThread.Thread -> privateReceipts[thread.threadRootEventId]
+                ReceiptThread.Unthreaded -> unthreadedPrivateReceipt
+                else -> null
+            }
             else -> null
         }
 }
