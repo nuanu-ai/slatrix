@@ -575,6 +575,34 @@ class ThreadScreenTest {
         val unreadHeight = unreadRow.getUnclippedBoundsInRoot().let { it.bottom - it.top }
         assertEquals("Unread indicator dot must not change the thread bar's height", readHeight, unreadHeight)
     }
+
+    // capability: activity.open-item
+    @Test fun jumpingToAHighlightedMessageFiresOnHighlightSeenOnlyOnceDecryptedAndVisible() {
+        val room = RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0)
+        fun msg(kind: MessageKind, body: String) = ConversationMessage(
+            "row-target", "\$target", "@sam:example.org", "Sam", body, null, 2_000L,
+            kind, MessageSendState.Sent, false, "S", 0,
+        )
+        val state = mutableStateOf(ConversationState(
+            rows = listOf(msg(MessageKind.Encrypted, "Waiting for this message")),
+            loading = false, hasMore = false, focused = true, highlight = "\$target", jump = 1,
+        ))
+        val seen = mutableListOf<String>()
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {},
+                    onHighlightSeen = { row -> row.eventId?.let(seen::add) })
+            }
+        }
+        compose.waitForIdle()
+        assertTrue("Undecrypted highlighted message must not fire onHighlightSeen", seen.isEmpty())
+
+        compose.runOnIdle {
+            state.value = state.value.copy(rows = listOf(msg(MessageKind.Text, "Decrypted mention")))
+        }
+        compose.waitForIdle()
+        assertEquals(listOf("\$target"), seen)
+    }
 }
 
 /** One room with a thread of five replies, whose timeline waits for [page]; the room's other calls answer nothing. */

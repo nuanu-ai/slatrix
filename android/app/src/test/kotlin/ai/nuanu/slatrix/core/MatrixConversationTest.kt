@@ -1319,6 +1319,90 @@ class MatrixConversationTest {
         conversation.close()
     }
 
+    // capability: activity.open-item
+    @Test fun acknowledgeSeenSendsForwardOnlyTargetedReceiptAndRespectsGuards() = runTest {
+        // 1) Focused timeline (jumped to older message `$old`): sends forward-only ReceiptType.READ without moving backwards.
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest", timestamp = 5_000u)))
+        val around = ConversationTimeline(listOf(
+            conversationItem("earlier", "\$earlier", "Earlier", timestamp = 2_000u),
+            conversationItem("old", "\$old", "Target", timestamp = 2_000u),
+            conversationItem("after", "\$after", "After", timestamp = 3_000u),
+        ))
+        val jumpRoom = JumpRoom(live, around)
+        // Existing receipt is on `$earlier` (same millisecond 2000, earlier in timeline order) -> `$old` MUST advance receipt!
+        jumpRoom.receipts[ReceiptType.READ to ReceiptThread.Main] = UserReceipt("\$earlier", Receipt(2_000u))
+        jumpRoom.eventTimestamps["\$earlier"] = 2_000u
+        val focused = MatrixConversation(backgroundScope, jumpRoom, at = "\$old")
+        try {
+            focused.state.first { !it.loading && it.focused }
+            assertFalse("Edit-mention must not send a targeted receipt", focused.acknowledgeSeen("\$old", 2_000L, isEditMention = true))
+            assertTrue(around.receipts.tryReceive().isFailure)
+
+            assertTrue("Focused jump advances receipt past earlier same-ms event", focused.acknowledgeSeen("\$old", 2_000L))
+            assertEquals(ReceiptType.READ to "\$old", around.receipts.receive())
+
+            // Receipt is now on `$after` (later in timeline order): acknowledging `$old` must NOT move receipt backwards.
+            jumpRoom.receipts[ReceiptType.READ to ReceiptThread.Main] = UserReceipt("\$after", Receipt(3_000u))
+            jumpRoom.eventTimestamps["\$after"] = 3_000u
+            assertTrue("Already covered by newer receipt returns true without sending", focused.acknowledgeSeen("\$old", 2_000L))
+            assertTrue(around.receipts.tryReceive().isFailure)
+
+            // Unknown uncached receipt target must fail closed rather than risk moving backwards.
+            jumpRoom.receipts[ReceiptType.READ to ReceiptThread.Main] = UserReceipt("\$uncached", Receipt(9_999u))
+            assertFalse("Unknown receipt order must fail closed", focused.acknowledgeSeen("\$old", 2_000L))
+            assertTrue(around.receipts.tryReceive().isFailure)
+        } finally {
+            focused.close()
+        }
+
+        // 2) Live channel mid-scroll + encrypted guard + heldUnread guard.
+        val encrypted = TimelineItemContent.MsgLike(MsgLikeContent(
+            MsgLikeKind.UnableToDecrypt(EncryptedMessage.Unknown), null, null, null,
+        ))
+        val midTimeline = ConversationTimeline(listOf(
+            conversationItem("m1", "\$m1", "", content = encrypted, timestamp = 1_000u),
+            conversationItem("m2", "\$m2", "Newest", timestamp = 4_000u),
+        ))
+        val midRoom = ConversationRoom(midTimeline)
+        val mid = MatrixConversation(backgroundScope, midRoom)
+        try {
+            mid.state.first { it.rows.messages.size == 2 }
+            assertFalse("Undecrypted message must not send targeted receipt", mid.acknowledgeSeen("\$m1", 1_000L))
+            assertTrue(midTimeline.receipts.tryReceive().isFailure)
+
+            midTimeline.emit(listOf(TimelineDiff.Set(0u, conversationItem("m1", "\$m1", "Decrypted", timestamp = 1_000u))))
+            mid.state.first { it.rows.messages.first().kind == MessageKind.Text }
+
+            assertTrue(mid.markUnread())
+            assertFalse("heldUnread blocks targeted receipts", mid.acknowledgeSeen("\$m1", 1_000L))
+            assertTrue(midTimeline.receipts.tryReceive().isFailure)
+
+            mid.clearVisit()
+            assertTrue("Mid-scroll decrypted message sends targeted receipt", mid.acknowledgeSeen("\$m1", 1_000L))
+            assertEquals(ReceiptType.READ to "\$m1", midTimeline.receipts.receive())
+        } finally {
+            mid.close()
+        }
+
+        // 3) Thread root must never receive a targeted threaded receipt.
+        val threadTimeline = ConversationTimeline(listOf(
+            conversationItem("root", "\$root", "Root", timestamp = 1_000u),
+            conversationItem("r1", "\$r1", "Reply 1", timestamp = 2_000u),
+            conversationItem("r2", "\$r2", "Reply 2", timestamp = 3_000u),
+        ))
+        val threadRoom = ConversationRoom(threadTimeline)
+        val thread = MatrixConversation(backgroundScope, threadRoom, threadRoot = "\$root")
+        try {
+            thread.state.first { it.rows.messages.size == 3 }
+            assertFalse("Thread root must never receive targeted receipt", thread.acknowledgeSeen("\$root", 1_000L))
+            assertTrue(threadTimeline.receipts.tryReceive().isFailure)
+            assertTrue("Mid-thread reply sends forward-only receipt", thread.acknowledgeSeen("\$r1", 2_000L))
+            assertEquals(ReceiptType.READ to "\$r1", threadTimeline.receipts.receive())
+        } finally {
+            thread.close()
+        }
+    }
+
     // capability: conversation.history
     @Test fun forwardPagingReadsPastHiddenEventsToTheNextMessage() = runTest {
         val next = conversationItem("next", "\$next", "Next visible message")
@@ -1998,8 +2082,18 @@ class MatrixConversationTest {
 private class JumpRoom(private val live: Timeline, private val around: Timeline,
     private val threadRoots: Map<String, String> = emptyMap()) : Room(NoHandle) {
     val focuses = mutableListOf<TimelineFocus>()
-    override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent = object : TimelineEvent(NoHandle) {
-        override fun threadRootEventId(): String? = threadRoots[eventId]
+    val receipts = mutableMapOf<Pair<ReceiptType, ReceiptThread>, UserReceipt>()
+    val eventTimestamps = mutableMapOf<String, ULong>()
+    override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? =
+        receipts[receiptType to thread]
+    override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent {
+        val ts = eventTimestamps[eventId]
+        val root = threadRoots[eventId]
+        if (ts == null && root == null) throw IllegalStateException("Unknown event $eventId")
+        return object : TimelineEvent(NoHandle) {
+            override fun threadRootEventId(): String? = root
+            override fun timestamp(): ULong = ts ?: 0u
+        }
     }
     var aroundFailure: Exception? = null
     override suspend fun isDirect(): Boolean = false

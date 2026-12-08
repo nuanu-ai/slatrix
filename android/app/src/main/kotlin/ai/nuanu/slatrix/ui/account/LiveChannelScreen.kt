@@ -159,7 +159,9 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     /** Opened to reply, so the field takes the keyboard, as Slack's thread does after Reply in thread. */
     replying: Boolean = false,
     /** Opens a thread to reply in it, from a message's menu; [onOpenThread] opens one to read. */
-    onReplyInThread: (rootEventId: String) -> Unit = onOpenThread) {
+    onReplyInThread: (rootEventId: String) -> Unit = onOpenThread,
+    /** Told once a jumped-to highlighted message is decrypted and visible in the viewport. */
+    onHighlightSeen: (ConversationMessage) -> Unit = {}) {
     val colors = SlatrixTheme.colors
     val context = LocalContext.current
     val list = rememberLazyListState()
@@ -222,6 +224,21 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                     list.layoutInfo.viewportStartOffset.toFloat(), list.layoutInfo.viewportEndOffset.toFloat())
             }
         }.distinctUntilChanged().collect { visible -> if (visible) read(event) }
+    }
+    val highlightSeen by rememberUpdatedState(onHighlightSeen)
+    val highlightedRow = state.highlight?.let { targetId ->
+        state.rows.firstOrNull { it is ConversationMessage && it.eventId == targetId } as? ConversationMessage
+    }
+    LaunchedEffect(highlightedRow?.id, highlightedRow?.eventId, highlightedRow?.kind, state.jump, ready, resumed, jumped, reconnects) {
+        val row = highlightedRow ?: return@LaunchedEffect
+        if (row.eventId == null || row.kind == MessageKind.Encrypted || row.sendState != MessageSendState.Sent) return@LaunchedEffect
+        if (!resumed || !jumped || !ready || state.seekingTarget) return@LaunchedEffect
+        snapshotFlow {
+            list.layoutInfo.visibleItemsInfo.any { item ->
+                item.key == row.id && ReadState.seen(item.offset.toFloat(), (item.offset + item.size).toFloat(),
+                    list.layoutInfo.viewportStartOffset.toFloat(), list.layoutInfo.viewportEndOffset.toFloat())
+            }
+        }.distinctUntilChanged().collect { visible -> if (visible) highlightSeen(row) }
     }
     LaunchedEffect(list, jumped, ready, isThread) {
         if (!jumped || !ready) return@LaunchedEffect

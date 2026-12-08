@@ -206,6 +206,321 @@ class MatrixActivityTest {
         assertEquals("@Mira Chen and @kai, can you look?", ask.body)
         assertEquals("sam", ask.senderName)
     }
+
+    // capability: activity.feed
+    @Test fun livePlainEditsAreIgnoredWhileEditMentionsUseNewContentAndTrackReceiptEventId() = runTest {
+        val activity = MatrixActivity("@alex:example.org", backgroundScope) { room, event ->
+            if (room == "!team:example.org" && event == "\$orig") ReactedEvent("Before", threadRoot = "\$root") else null
+        }
+        val plainEditRaw = """{"type":"m.room.message","content":{"body":"* typo fix","m.new_content":{"body":"typo fix"},"m.relates_to":{"rel_type":"m.replace","event_id":"${'$'}old"}}}"""
+        val mentionEditRaw = """{"type":"m.room.message","content":{"body":"* @alex please review","m.new_content":{"body":"@alex please review"},"m.relates_to":{"rel_type":"m.replace","event_id":"${'$'}orig"}}}"""
+        activity.listener.onNotification(
+            item("\$plain-edit", 1_000u, "@sam:example.org",
+                TimelineEventContent.MessageLike(MessageLikeEventContent.RoomMessage(
+                    MessageType.Text(TextMessageContent("* typo fix", null)), null)),
+                plainEditRaw, mention = false, thread = null, direct = false),
+            "!team:example.org",
+        )
+        activity.listener.onNotification(
+            item("\$mention-edit", 2_000u, "@sam:example.org",
+                TimelineEventContent.MessageLike(MessageLikeEventContent.RoomMessage(
+                    MessageType.Text(TextMessageContent("* @alex please review", null)), null)),
+                mentionEditRaw, mention = true, thread = null, direct = false),
+            "!team:example.org",
+        )
+
+        val shown = activity.items.first { it.isNotEmpty() }.single()
+        assertEquals("!team:example.org \$mention-edit", shown.id)
+        assertEquals("Edit-mention jumps to the original message", "\$orig", shown.eventId)
+        assertEquals("Edit-mention tracks the edit event for receipts", "\$mention-edit", shown.receiptEventId)
+        assertEquals("@alex please review", shown.body)
+        assertEquals("Recovers thread root from original message", "\$root", shown.threadRoot)
+        assertEquals(ActivityKind.Mention, shown.kind)
+    }
+
+    // capability: activity.feed
+    @Test fun serverNotificationParserHandlesHighlightsThreadsEditsReactionsRedactionsAndInvalidTimestamps() {
+        val json = """
+        {
+          "next_token": "tok-2",
+          "notifications": [
+            {
+              "room_id": "!team:example.org",
+              "read": false,
+              "actions": ["notify", {"set_tweak": "highlight"}],
+              "event": {
+                "event_id": "${'$'}m1",
+                "type": "m.room.message",
+                "sender": "@sam:example.org",
+                "origin_server_ts": 5000,
+                "content": {"msgtype": "m.text", "body": "@alex check"}
+              }
+            },
+            {
+              "room_id": "!team:example.org",
+              "read": true,
+              "actions": ["notify", {"set_tweak": "highlight", "value": false}],
+              "event": {
+                "event_id": "${'$'}t1",
+                "type": "m.room.message",
+                "sender": "@mira:example.org",
+                "origin_server_ts": 6000,
+                "content": {
+                  "msgtype": "m.text",
+                  "body": "Thread reply",
+                  "m.relates_to": {"rel_type": "m.thread", "event_id": "${'$'}root"}
+                }
+              }
+            },
+            {
+              "room_id": "!team:example.org",
+              "read": false,
+              "actions": ["notify"],
+              "event": {
+                "event_id": "${'$'}plain-edit",
+                "type": "m.room.message",
+                "sender": "@sam:example.org",
+                "origin_server_ts": 7000,
+                "content": {"body": "* fixed", "m.relates_to": {"rel_type": "m.replace", "event_id": "${'$'}m1"}}
+              }
+            },
+            {
+              "room_id": "!team:example.org",
+              "read": false,
+              "actions": ["notify", {"set_tweak": "highlight", "value": true}],
+              "event": {
+                "event_id": "${'$'}edit-mention",
+                "type": "m.room.message",
+                "sender": "@sam:example.org",
+                "origin_server_ts": 7500,
+                "content": {
+                  "body": "* ping @alex",
+                  "m.new_content": {"body": "ping @alex", "formatted_body": "<a href=\"https://matrix.to/#/@alex:example.org\">Alex</a>"},
+                  "m.relates_to": {"rel_type": "m.replace", "event_id": "${'$'}orig"}
+                }
+              }
+            },
+            {
+              "room_id": "!team:example.org",
+              "read": false,
+              "actions": ["notify"],
+              "event": {
+                "event_id": "${'$'}rx1",
+                "type": "m.reaction",
+                "sender": "@sam:example.org",
+                "origin_server_ts": 8000,
+                "content": {"m.relates_to": {"rel_type": "m.annotation", "event_id": "${'$'}mine", "key": "🚀"}}
+              }
+            },
+            {
+              "room_id": "!team:example.org",
+              "read": false,
+              "actions": ["notify"],
+              "event": {
+                "event_id": "${'$'}redacted",
+                "type": "m.room.message",
+                "sender": "@sam:example.org",
+                "origin_server_ts": 8500,
+                "unsigned": {"redacted_because": {"event_id": "${'$'}del"}},
+                "content": {}
+              }
+            },
+            {
+              "room_id": "!team:example.org",
+              "read": false,
+              "actions": ["notify"],
+              "event": {
+                "event_id": "${'$'}bad-ts",
+                "type": "m.room.message",
+                "sender": "@sam:example.org",
+                "origin_server_ts": -5,
+                "content": {"body": "negative"}
+              }
+            },
+            {
+              "room_id": "!team:example.org",
+              "read": false,
+              "actions": ["notify"],
+              "event": {
+                "event_id": "${'$'}bool-ts",
+                "type": "m.room.message",
+                "sender": "@sam:example.org",
+                "origin_server_ts": true,
+                "content": {"body": "boolean"}
+              }
+            }
+          ]
+        }
+        """.trimIndent()
+
+        val page = ServerNotificationParser.parsePage(json)
+        assertEquals("tok-2", page.nextToken)
+        assertTrue(page.hasRawItems)
+        assertEquals(listOf("\$m1", "\$t1", "\$edit-mention", "\$rx1"), page.entries.map { it.eventId })
+        assertTrue(page.entries[0].hasHighlight)
+        assertFalse("highlight value:false must not set hasHighlight", page.entries[1].hasHighlight)
+        assertEquals("\$root", page.entries[1].threadRootId)
+        assertTrue(page.entries[1].read)
+        assertEquals("\$orig", page.entries[2].editedEventId)
+        assertEquals("ping @alex", page.entries[2].body)
+        assertEquals("\$mine", page.entries[3].reactionTargetId)
+        assertEquals("🚀", page.entries[3].reactionKey)
+    }
+
+    // capability: activity.feed
+    @Test fun ingestServerNotificationsHydratesEncryptedRehydratesPlaceholdersIgnoresThreadRoomReadAndRespectsTombstones() = runTest {
+        val roomSummary = RoomSummary("!team:example.org", "Team", false, "", UnreadBadge.Bold, "T", 0)
+        var keysUnlocked = false
+        val events = mutableMapOf<String, () -> TimelineEvent>(
+            // Encrypted thread reply: Synapse sent room-level `read: true`, must stay unread until thread receipts cover it.
+            "\$enc-thread" to {
+                object : TimelineEvent(NoHandle) {
+                    override fun eventId(): String = "\$enc-thread"
+                    override fun senderId(): String = "@sam:example.org"
+                    override fun timestamp(): ULong = 5_000u
+                    override fun threadRootEventId(): String = "\$root"
+                    override fun content(): TimelineEventContent = TimelineEventContent.MessageLike(
+                        if (!keysUnlocked) MessageLikeEventContent.RoomEncrypted
+                        else MessageLikeEventContent.RoomMessage(
+                            MessageType.Text(TextMessageContent(
+                                "> <@alex:example.org> old quote\n\n<p>ping</p>",
+                                FormattedBody(MessageFormat.Html,
+                                    "<mx-reply><blockquote><a href=\"https://matrix.to/#/@alex:example.org\">Alex</a></blockquote></mx-reply>" +
+                                        "<a href=\"https://matrix.to/#/@alex:example.org\">Alex</a> take a look"),
+                            )),
+                            "\$parent",
+                        ),
+                    )
+                }
+            },
+            // Redacted original message: an edit-mention referencing it must be dropped.
+            "\$deleted-orig" to {
+                object : TimelineEvent(NoHandle) {
+                    override fun eventId(): String = "\$deleted-orig"
+                    override fun senderId(): String = "@sam:example.org"
+                    override fun timestamp(): ULong = 3_000u
+                    override fun threadRootEventId(): String? = null
+                    override fun content(): TimelineEventContent = throw ClientException.Generic("Failed to get original content", null)
+                }
+            },
+            "\$edit-of-deleted" to {
+                object : TimelineEvent(NoHandle) {
+                    override fun eventId(): String = "\$edit-of-deleted"
+                    override fun senderId(): String = "@sam:example.org"
+                    override fun timestamp(): ULong = 6_000u
+                    override fun threadRootEventId(): String? = null
+                    override fun content(): TimelineEventContent = TimelineEventContent.MessageLike(
+                        MessageLikeEventContent.RoomMessage(MessageType.Text(TextMessageContent("@alex secret", null)), null))
+                }
+            },
+            // Tombstoned event: must not be resurrected by in-flight backfill.
+            "\$tombstoned" to {
+                object : TimelineEvent(NoHandle) {
+                    override fun eventId(): String = "\$tombstoned"
+                    override fun senderId(): String = "@sam:example.org"
+                    override fun timestamp(): ULong = 7_000u
+                    override fun threadRootEventId(): String? = null
+                    override fun content(): TimelineEventContent = TimelineEventContent.MessageLike(
+                        MessageLikeEventContent.RoomMessage(MessageType.Text(TextMessageContent("Gone", null)), null))
+                }
+            },
+        )
+        val client = object : Client(NoHandle) {
+            override fun getRoom(roomId: String): Room? = if (roomId != "!team:example.org") null else object : Room(NoHandle) {
+                override fun membership(): Membership = Membership.JOINED
+                override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent =
+                    events[eventId]?.invoke() ?: throw IllegalStateException("missing $eventId")
+                override suspend fun member(userId: String): RoomMember =
+                    RoomMember(userId, "Sam", null, null, null, MembershipState.Join, false, PowerLevel.Value(0),
+                        false, uniffi.matrix_sdk.RoomMemberRole.USER, null, false)
+                override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? = null
+            }
+        }
+        val activity = MatrixActivity("@alex:example.org", backgroundScope) { _, _ -> null }
+        activity.remove("!team:example.org", setOf("\$tombstoned"))
+
+        val entries = listOf(
+            ServerNotificationEntry("\$enc-thread", "!team:example.org", "@sam:example.org", "m.room.encrypted", 5_000L,
+                read = true, hasHighlight = false, threadRootId = "\$root"),
+            ServerNotificationEntry("\$edit-of-deleted", "!team:example.org", "@sam:example.org", "m.room.message", 6_000L,
+                read = false, hasHighlight = true, body = "@alex secret", editedEventId = "\$deleted-orig"),
+            ServerNotificationEntry("\$tombstoned", "!team:example.org", "@sam:example.org", "m.room.message", 7_000L,
+                read = false, hasHighlight = false, body = "Gone"),
+        )
+        activity.ingestServerNotifications(client, listOf(roomSummary), entries)
+        val locked = activity.items.value.single()
+        assertEquals("\$enc-thread", locked.eventId)
+        assertEquals("Waiting for this message", locked.body)
+        assertTrue("Synapse room-level read:true must not mark a thread reply read without a thread receipt", locked.unread)
+
+        // Unlock keys and re-ingest: encrypted placeholder upgrades in place and detects HTML mention pill.
+        keysUnlocked = true
+        activity.ingestServerNotifications(client, listOf(roomSummary), entries)
+        val unlocked = activity.items.value.single()
+        assertEquals(ActivityKind.Mention, unlocked.kind)
+        assertTrue("Placeholder must upgrade once decrypted", unlocked.body != "Waiting for this message")
+        assertTrue(unlocked.unread)
+    }
+
+    // capability: activity.feed
+    @Test fun backfillFromServerPaginatesUpToThreePagesAndContinuesPastEmptyFilteredPage() = runTest {
+        val roomSummary = RoomSummary("!team:example.org", "Team", false, "", UnreadBadge.Bold, "T", 0)
+        val requestedTokens = mutableListOf<String?>()
+        val pages = mapOf<String?, String>(
+            // Page 1 has only a plain edit (raw items non-empty, parsed entries empty): MUST still fetch page 2!
+            null to """{"next_token":"p2","notifications":[{"room_id":"!team:example.org","read":false,"actions":["notify"],"event":{"event_id":"${'$'}e1","type":"m.room.message","sender":"@sam:example.org","origin_server_ts":1000,"content":{"body":"* edit","m.relates_to":{"rel_type":"m.replace","event_id":"${'$'}orig"}}}}]}""",
+            "p2" to """{"next_token":"p3","notifications":[{"room_id":"!team:example.org","read":false,"actions":["notify"],"event":{"event_id":"${'$'}m2","type":"m.room.message","sender":"@sam:example.org","origin_server_ts":2000,"content":{"body":"Page 2"}}}]}""",
+            "p3" to """{"next_token":"p4","notifications":[{"room_id":"!team:example.org","read":false,"actions":["notify"],"event":{"event_id":"${'$'}m3","type":"m.room.message","sender":"@sam:example.org","origin_server_ts":3000,"content":{"body":"Page 3"}}}]}""",
+            "p4" to """{"notifications":[{"room_id":"!team:example.org","read":false,"actions":["notify"],"event":{"event_id":"${'$'}m4","type":"m.room.message","sender":"@sam:example.org","origin_server_ts":4000,"content":{"body":"Page 4"}}}]}""",
+        )
+        val client = object : Client(NoHandle) {
+            override fun getRoom(roomId: String): Room? = if (roomId != "!team:example.org") null else object : Room(NoHandle) {
+                override fun membership(): Membership = Membership.JOINED
+                override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent = throw IllegalStateException("fallback")
+                override suspend fun member(userId: String): RoomMember =
+                    RoomMember(userId, "Sam", null, null, null, MembershipState.Join, false, PowerLevel.Value(0),
+                        false, uniffi.matrix_sdk.RoomMemberRole.USER, null, false)
+                override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? = null
+            }
+        }
+        val activity = MatrixActivity("@alex:example.org", backgroundScope) { _, _ -> null }
+        activity.backfillFromServer(client, listOf(roomSummary)) { token ->
+            requestedTokens += token
+            pages[token]
+        }
+        assertEquals("Caps at 3 pages and continues past a filtered page", listOf(null, "p2", "p3"), requestedTokens)
+        assertEquals(listOf("\$m3", "\$m2"), activity.items.value.map { it.eventId })
+    }
+
+    // capability: activity.badge
+    @Test fun reconcileReceiptsChecksBothPublicAndPrivateWhenLookupsFailAndMatchesReceiptEventId() = runTest {
+        val receipts = mapOf<Pair<ReceiptType, ReceiptThread>, UserReceipt>(
+            // Public receipt has a higher client wall-clock time on an uncached event `$other`, while private receipt matches `$edit1` directly.
+            (ReceiptType.READ to ReceiptThread.Main) to UserReceipt("\$other", Receipt(9_999u)),
+            (ReceiptType.READ_PRIVATE to ReceiptThread.Main) to UserReceipt("\$edit1", Receipt(1_000u)),
+        )
+        val client = object : Client(NoHandle) {
+            override fun getRoom(roomId: String): Room? = if (roomId != "!team:example.org") null else object : Room(NoHandle) {
+                override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? =
+                    receipts[receiptType to thread]
+                override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent = throw IllegalStateException("uncached")
+            }
+        }
+        val activity = MatrixActivity("@alex:example.org", backgroundScope) { _, _ -> null }
+        val editMentionRaw = """{"type":"m.room.message","content":{"body":"* @alex check","m.new_content":{"body":"@alex check"},"m.relates_to":{"rel_type":"m.replace","event_id":"${'$'}orig"}}}"""
+        activity.listener.onNotification(
+            item("\$edit1", 2_000u, "@sam:example.org",
+                TimelineEventContent.MessageLike(MessageLikeEventContent.RoomMessage(
+                    MessageType.Text(TextMessageContent("* @alex check", null)), null)),
+                editMentionRaw, mention = true, thread = null, direct = false),
+            "!team:example.org",
+        )
+        activity.items.first { it.isNotEmpty() }
+
+        activity.reconcileReceipts(client)
+        assertTrue("Private receipt matching receiptEventId clears edit-mention even when public lookup fails with newer client timestamp",
+            activity.items.value.none { it.unread })
+    }
 }
 
 class ActivityWorkspaceTest {

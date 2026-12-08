@@ -424,18 +424,24 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 }
                 if (update is Update.LocalThreadRead) {
                     val wasScanning = threadScanJob?.isActive == true
-                    threadUnreadGeneration.incrementAndGet()
-                    threadScanJob?.cancel()
-                    threadScanJob = null
-                    val currentAt = (mutableState.value.rows.firstOrNull { (it as? ConversationMessage)?.eventId == update.rootId }
-                        as? ConversationMessage)?.shownThread?.lastReplyAt ?: 0L
-                    localReadThreads[update.rootId] = update.eventId to (update.atMs ?: currentAt)
-                    if (wasScanning) lastScannedThreads = null
-                    if (update.rootId in unreadThreadRoots) {
-                        unreadThreadRoots = unreadThreadRoots - update.rootId
-                        shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
-                    } else if (wasScanning) {
-                        shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                    val currentThread = (mutableState.value.rows.firstOrNull { (it as? ConversationMessage)?.eventId == update.rootId }
+                        as? ConversationMessage)?.shownThread
+                    val coversLatest = update.eventId == null || currentThread == null ||
+                        update.eventId == currentThread.lastReplyEventId ||
+                        (update.atMs != null && currentThread.lastReplyAt != null && update.atMs > currentThread.lastReplyAt)
+                    if (coversLatest) {
+                        threadUnreadGeneration.incrementAndGet()
+                        threadScanJob?.cancel()
+                        threadScanJob = null
+                        val resolvedAt = update.atMs ?: currentThread?.lastReplyAt ?: 0L
+                        localReadThreads[update.rootId] = update.eventId to resolvedAt
+                        if (wasScanning) lastScannedThreads = null
+                        if (update.rootId in unreadThreadRoots) {
+                            unreadThreadRoots = unreadThreadRoots - update.rootId
+                            shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                        } else if (wasScanning) {
+                            shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                        }
                     }
                     continue
                 }
@@ -1261,6 +1267,88 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             marked
         }
         return try { task.await() } finally { task.cancel() }
+    }
+
+    /**
+     * Sends a forward-only targeted `ReceiptType.READ` for a visible, decrypted message (e.g. jumped to from Activity,
+     * including focused or mid-scroll timelines). Returns true if already covered on the server or sent successfully,
+     * and false if blocked by guards, undecrypted state, edit-mention, unknown existing receipt order, or network error.
+     */
+    suspend fun acknowledgeSeen(eventId: String, timestampMs: Long? = null, isEditMention: Boolean = false): Boolean {
+        if (!lifetime.isActive || isEditMention) return false
+        if (threadRoot != null && eventId == threadRoot) return false
+        val task = operations.async {
+            readLock.withLock {
+                try {
+                    val timeline = timeline()
+                    caughtUp()
+                    if (!lifetime.isActive || heldUnread) return@withLock false
+                    val rows = mutableState.value.rows
+                    val row = rows.firstOrNull { (it as? ConversationMessage)?.eventId == eventId } as? ConversationMessage
+                        ?: return@withLock false
+                    if (row.sendState != MessageSendState.Sent || row.kind == MessageKind.Encrypted) return@withLock false
+                    val itemMs = timestampMs ?: row.timestamp
+                    when (decideTargetedReceipt(eventId, itemMs, rows)) {
+                        TargetedReceiptDecision.AlreadyCovered -> true
+                        TargetedReceiptDecision.UnknownOrder -> false
+                        TargetedReceiptDecision.Send -> {
+                            currentCoroutineContext().ensureActive()
+                            if (!lifetime.isActive || heldUnread) return@withLock false
+                            val refreshed = mutableState.value.rows.firstOrNull { (it as? ConversationMessage)?.eventId == eventId }
+                                as? ConversationMessage ?: return@withLock false
+                            if (refreshed.sendState != MessageSendState.Sent || refreshed.kind == MessageKind.Encrypted) {
+                                return@withLock false
+                            }
+                            timeline.sendReadReceipt(ReceiptType.READ, eventId)
+                            true
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+        return try { task.await() } finally { task.cancel() }
+    }
+
+    private enum class TargetedReceiptDecision { Send, AlreadyCovered, UnknownOrder }
+
+    private suspend fun decideTargetedReceipt(eventId: String, itemMs: Long, rows: List<ConversationRow>): TargetedReceiptDecision {
+        val me = ownUserId
+        val indexByEventId = HashMap<String, Int>()
+        var order = 0
+        for (row in rows) {
+            val id = (row as? ConversationMessage)?.eventId ?: continue
+            indexByEventId[id] = order++
+        }
+        val targetIndex = indexByEventId[eventId]
+        val scopes = if (threadRoot != null) {
+            listOf(ReceiptThread.Unthreaded, ReceiptThread.Thread(threadRoot))
+        } else {
+            listOf(ReceiptThread.Unthreaded, ReceiptThread.Main)
+        }
+        val attempted = HashSet<String>()
+        var hadUnknownOrder = false
+        for (scope in scopes) {
+            for (type in RECEIPT_TYPES) {
+                val receipt = quietly { room.loadUserReceipt(type, scope, me) } ?: continue
+                if (receipt.eventId == eventId) return TargetedReceiptDecision.AlreadyCovered
+                val receiptIndex = indexByEventId[receipt.eventId]
+                if (targetIndex != null && receiptIndex != null) {
+                    if (receiptIndex >= targetIndex) return TargetedReceiptDecision.AlreadyCovered
+                    continue
+                }
+                val ts = resolvedReceiptTimestamp(receipt.eventId, attempted)
+                if (ts == null) {
+                    hadUnknownOrder = true
+                    continue
+                }
+                if (ts >= itemMs) return TargetedReceiptDecision.AlreadyCovered
+            }
+        }
+        return if (hadUnknownOrder) TargetedReceiptDecision.UnknownOrder else TargetedReceiptDecision.Send
     }
 
     /** A timeline opened at an older message isn't the newest, and an undecrypted message isn't readable yet. */

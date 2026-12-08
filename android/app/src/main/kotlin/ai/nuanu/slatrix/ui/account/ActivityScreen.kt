@@ -82,14 +82,23 @@ fun ActivityScreen(items: List<ActivityItem>, onOpenItem: (ActivityItem) -> Unit
         }
     }
     // Every room with persisted unread mentions counted by the Activity badge stays listed until its unread mentions are already shown below.
-    val shownMentions = remember(mentionRooms, shown, filter) {
+    val shownMentions = remember(mentionRooms, items, shown, filter) {
+        val latestActivityByRoom = HashMap<String, Long>()
+        for (item in items) {
+            val prev = latestActivityByRoom[item.roomId]
+            if (prev == null || item.timestamp > prev) latestActivityByRoom[item.roomId] = item.timestamp
+        }
         when (filter) {
             ActivityFilter.All, ActivityFilter.Mentions -> mentionRooms
             ActivityFilter.Dms -> mentionRooms.filter { it.direct }
             ActivityFilter.Threads -> emptyList()
         }.filter { room ->
             room.mentions > shown.count { it.roomId == room.id && it.kind == ActivityKind.Mention && it.unread }
-        }
+        }.sortedWith(
+            compareByDescending<RoomSummary> { maxOf(it.latest?.timestamp ?: Long.MIN_VALUE, latestActivityByRoom[it.id] ?: Long.MIN_VALUE) }
+                .thenBy { it.name.lowercase() }
+                .thenBy { it.id },
+        )
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
