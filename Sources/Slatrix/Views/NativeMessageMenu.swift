@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct MessageMenuCommand: Identifiable {
+    static let copyTextID = "copy-text"
     let id: String
     let title: String
     var isEnabled: Bool
@@ -44,6 +45,37 @@ struct NativeMessageMenuCommands: View {
 }
 
 @MainActor enum NativeMessageMenu {
+    /// Active text selection inside `scope`, from the window's focused text view (or `scope` itself when unhosted).
+    static func selectedText(in scope: NSView) -> String? {
+        let active: NSTextView? =
+            if let window = scope.window {
+                (window.firstResponder as? NSTextView).flatMap { $0.isDescendant(of: scope) ? $0 : nil }
+            } else {
+                scope as? NSTextView
+            }
+        guard let textView = active else { return nil }
+        let range = textView.selectedRange()
+        let text = textView.string as NSString
+        guard range.location != NSNotFound, range.length > 0, NSMaxRange(range) <= text.length else { return nil }
+        let copied = (textView as? MessageTextView)?.copyableText(for: range) ?? text.substring(with: range)
+        return copied.isEmpty ? nil : copied
+    }
+
+    /// Offers `Copy` at the top for an active selection and hides the whole-message `Copy text` action.
+    static func commands(_ base: [MessageMenuCommand], selection: String?) -> [MessageMenuCommand] {
+        guard let selection, !selection.isEmpty else { return base }
+        var items = base.filter { $0.id != MessageMenuCommand.copyTextID }
+        let copy = MessageMenuCommand(id: "native-copy-selection", title: "Copy") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(selection, forType: .string)
+        }
+        if !items.isEmpty {
+            items.insert(MessageMenuCommand(id: "native-copy-separator", isSeparator: true), at: 0)
+        }
+        items.insert(copy, at: 0)
+        return items
+    }
+
     static func make(commands: [MessageMenuCommand]) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false

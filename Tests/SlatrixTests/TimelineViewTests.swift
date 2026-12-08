@@ -177,4 +177,160 @@ struct TimelineViewTests {
         #expect(rowMenuTitles.contains("Reply"))
         #expect(voiceOverNames.contains("Save for later"))
     }
+
+    // capability: message.copy-text
+    @Test("Context menu copies the active selection as Copy without Copy text, and restores Copy text without one")
+    func contextMenuCopiesActiveSelectionAndHidesCopyText() async throws {
+        _ = NSApplication.shared
+        let pasteboard = NSPasteboard.general
+        let savedClipboard: [[NSPasteboard.PasteboardType: Data]] =
+            pasteboard.pasteboardItems?.map { item in
+                var entry: [NSPasteboard.PasteboardType: Data] = [:]
+                for type in item.types {
+                    if let data = item.data(forType: type) { entry[type] = data }
+                }
+                return entry
+            } ?? []
+        defer {
+            pasteboard.clearContents()
+            let restored = savedClipboard.map { entry -> NSPasteboardItem in
+                let item = NSPasteboardItem()
+                for (type, data) in entry { item.setData(data, forType: type) }
+                return item
+            }
+            if !restored.isEmpty { pasteboard.writeObjects(restored) }
+        }
+
+        let room = ChatRoom(id: "!copy-sel:example.org", name: "general")
+        let first = ChatMessage(
+            id: "$m1", roomID: room.id, senderID: "@alice:example.org", senderName: "Alice",
+            body: "Alpha beta gamma", timestamp: Date(timeIntervalSince1970: 1_800_000_000))
+        let second = ChatMessage(
+            id: "$m2", roomID: room.id, senderID: "@bob:example.org", senderName: "Bob",
+            body: "Before\n```swift\nlet answer = 42\n```\nAfter",
+            formattedBody: "<p>Before</p><pre><code class=\"language-swift\">let answer = 42</code></pre><p>After</p>",
+            timestamp: Date(timeIntervalSince1970: 1_800_000_060))
+        let service = MatrixService.scratch()
+        service.rooms = [room]
+        service.selectedRoomID = room.id
+        service.messages = [first, second]
+
+        let hosting = NSHostingView(
+            rootView: TimelineView(
+                matrix: service, room: room, thread: false, savedIDs: [],
+                onThread: { _ in }, onReply: { _ in }, onEdit: { _ in }, onSave: { _ in },
+                insets: EdgeInsets(top: 40, leading: 0, bottom: 60, trailing: 0)
+            )
+            .environmentObject(AppearanceStore())
+            .environment(\.metrics, Metrics(zoom: 1)))
+        let window = offscreenWindow(NSSize(width: 480, height: 360))
+        window.contentView = hosting
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        func enclosingCell(of view: NSView) -> TimelineCell? {
+            var current: NSView? = view
+            while let candidate = current {
+                if let cell = candidate as? TimelineCell { return cell }
+                current = candidate.superview
+            }
+            return nil
+        }
+        func rightClick(_ target: NSView) throws -> NSMenu {
+            let frame = target.convert(target.bounds, to: nil)
+            let event = try #require(
+                NSEvent.mouseEvent(
+                    with: .rightMouseDown, location: NSPoint(x: frame.midX, y: frame.midY), modifierFlags: [],
+                    timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                    pressure: 1))
+            return try #require(target.menu(for: event))
+        }
+        func invoke(_ title: String, in menu: NSMenu) throws {
+            let item = try #require(menu.items.first { $0.title == title })
+            _ = item.target?.perform(item.action, with: item)
+        }
+
+        try #require(
+            await eventually(timeout: .seconds(5)) {
+                hosting.layoutSubtreeIfNeeded()
+                let texts = views(hosting).compactMap { $0 as? MessageTextView }
+                return texts.contains { $0.string == "Alpha beta gamma" }
+                    && texts.contains { $0.string == "Before" }
+                    && texts.contains { $0.string == "After" }
+            })
+
+        let firstText = try #require(
+            views(hosting).compactMap { $0 as? MessageTextView }.first { $0.string == "Alpha beta gamma" })
+        let firstCell = try #require(enclosingCell(of: firstText))
+        let secondBefore = try #require(
+            views(hosting).compactMap { $0 as? MessageTextView }.first { $0.string == "Before" })
+        let secondAfter = try #require(
+            views(hosting).compactMap { $0 as? MessageTextView }.first { $0.string == "After" })
+        let secondCell = try #require(enclosingCell(of: secondBefore))
+
+        // Without selection, both text and row menus offer Copy text and copy the whole message.
+        let idleTitles = try rightClick(firstText).items.map(\.title)
+        #expect(!idleTitles.contains("Copy"))
+        #expect(idleTitles.contains("Copy text"))
+
+        // Selecting part of the first message puts Copy at the top and hides Copy text on both text and cell clicks.
+        #expect(window.makeFirstResponder(firstText))
+        firstText.setSelectedRange(NSRange(location: 6, length: 4))  // "beta"
+        for target in [firstText as NSView, firstCell as NSView] {
+            let menu = try rightClick(target)
+            let titles = menu.items.map(\.title).filter { !$0.isEmpty }
+            #expect(titles.first == "Copy", "Expected Copy at top, got \(titles)")
+            #expect(!titles.contains("Copy text"), "Copy text must be hidden when selected: \(titles)")
+            pasteboard.clearContents()
+            try invoke("Copy", in: menu)
+            #expect(pasteboard.string(forType: .string) == "beta")
+        }
+
+        // Right-clicking another message while the first has a selection never offers the first message's selection.
+        let otherMenu = try rightClick(secondCell)
+        let otherTitles = otherMenu.items.map(\.title).filter { !$0.isEmpty }
+        #expect(!otherTitles.contains("Copy"))
+        #expect(otherTitles.contains("Copy text"))
+
+        // Selecting in one text segment of a message applies to context menus anywhere in that message row.
+        #expect(window.makeFirstResponder(secondBefore))
+        secondBefore.setSelectedRange(NSRange(location: 0, length: 3))  // "Bef"
+        for target in [secondAfter as NSView, secondCell as NSView] {
+            let menu = try rightClick(target)
+            let titles = menu.items.map(\.title).filter { !$0.isEmpty }
+            #expect(titles.first == "Copy", "Expected Copy at top for segment selection, got \(titles)")
+            #expect(!titles.contains("Copy text"))
+            pasteboard.clearContents()
+            try invoke("Copy", in: menu)
+            #expect(pasteboard.string(forType: .string) == "Bef")
+        }
+
+        // Once focus leaves the first message, its stale selection no longer replaces Copy text.
+        let staleMenu = try rightClick(firstText)
+        let staleTitles = staleMenu.items.map(\.title).filter { !$0.isEmpty }
+        #expect(!staleTitles.contains("Copy"))
+        #expect(staleTitles.contains("Copy text"))
+        pasteboard.clearContents()
+        try invoke("Copy text", in: staleMenu)
+        #expect(pasteboard.string(forType: .string) == "Alpha beta gamma")
+
+        // Standalone MessageTextView without row commands (e.g. pinned/forward cards) offers Copy or Copy text.
+        let standalone = MessageTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        standalone.string = "Alice  Standalone body"
+        standalone.senderPrefixLength = ("Alice  " as NSString).length
+        let standaloneEvent = try #require(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1))
+        #expect(standalone.menu(for: standaloneEvent)?.items.map(\.title) == ["Copy text"])
+        standalone.setSelectedRange(NSRange(location: 0, length: 17))  // "Alice  Standalone"
+        let standaloneMenu = try #require(standalone.menu(for: standaloneEvent))
+        #expect(standaloneMenu.items.map(\.title) == ["Copy"])
+        pasteboard.clearContents()
+        try invoke("Copy", in: standaloneMenu)
+        #expect(pasteboard.string(forType: .string) == "Standalone")
+    }
 }

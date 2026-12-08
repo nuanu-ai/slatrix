@@ -1663,7 +1663,8 @@ final class TimelineCell: NSView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let commands else { return super.menu(for: event) }
-        let menu = NativeMessageMenu.make(commands: commands(false))
+        let items = NativeMessageMenu.commands(commands(false), selection: NativeMessageMenu.selectedText(in: self))
+        let menu = NativeMessageMenu.make(commands: items)
         // As SwiftUI's context menu drew them: a destructive item is not red here.
         for item in menu.items { item.attributedTitle = nil }
         return menu

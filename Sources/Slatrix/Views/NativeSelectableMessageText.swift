@@ -642,26 +642,29 @@ final class MessageTextView: NSTextView {
         return content.hitTest(point)?.isDescendant(of: self) == true
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
-        var commands = menuCommands()
-        let proposedRange = selectedRange()
-        let range =
-            proposedRange.location != NSNotFound && NSMaxRange(proposedRange) <= (string as NSString).length
-            ? proposedRange : NSRange(location: 0, length: 0)
-        if range.length > 0 || commands.isEmpty {
-            let selection = copyableText(for: range)
-            let copy = MessageMenuCommand(
-                id: "native-copy-selection", title: range.length > 0 ? "Copy selection" : "Copy text",
-                isEnabled: !selection.isEmpty
-            ) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(selection, forType: .string)
-            }
-            if !commands.isEmpty {
-                commands.insert(MessageMenuCommand(id: "native-copy-separator", isSeparator: true), at: 0)
-            }
-            commands.insert(copy, at: 0)
+    private var enclosingTimelineCell: TimelineCell? {
+        var current = superview
+        while let view = current {
+            if let cell = view as? TimelineCell { return cell }
+            current = view.superview
         }
-        return NativeMessageMenu.make(commands: commands)
+        return nil
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let base = menuCommands()
+        if let selection = NativeMessageMenu.selectedText(in: enclosingTimelineCell ?? self) {
+            return NativeMessageMenu.make(commands: NativeMessageMenu.commands(base, selection: selection))
+        }
+        if base.isEmpty {
+            let whole = copyableText(for: NSRange(location: 0, length: 0))
+            return NativeMessageMenu.make(commands: [
+                MessageMenuCommand(id: "native-copy-selection", title: "Copy text", isEnabled: !whole.isEmpty) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(whole, forType: .string)
+                }
+            ])
+        }
+        return NativeMessageMenu.make(commands: base)
     }
 }
