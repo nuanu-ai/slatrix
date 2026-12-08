@@ -54,6 +54,8 @@ struct TextFilePreview: Equatable, Sendable {
 
     let kind: TextFilePreviewKind
     let rawText: String
+    let lineCount: Int
+    /// Parsed Markdown blocks; nil for non-Markdown files or when Markdown exceeds rich-rendering budgets (e.g. huge tables).
     let markdown: MarkdownDocument?
 
     private static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn", "mdx"]
@@ -94,8 +96,7 @@ struct TextFilePreview: Equatable, Sendable {
         if !ext.isEmpty, FileKind(name: baseName, mimeType: nil) != .generic { return nil }
 
         let mime =
-            mimeType?.split(separator: ";").first?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            ?? ""
+            mimeType?.split(separator: ";").first?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         if mime == "text/markdown" || mime == "text/x-markdown" { return .markdown }
         if mime == "text/rtf" || mime == "application/rtf" { return nil }
         if mime == "application/json" || mime == "text/json" { return .code(language: "json") }
@@ -115,20 +116,39 @@ struct TextFilePreview: Equatable, Sendable {
     static func load(
         from url: URL, name: String, mimeType: String?, maxBytes: Int = maxFileBytes
     ) -> TextFilePreview? {
-        guard let kind = kind(name: name, mimeType: mimeType) else { return nil }
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-            values.isRegularFile != false,
-            let size = values.fileSize, size <= maxBytes
-        else { return nil }
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count <= maxBytes else { return nil }
-        return decode(data, kind: kind)
+        guard let previewKind = Self.kind(name: name, mimeType: mimeType) else { return nil }
+        return load(from: url, kind: previewKind, maxBytes: maxBytes)
     }
 
-    static func decode(_ data: Data, kind: TextFilePreviewKind) -> TextFilePreview? {
+    static func load(
+        from url: URL, kind previewKind: TextFilePreviewKind, maxBytes: Int = maxFileBytes
+    ) -> TextFilePreview? {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+            values.isRegularFile == true,
+            let size = values.fileSize, size <= maxBytes
+        else { return nil }
+        guard let data = try? Data(contentsOf: url), data.count <= maxBytes else { return nil }
+        return decode(data, kind: previewKind)
+    }
+
+    static func decode(_ data: Data, kind previewKind: TextFilePreviewKind) -> TextFilePreview? {
         guard let decoded = decodeString(data) else { return nil }
-        let normalized = decoded.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        let markdown = kind == .markdown ? MarkdownDocument.parse(normalized) : nil
-        return TextFilePreview(kind: kind, rawText: normalized, markdown: markdown)
+        let normalized =
+            decoded.utf8.contains(0x0D)
+            ? decoded.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            : decoded
+        let markdown = previewKind == .markdown ? MarkdownDocument.parse(normalized) : nil
+        return TextFilePreview(
+            kind: previewKind, rawText: normalized, lineCount: countLines(in: normalized), markdown: markdown)
+    }
+
+    /// Counts lines in UTF-8 without allocating, treating a standard trailing POSIX newline as terminating the last line.
+    private static func countLines(in text: String) -> Int {
+        guard !text.isEmpty else { return 0 }
+        let bytes = text.utf8
+        var newlines = 0
+        for byte in bytes where byte == 0x0A { newlines += 1 }
+        return bytes.last == 0x0A ? newlines : newlines + 1
     }
 
     private static func decodeString(_ data: Data) -> String? {

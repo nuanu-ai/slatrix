@@ -3,6 +3,10 @@ import Foundation
 /// Rendered block structure of a Markdown file, projected from Foundation's CommonMark/GFM parser with all links
 /// filtered through `MessageBodyRenderer.safeLink` and remote image references kept text-only.
 struct MarkdownDocument: Equatable, Sendable {
+    /// Caps expanded table cells so a small Markdown file with a huge table cannot exhaust memory in TextKit.
+    static let maxTableColumns = 32
+    static let maxTableCells = 2_000
+
     var blocks: [Block]
 
     struct Span: Equatable, Sendable {
@@ -21,23 +25,29 @@ struct MarkdownDocument: Equatable, Sendable {
     }
 
     enum Block: Equatable, Sendable {
-        case heading(level: Int, spans: [Span])
+        case heading(level: Int, spans: [Span], quoteDepth: Int, listDepth: Int, listMarker: String?)
         case paragraph(spans: [Span], quoteDepth: Int, listDepth: Int, listMarker: String?)
         case codeBlock(language: String?, code: String, quoteDepth: Int, listDepth: Int)
         case thematicBreak
         case table(alignments: [TableAlignment], rows: [TableRow])
     }
 
-    static func parse(_ source: String) -> MarkdownDocument {
-        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    /// Parses Markdown into structured blocks; returns nil when expanded tables exceed the rendering cell budget,
+    /// allowing the viewer to fall back to selectable raw Markdown text.
+    static func parse(_ source: String) -> MarkdownDocument? {
+        let normalized =
+            source.utf8.contains(0x0D)
+            ? source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            : source
         guard !normalized.isEmpty else { return MarkdownDocument(blocks: []) }
         let options = AttributedString.MarkdownParsingOptions(
-            allowsExtendedAttributes: true, interpretedSyntax: .full,
+            allowsExtendedAttributes: false, interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible)
         let parsed = (try? AttributedString(markdown: normalized, options: options)) ?? AttributedString(normalized)
 
         var blocks: [Block] = []
         var seenListItemIDs: Set<Int> = []
+        var totalTableCells = 0
         let runs = Array(parsed.runs)
         var idx = 0
 
@@ -58,7 +68,13 @@ struct MarkdownDocument: Equatable, Sendable {
                     tableEnd += 1
                 }
                 if case .table(let columns) = tableComponent.kind {
-                    blocks.append(buildTable(runs: runs[idx..<tableEnd], in: parsed, columns: columns))
+                    guard
+                        let built = buildTable(
+                            runs: runs[idx..<tableEnd], in: parsed, columns: columns,
+                            remainingCells: maxTableCells - totalTableCells)
+                    else { return nil }
+                    totalTableCells += built.cellCount
+                    blocks.append(built.block)
                 }
                 idx = tableEnd
                 continue
@@ -80,9 +96,14 @@ struct MarkdownDocument: Equatable, Sendable {
 
             switch leaf?.kind {
             case .header(let level):
-                blocks.append(.heading(level: max(1, min(6, level)), spans: spans(from: group, in: parsed)))
+                let marker = listItemMarker(from: components, seen: &seenListItemIDs)?.marker
+                blocks.append(
+                    .heading(
+                        level: max(1, min(6, level)), spans: spans(from: group, in: parsed),
+                        quoteDepth: quoteDepth, listDepth: listDepth, listMarker: marker))
 
             case .codeBlock(let languageHint):
+                _ = listItemMarker(from: components, seen: &seenListItemIDs)
                 var code = group.map { String(parsed[$0.range].characters) }.joined()
                 if code.hasSuffix("\n") { code.removeLast() }
                 let language = languageHint.flatMap { hint -> String? in
@@ -116,8 +137,9 @@ struct MarkdownDocument: Equatable, Sendable {
 
     private static func buildTable(
         runs: ArraySlice<AttributedString.Runs.Element>, in source: AttributedString,
-        columns: [PresentationIntent.TableColumn]
-    ) -> Block {
+        columns: [PresentationIntent.TableColumn], remainingCells: Int
+    ) -> (block: Block, cellCount: Int)? {
+        guard columns.count <= maxTableColumns else { return nil }
         let alignments: [TableAlignment] = columns.map { col in
             switch col.alignment {
             case .left: .left
@@ -128,6 +150,7 @@ struct MarkdownDocument: Equatable, Sendable {
         }
         let colCount = max(1, alignments.count)
         var rows: [TableRow] = []
+        var allocatedCells = 0
         var idx = runs.startIndex
 
         while idx < runs.endIndex {
@@ -150,6 +173,9 @@ struct MarkdownDocument: Equatable, Sendable {
             {
                 rowEnd += 1
             }
+
+            allocatedCells += colCount
+            guard allocatedCells <= remainingCells else { return nil }
 
             var cells = Array(repeating: [Span](), count: colCount)
             var cellIdx = idx
@@ -176,7 +202,7 @@ struct MarkdownDocument: Equatable, Sendable {
             idx = rowEnd
         }
 
-        return .table(alignments: alignments, rows: rows)
+        return (.table(alignments: alignments, rows: rows), allocatedCells)
     }
 
     private static func listItemMarker(

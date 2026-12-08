@@ -34,8 +34,6 @@ private struct MediaViewerPage: View {
     let onForward: (MessageActionTarget) -> Void
     @State private var loaded: Loaded?
     @State private var downloading = false
-    @State private var documentMode: DocumentPreviewMode = .preview
-    @State private var documentZoom: CGFloat = 1.0
     private var colors: AppColors { appearance.colors }
     private var message: ChatMessage {
         viewer.files == nil ? (messages.first { $0.id == opened.id } ?? opened) : opened
@@ -77,7 +75,8 @@ private struct MediaViewerPage: View {
                     }
                 ZStack {
                     MediaStage(
-                        content: content(current), onStep: step, onClose: viewer.close,
+                        content: content(current), holdsFocus: current?.document == nil,
+                        onStep: step, onClose: viewer.close,
                         onVideoError: { messageError in
                             loaded = Loaded(eventID: message.eventID, error: messageError)
                         },
@@ -91,7 +90,6 @@ private struct MediaViewerPage: View {
                     if let document = current?.document {
                         DocumentPreviewSheet(
                             document: document, documentID: message.eventID,
-                            mode: $documentMode, zoomScale: $documentZoom,
                             onStep: step, onClose: viewer.close,
                             onCopyText: { text, showToast in
                                 NSPasteboard.general.clearContents()
@@ -267,8 +265,6 @@ private struct MediaViewerPage: View {
     private func load() async {
         let eventID = message.eventID
         loaded = nil
-        documentMode = .preview
-        documentZoom = 1.0
         guard message.sendState == "sent", message.kind != "m.audio" else { return }
         do {
             if message.isViewerMedia && message.kind != "m.video" {
@@ -280,13 +276,11 @@ private struct MediaViewerPage: View {
                 guard !Task.isCancelled, lease.isCurrent else { return }
                 let document: TextFilePreview?
                 if !message.isViewerMedia,
-                    TextFilePreview.kind(name: attachment.name, mimeType: attachment.mimeType) != nil
+                    let previewKind = TextFilePreview.kind(name: attachment.name, mimeType: attachment.mimeType)
                 {
                     let url = lease.url
-                    let name = attachment.name
-                    let mimeType = attachment.mimeType
                     document = await Task.detached(priority: .userInitiated) {
-                        TextFilePreview.load(from: url, name: name, mimeType: mimeType)
+                        TextFilePreview.load(from: url, kind: previewKind)
                     }.value
                 } else {
                     document = nil
@@ -336,6 +330,7 @@ private struct ViewerButton: View {
 /// while the viewer is open.
 struct MediaStage: NSViewRepresentable {
     let content: MediaStageView.Content
+    var holdsFocus = true
     let onStep: (Int) -> Void
     let onClose: () -> Void
     var onVideoError: (String) -> Void = { _ in }
@@ -348,6 +343,7 @@ struct MediaStage: NSViewRepresentable {
         view.onClose = onClose
         view.onVideoError = onVideoError
         view.onCopyImage = onCopyImage
+        view.setHoldsFocus(holdsFocus)
         view.show(content)
     }
 
@@ -386,6 +382,8 @@ final class MediaStageView: NSView {
     private var preview: QLPreviewView?
     /// Whether the picture follows the window's size, until the reader zooms.
     private var fitted = true
+    /// False while a selectable `DocumentPreviewSheet` owns the viewer's keyboard focus.
+    private var holdsFocus = true
 
     init() {
         super.init(frame: .zero)
@@ -426,14 +424,22 @@ final class MediaStageView: NSView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil, let window,
-            window.firstResponder === self || window.firstResponder === window
-                || window.firstResponder is DocumentPreviewTextView
-                || DocumentPreviewKeyRouter.ownsResponder(in: window)
-        {
-            window.makeFirstResponder(previousResponder)
+        if newWindow == nil, let window {
+            // The viewer covers the whole window while open, so any non-sheet responder inside it returns focus to the
+            // responder that was active before the viewer opened (such as the composer).
+            if window.attachedSheet == nil, let previousResponder {
+                window.makeFirstResponder(previousResponder)
+            }
         }
         super.viewWillMove(toWindow: newWindow)
+    }
+
+    func setHoldsFocus(_ next: Bool) {
+        let reclaimed = next && !holdsFocus
+        holdsFocus = next
+        if reclaimed, window?.firstResponder !== self {
+            window?.makeFirstResponder(self)
+        }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -489,7 +495,6 @@ final class MediaStageView: NSView {
         switch next {
         case .empty: picture.image = nil
         case .image(let id, let image, let size, let animates):
-            if case .empty = previous { window?.makeFirstResponder(self) }
             scroll.isHidden = false
             picture.image = image
             picture.playing = animates
@@ -498,7 +503,6 @@ final class MediaStageView: NSView {
             fitted = true
             fit()
         case .video(let url, let start):
-            if case .empty = previous { window?.makeFirstResponder(self) }
             let view = player ?? AVPlayerView(frame: bounds)
             view.autoresizingMask = [.width, .height]
             view.controlsStyle = .floating
@@ -521,7 +525,6 @@ final class MediaStageView: NSView {
             player = view
             video.play()
         case .file(let url):
-            if case .empty = previous { window?.makeFirstResponder(self) }
             guard let view = preview ?? QLPreviewView(frame: bounds, style: .normal) else { return }
             view.autoresizingMask = [.width, .height]
             // The stage closes it; closing it again after the window did is a Quick Look crash.

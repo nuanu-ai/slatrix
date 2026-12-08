@@ -159,7 +159,7 @@ private struct RightPaneMenuItem: View {
         NSApp.activate(ignoringOtherApps: true)
     }
     /// Keys a menu item cannot hold. Returns nil for a key it handled.
-    static func route(_ event: NSEvent) -> NSEvent? {
+    private static func route(_ event: NSEvent) -> NSEvent? {
         // The media viewer handles in-document Find, Find-bar Esc, and zoom before window-wide shortcuts.
         if DocumentPreviewKeyRouter.handle(event, in: NSApp.keyWindow) { return nil }
         if let stage = NSApp.keyWindow?.firstResponder as? MediaStageView, stage.zoom(event) { return nil }

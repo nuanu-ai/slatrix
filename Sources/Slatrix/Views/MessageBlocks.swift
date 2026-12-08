@@ -122,7 +122,7 @@ enum MessageBlocks {
             let left = (style?.headIndent ?? padding) - padding
             let path = NSBezierPath(
                 roundedRect: NSRect(
-                    x: lines.minX + left + 0.5, y: lines.minY + 0.5, width: lines.width - left - 1,
+                    x: lines.minX + left + 0.5, y: lines.minY + 0.5, width: max(1, lines.width - left - 1),
                     height: height - 1),
                 xRadius: padding * 0.6, yRadius: padding * 0.6)
             color.setFill()

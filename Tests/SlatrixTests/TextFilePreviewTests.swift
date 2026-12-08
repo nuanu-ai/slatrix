@@ -35,7 +35,7 @@ struct TextFilePreviewTests {
     }
 
     @Test(
-        "Loads UTF-8 and UTF-16 text safely, strips BOM, normalizes line endings, and rejects oversized or binary files"
+        "Loads UTF-8 and UTF-16 text safely, strips BOM, normalizes line endings, counts lines accurately, and rejects oversized, binary, or malformed files"
     )
     func safeLoading() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -51,6 +51,12 @@ struct TextFilePreviewTests {
         let loaded = try #require(TextFilePreview.load(from: mdURL, name: "notes.md", mimeType: nil))
         #expect(loaded.kind == .markdown)
         #expect(loaded.rawText == "# Title\nLine two\nLine three")
+        #expect(loaded.lineCount == 3)
+
+        // POSIX trailing newline does not over-count lines; empty file has 0 lines.
+        #expect(TextFilePreview.decode(Data("let x = 1\n".utf8), kind: .code(language: "swift"))?.lineCount == 1)
+        #expect(TextFilePreview.decode(Data("a\nb\n".utf8), kind: .plainText)?.lineCount == 2)
+        #expect(TextFilePreview.decode(Data(), kind: .plainText)?.lineCount == 0)
 
         // UTF-16 LE with BOM
         let utf16URL = dir.appendingPathComponent("utf16.txt")
@@ -71,10 +77,15 @@ struct TextFilePreviewTests {
         try Data([0x23, 0x20, 0x00, 0x41]).write(to: binaryURL)
         #expect(TextFilePreview.load(from: binaryURL, name: "fake.md", mimeType: nil) == nil)
 
-        // Invalid UTF-8 rejected
-        let invalidURL = dir.appendingPathComponent("invalid.txt")
-        try Data([0xFF, 0xFE, 0x00]).write(to: invalidURL)
-        #expect(TextFilePreview.load(from: invalidURL, name: "invalid.txt", mimeType: nil) == nil)
+        // Invalid UTF-8 (no BOM, no NUL) rejected strictly without lossy replacement
+        let invalidUTF8URL = dir.appendingPathComponent("invalid-utf8.txt")
+        try Data([0x41, 0x80, 0xC0, 0xFE]).write(to: invalidUTF8URL)
+        #expect(TextFilePreview.load(from: invalidUTF8URL, name: "invalid-utf8.txt", mimeType: nil) == nil)
+
+        // Truncated odd-length UTF-16 BOM payload rejected
+        let oddUTF16URL = dir.appendingPathComponent("odd-utf16.txt")
+        try Data([0xFF, 0xFE, 0x41]).write(to: oddUTF16URL)
+        #expect(TextFilePreview.load(from: oddUTF16URL, name: "odd-utf16.txt", mimeType: nil) == nil)
 
         // Non-text file ignored even when contents happen to be ASCII
         let pdfURL = dir.appendingPathComponent("doc.pdf")
@@ -112,10 +123,12 @@ struct TextFilePreviewTests {
             | `a\\|b` | | OK \\| Ready |
             """
 
-        let doc = MarkdownDocument.parse(source)
+        let doc = try #require(MarkdownDocument.parse(source))
         #expect(
             doc.blocks == [
-                .heading(level: 1, spans: [MarkdownDocument.Span(text: "Release Plan")]),
+                .heading(
+                    level: 1, spans: [MarkdownDocument.Span(text: "Release Plan")], quoteDepth: 0, listDepth: 0,
+                    listMarker: nil),
                 .paragraph(
                     spans: [MarkdownDocument.Span(text: "Intro line one line two.")],
                     quoteDepth: 0, listDepth: 0, listMarker: nil),
@@ -169,6 +182,43 @@ struct TextFilePreviewTests {
         #expect(plain.markdown == nil)
     }
 
+    @Test("Preserves enclosing quote and list markers for headings, and rejects oversized Markdown tables cleanly")
+    func headingsInContainersAndTableBudget() throws {
+        let nested = """
+            > # Quoted Heading
+
+            - # List Heading
+
+              Continuation body
+            """
+        let doc = try #require(MarkdownDocument.parse(nested))
+        #expect(
+            doc.blocks == [
+                .heading(
+                    level: 1, spans: [MarkdownDocument.Span(text: "Quoted Heading")],
+                    quoteDepth: 1, listDepth: 0, listMarker: nil),
+                .heading(
+                    level: 1, spans: [MarkdownDocument.Span(text: "List Heading")],
+                    quoteDepth: 0, listDepth: 1, listMarker: "• "),
+                .paragraph(
+                    spans: [MarkdownDocument.Span(text: "Continuation body")],
+                    quoteDepth: 0, listDepth: 1, listMarker: nil),
+            ])
+
+        // A small file whose expanded table cell count exceeds `maxTableCells` falls back to nil (raw text mode).
+        let cols = 25
+        let header = "| " + (0..<cols).map { "c\($0)" }.joined(separator: " | ") + " |"
+        let sep = "| " + Array(repeating: "---", count: cols).joined(separator: " | ") + " |"
+        let row = "| x |"
+        let hugeTable = ([header, sep] + Array(repeating: row, count: 90)).joined(separator: "\n")
+        #expect(MarkdownDocument.parse(hugeTable) == nil)
+        let preview = try #require(TextFilePreview.decode(Data(hugeTable.utf8), kind: .markdown))
+        #expect(preview.markdown == nil)
+        let fallback = DocumentPreviewRenderer.attributed(
+            for: preview, mode: .preview, fontSize: 14, colors: AppColors(dark: false))
+        #expect(fallback.string == preview.rawText)
+    }
+
     @Test("Parses inline styles, keeps snake_case literal, and strips unsafe link schemes")
     func parsesMarkdownInlinesAndSecurityBoundaries() throws {
         let source =
@@ -176,7 +226,7 @@ struct TextFilePreviewTests {
             + "[Wiki](https://example.org/Swift_(lang)), [bad](javascript:alert(1)), "
             + "[local](file:///etc/passwd), ![Diagram](https://example.org/arch.png), "
             + "![Relative](./local.png), visit https://example.org/docs."
-        let doc = MarkdownDocument.parse(source)
+        let doc = try #require(MarkdownDocument.parse(source))
         guard case .paragraph(let spans, _, _, _) = try #require(doc.blocks.first) else {
             Issue.record("Expected paragraph")
             return
@@ -205,11 +255,28 @@ struct TextFilePreviewTests {
         #expect(linkSchemes == ["https", "https", "https"])
     }
 
-    @Test("Deeply nested Markdown stays bounded without overflowing the stack")
-    func handlesDeepNestingSafely() {
+    @Test("Deeply nested Markdown renders with bounded indentation and list hard breaks stay aligned")
+    func deepNestingAndListHardBreaks() throws {
         let deepQuotes = String(repeating: "> ", count: 80) + "leaf"
-        let doc = MarkdownDocument.parse(deepQuotes)
-        #expect(!doc.blocks.isEmpty)
+        let preview = try #require(TextFilePreview.decode(Data(deepQuotes.utf8), kind: .markdown))
+        let rendered = DocumentPreviewRenderer.attributed(
+            for: preview, mode: .preview, fontSize: 14, colors: AppColors(dark: false))
+        let style = try #require(rendered.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(style.headIndent <= 4 * MessageBlocks.quoteIndent(14) + 0.5)
+
+        let hardBreakList = "- First line\\\n  Second line"
+        let listPreview = try #require(TextFilePreview.decode(Data(hardBreakList.utf8), kind: .markdown))
+        let listRendered = DocumentPreviewRenderer.attributed(
+            for: listPreview, mode: .preview, fontSize: 14, colors: AppColors(dark: false))
+        let ns = listRendered.string as NSString
+        let firstLoc = ns.range(of: "First line").location
+        let secondLoc = ns.range(of: "Second line").location
+        try #require(firstLoc != NSNotFound && secondLoc != NSNotFound)
+        let firstStyle = try #require(
+            listRendered.attribute(.paragraphStyle, at: firstLoc, effectiveRange: nil) as? NSParagraphStyle)
+        let secondStyle = try #require(
+            listRendered.attribute(.paragraphStyle, at: secondLoc, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(secondStyle.firstLineHeadIndent == firstStyle.headIndent)
     }
 
     @Test(
@@ -234,7 +301,7 @@ struct TextFilePreviewTests {
 
             | Col A | Col B |
             | :--- | ---: |
-            | left | right |
+            | `code` | right |
             """
         let preview = try #require(TextFilePreview.decode(Data(source.utf8), kind: .markdown))
         let colors = AppColors(dark: false)
@@ -274,13 +341,14 @@ struct TextFilePreviewTests {
         #expect(rendered.attribute(.quoteBar, at: quoteLoc, effectiveRange: nil) != nil)
         #expect(rendered.string.contains("☑ Done"))
 
-        // GFM table renders with native NSTextTable + column alignments
+        // GFM table renders with native NSTextTable, column alignment, and clear body cell background so pills show
         let rightCellLoc = nsRendered.range(of: "right").location
         try #require(rightCellLoc != NSNotFound)
         let rightStyle = try #require(
             rendered.attribute(.paragraphStyle, at: rightCellLoc, effectiveRange: nil) as? NSParagraphStyle)
-        #expect(rightStyle.textBlocks.contains { $0 is NSTextTableBlock })
+        let rightBlock = try #require(rightStyle.textBlocks.first as? NSTextTableBlock)
         #expect(rightStyle.alignment == .right)
+        #expect(rightBlock.backgroundColor == nil)
 
         // Raw mode preserves the exact Markdown source verbatim without rich links/tables
         let raw = DocumentPreviewRenderer.attributed(for: preview, mode: .raw, fontSize: 14, colors: colors)
@@ -290,10 +358,10 @@ struct TextFilePreviewTests {
 
         // Code files preserve verbatim text with syntax highlighting
         let swiftFile = try #require(
-            TextFilePreview.decode(Data("let count = 42\n".utf8), kind: .code(language: "swift")))
+            TextFilePreview.decode(Data("let value = 42\n".utf8), kind: .code(language: "swift")))
         let codeRendered = DocumentPreviewRenderer.attributed(
             for: swiftFile, mode: .preview, fontSize: 14, colors: colors)
-        #expect(codeRendered.string == "let count = 42\n")
+        #expect(codeRendered.string == "let value = 42\n")
         let codeKw = codeRendered.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
         let codeNum = codeRendered.attribute(.foregroundColor, at: 12, effectiveRange: nil) as? NSColor
         #expect(codeKw != nil && codeNum != nil && codeKw != codeNum)
