@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import MatrixRustSDK
+import OSLog
 import Observation
 import UniformTypeIdentifiers
 
@@ -4624,6 +4625,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             last.roomID == target.identity.roomID, last.eventID == target.eventID, last.sendState == "sent",
             last.kind != "m.room.encrypted",
             last.eventID == target.identity.rootID || last.threadRootID == target.identity.rootID,
+            ThreadReadPolicy.hasReadableReply(
+                in: threadMessages, rootID: target.identity.rootID, ownUserID: target.identity.accountID),
             try requireRoom(target.identity.roomID).membership() == .joined
         else { throw CancellationError() }
         return threadTimeline
@@ -5188,6 +5191,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             watchPresence()
             if returned {
                 reconnectCount &+= 1
+                if errorMessage == Self.connectionErrorText { errorMessage = nil }
                 // A thread page, room open, subscription or initial profile that failed while down retries now.
                 if threadPageError != nil { retryThreadPage() }
                 if openState == .failed { Task { [weak self] in await self?.retryOpenRoom() } }
@@ -5612,6 +5616,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     private static func json(_ value: [String: Any]) throws -> String {
         String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
     }
+    private static let errorLogger = Logger(subsystem: "ai.nuanu.slatrix", category: "errors")
+    static let connectionErrorText = "Can’t reach the server. Check your connection."
+
     static func safeError(_ error: Error) -> String {
         if let error = error as? AttachmentDeliveryError { return safeError(error.underlying) }
         if let error = error as? MatrixServiceError { return error.localizedDescription }
@@ -5629,6 +5636,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         if case .FailedSendingAttachment? = error as? RoomError {
             return "Couldn’t send the file. It’s still attached, so send again."
         }
+        if (error as? URLError)?.code == .timedOut { return Self.connectionErrorText }
         let raw = String(describing: error).lowercased()
         if raw.contains("invalid username or password") { return "Wrong username or password." }
         if raw.contains("forbidden") { return "You don’t have permission to do that." }
@@ -5636,9 +5644,14 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             return "Your session expired. Sign in again."
         }
         if raw.contains("recovery") { return "That recovery key didn’t work. Check it and try again." }
-        if raw.contains("connection") || raw.contains("network") || raw.contains("dns") {
-            return "Can’t reach the server. Check your connection."
+        if raw.contains("connection") || raw.contains("network") || raw.contains("dns")
+            || raw.contains("timedout") || raw.contains("timed out") || raw.contains("timeout")
+        {
+            return Self.connectionErrorText
         }
+        Self.errorLogger.error(
+            "Unexpected error: \(String(describing: type(of: error)), privacy: .public) — \(String(describing: error), privacy: .private)"
+        )
         return "Something went wrong. Try again."
     }
 }

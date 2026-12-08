@@ -3327,7 +3327,12 @@ private struct ReadInputs {
 
     @MainActor func threadReadContext(_ matrix: MatrixService) -> ThreadReadContext {
         let identity = matrix.threadReadIdentity
-        let latest = matrix.threadMessages.last(where: { $0.eventID.hasPrefix("$") })
+        let hasReply =
+            identity.map {
+                ThreadReadPolicy.hasReadableReply(
+                    in: matrix.threadMessages, rootID: $0.rootID, ownUserID: $0.accountID)
+            } ?? false
+        let latest = hasReply ? matrix.threadMessages.last(where: { $0.eventID.hasPrefix("$") }) : nil
         let visible = windowCanRead && PlatformIntegration.canRead(window.window)
         return ThreadReadContext(
             identity: identity, eventID: latest?.kind == "m.room.encrypted" ? nil : latest?.eventID,

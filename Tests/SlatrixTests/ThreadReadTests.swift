@@ -410,4 +410,24 @@ struct ThreadReadTests {
         #expect(f.service.activity.items.first { $0.id == "other-thread-reply" }?.opened == false)
         #expect(ActivityBadge.count(rooms: [], items: f.service.activity.items) == 2)
     }
+
+    // capability: thread.read-state
+    @Test(
+        "A thread with no remote reply from anyone else sends no threaded read receipt on the root",
+        arguments: [false, true])
+    func rootOnlyOrOwnRepliesOnlySendNoThreadReceipt(hasOwnReply: Bool) async throws {
+        let f = fixture()
+        let root = f.message(f.rootID, sender: "@alice:example.org")
+        var items = [root]
+        if hasOwnReply {
+            items.append(f.message("$mine", inThread: true, sender: "@reader:example.org"))
+        }
+        f.service.threadMessages = items
+        let latestID = try #require(items.last?.eventID)
+        let target = ThreadReadReceiptTarget(identity: try #require(f.service.threadReadIdentity), eventID: latestID)
+        await #expect(throws: CancellationError.self) {
+            try await f.service.markVisibleThreadRead(target, retries: [], isVisible: { true })
+        }
+        #expect(f.thread.writes.all.isEmpty)
+    }
 }

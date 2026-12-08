@@ -46,4 +46,12 @@ enum ThreadReadPolicy {
     static func isCurrent(_ target: ThreadReadReceiptTarget, in context: ThreadReadContext) -> Bool {
         self.target(context) == target
     }
+    /// Whether `messages` holds at least one remote, sent, decrypted reply from someone else. Without one, Matrix's
+    /// thread `markAsRead` targets the root with `thread_id: root`, which servers reject with `400 M_INVALID_PARAM`.
+    static func hasReadableReply(in messages: [ChatMessage], rootID: String, ownUserID: String?) -> Bool {
+        messages.contains {
+            $0.eventID != rootID && UnreadNavigation.isRemoteEventID($0.eventID) && $0.senderID != ownUserID
+                && $0.sendState == "sent" && $0.kind != "m.room.encrypted"
+        }
+    }
 }

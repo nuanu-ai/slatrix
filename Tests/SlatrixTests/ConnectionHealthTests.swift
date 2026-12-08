@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import Slatrix
@@ -90,5 +91,25 @@ struct ConnectionHealthTests {
         #expect(
             ConnectionHealth.bannerText(notice: "You’re offline", queuedCount: 2)
                 == "You’re offline · 2 messages will send when you reconnect")
+    }
+
+    @MainActor @Test("Reconnecting clears a stale connection error banner without hiding permission errors")
+    func reconnectingClearsTransientConnectionError() {
+        let matrix = MatrixService.scratch()
+        matrix.applyConnection(
+            MatrixConnectionFeedback(
+                state: .offline, isRetrying: true, canRetry: false, errorMessage: ConnectionHealth.reconnecting.label))
+        matrix.errorMessage = MatrixService.safeError(URLError(.timedOut))
+        matrix.applyConnection(
+            MatrixConnectionFeedback(state: .running, isRetrying: false, canRetry: false, errorMessage: nil))
+        #expect(matrix.errorMessage == nil)
+
+        matrix.applyConnection(
+            MatrixConnectionFeedback(
+                state: .offline, isRetrying: true, canRetry: false, errorMessage: ConnectionHealth.reconnecting.label))
+        matrix.errorMessage = "You don’t have permission to do that."
+        matrix.applyConnection(
+            MatrixConnectionFeedback(state: .running, isRetrying: false, canRetry: false, errorMessage: nil))
+        #expect(matrix.errorMessage == "You don’t have permission to do that.")
     }
 }
