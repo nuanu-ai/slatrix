@@ -322,7 +322,7 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     override func typingNotice(isTyping: Bool) async throws {}
 }
 
-private final class FakeThreadReply: TimelineEvent, @unchecked Sendable {
+final class FakeThreadReply: TimelineEvent, @unchecked Sendable {
     let id: String
     let root: String?
     let ts: UInt64

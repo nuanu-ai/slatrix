@@ -114,15 +114,18 @@ final class FakeThreadRoom: Room, @unchecked Sendable {
     private let lock = NSLock()
     private var storedReceipts: [ReceiptThread: UserReceipt]
     private var storedPrivateReceipts: [ReceiptThread: UserReceipt]
+    var eventTimestamps: [String: UInt64]
     var fail = false
     init(
         threads: FakeThreadList = FakeThreadList(), timelines: [String: FakeEventTimeline] = [:],
-        receipts: [ReceiptThread: UserReceipt] = [:], privateReceipts: [ReceiptThread: UserReceipt] = [:]
+        receipts: [ReceiptThread: UserReceipt] = [:], privateReceipts: [ReceiptThread: UserReceipt] = [:],
+        eventTimestamps: [String: UInt64] = [:]
     ) {
         self.threads = threads
         self.timelines = timelines
         self.storedReceipts = receipts
         self.storedPrivateReceipts = privateReceipts
+        self.eventTimestamps = eventTimestamps
         super.init(noHandle: .init())
     }
     required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
@@ -145,6 +148,12 @@ final class FakeThreadRoom: Room, @unchecked Sendable {
         case .readPrivate: return lock.withLock { storedPrivateReceipts[thread] }
         case .fullyRead: return nil
         }
+    }
+    override func loadOrFetchEvent(eventId: String) async throws -> TimelineEvent {
+        if let ts = lock.withLock({ eventTimestamps[eventId] }) {
+            return FakeThreadReply(eventID: eventId, root: nil, ts: ts, body: "Event")
+        }
+        throw URLError(.resourceUnavailable)
     }
     override func timelineWithConfiguration(configuration: TimelineConfiguration) async throws -> Timeline {
         configurations.append(configuration)

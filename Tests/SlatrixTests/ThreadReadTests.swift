@@ -571,7 +571,7 @@ struct ThreadReadTests {
             timestamp: Date(timeIntervalSince1970: 2))
 
         var unreadRoot = ChatMessage(
-            id: "$t2", roomID: "!threads:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            id: "$t2", roomID: "!threads:example.org", senderID: "@reader:example.org", senderName: "Reader",
             body: "Unread thread", timestamp: Date(timeIntervalSince1970: 1))
         unreadRoot.replyCount = 1
         unreadRoot.lastReply = ThreadReply(
@@ -597,8 +597,32 @@ struct ThreadReadTests {
             senderID: "@alice:example.org", senderName: "Alice", avatarURL: nil,
             timestamp: Date(timeIntervalSince1970: 5), eventID: "$newer-reply")
 
-        matrix.messages = [readRoot, unreadRoot, ownReplyRoot, unresolvableReceiptRoot]
-        #expect(await eventually { matrix.unreadThreadRootIDs == ["$t2", "$t4"] })
+        // An unjoined thread in a channel (neither started by me, nor receipted, nor notified) stays quiet.
+        var unjoinedRoot = ChatMessage(
+            id: "$t5", roomID: "!threads:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "Someone else's thread", timestamp: Date(timeIntervalSince1970: 1))
+        unjoinedRoot.replyCount = 2
+        unjoinedRoot.lastReply = ThreadReply(
+            senderID: "@bob:example.org", senderName: "Bob", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 6), eventID: "$unjoined-reply")
+
+        // A thread where I was mentioned in Activity still marks unread even before I open it.
+        var mentionedRoot = ChatMessage(
+            id: "$t6", roomID: "!threads:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "Mentioned thread", timestamp: Date(timeIntervalSince1970: 1))
+        mentionedRoot.replyCount = 1
+        mentionedRoot.lastReply = ThreadReply(
+            senderID: "@bob:example.org", senderName: "Bob", avatarURL: nil,
+            timestamp: Date(timeIntervalSince1970: 7), eventID: "$mention-reply")
+        matrix.activity.record(
+            ActivityItem(
+                id: ActivityService.key(roomID: "!threads:example.org", eventID: "$mention-reply"),
+                roomID: "!threads:example.org", eventID: "$mention-reply", roomName: "Threads",
+                senderID: "@bob:example.org", senderName: "Bob", body: "@reader hi",
+                timestamp: Date(timeIntervalSince1970: 7), hasMention: true, threadRootID: "$t6", kind: .message))
+
+        matrix.messages = [readRoot, unreadRoot, ownReplyRoot, unresolvableReceiptRoot, unjoinedRoot, mentionedRoot]
+        #expect(await eventually { matrix.unreadThreadRootIDs == ["$t2", "$t4", "$t6"] })
 
         // Reading `$t2` clears its unread indicator immediately, before sync echoes the receipt back.
         let reply = ChatMessage(
@@ -612,6 +636,6 @@ struct ThreadReadTests {
             threadID: UUID(), ready: true)
         let target = ThreadReadReceiptTarget(identity: try #require(matrix.threadReadIdentity), eventID: "$r2")
         try await matrix.markVisibleThreadRead(target, retries: [], isVisible: { true })
-        #expect(matrix.unreadThreadRootIDs == ["$t4"])
+        #expect(matrix.unreadThreadRootIDs == ["$t4", "$t6"])
     }
 }

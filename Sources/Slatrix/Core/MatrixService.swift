@@ -2037,6 +2037,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     if !mentionedIDs.isEmpty, item.kind != .invite, !item.opened {
                         self.reconcileActivityReceipts(roomIDs: [roomID])
                     }
+                    if item.threadRootID != nil {
+                        self.threadFeed.updateNotifiedThreads(self.notifiedThreadKeys())
+                        if roomID == self.selectedRoomID { self.refreshUnreadThreads() }
+                    }
                     // The feed records notifications received this session, before native preference filters.
                     guard item.allowsNativeNotification else { return }
                     if item.kind != .invite, item.timestamp.timeIntervalSince1970 * 1000 < Double(startedAt) {
@@ -4415,12 +4419,20 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         return data
     }
 
+    private func notifiedThreadKeys() -> Set<String> {
+        Set(
+            activity.items.compactMap { item in
+                item.threadRootID.map { ActivityService.key(roomID: item.roomID, eventID: $0) }
+            })
+    }
+
     func openThreads(workspaceID: String?) async {
         do {
             let client = try requireClient()
             let token = sessionGeneration
             await threadFeed.open(
-                client: client, rooms: rooms, workspaceID: workspaceID, ownUserID: user?.id
+                client: client, rooms: rooms, workspaceID: workspaceID, ownUserID: user?.id,
+                notifiedThreadKeys: notifiedThreadKeys()
             ) { [weak self] ids in
                 guard let self, self.sessionGeneration == token else { throw CancellationError() }
                 try await self.roomSubscriptions.setFeedRooms(ids)
@@ -6260,11 +6272,13 @@ extension MatrixService {
 
     private struct ThreadSummaryCandidate: Sendable {
         let rootID: String
+        let rootIsOwn: Bool
+        let hasNotifiedActivity: Bool
         let lastReply: ThreadReply
         let localRead: LocalThreadReadCutoff?
     }
 
-    /// Computes which thread summaries in the open conversation have replies newer than the user's stored receipts.
+    /// Computes which participated thread summaries in the open conversation have replies newer than stored receipts.
     func refreshUnreadThreads(force: Bool = false) {
         guard let roomID = selectedRoomID, let ownUserID = user?.id, let client, !isPreview, connectionStopTask == nil
         else {
@@ -6276,21 +6290,29 @@ extension MatrixService {
             if !unreadThreadRootIDs.isEmpty { unreadThreadRootIDs = [] }
             return
         }
+        let isDirect = rooms.first(where: { $0.id == roomID })?.isDirect ?? false
+        let notifiedRoots = Set(activity.items.compactMap { $0.roomID == roomID ? $0.threadRootID : nil })
         var candidates: [ThreadSummaryCandidate] = []
-        var keyParts: [String] = [roomID, ownUserID]
+        var keyParts: [String] = [roomID, ownUserID, isDirect ? "dm" : "ch"]
         for message in messages {
             guard (message.replyCount ?? 0) > 0, let reply = message.lastReply,
                 UnreadNavigation.isRemoteEventID(message.eventID), reply.senderID != ownUserID
             else { continue }
             let rootKey = ActivityService.key(roomID: roomID, eventID: message.eventID)
             let localRead = locallyReadThreadRoots[rootKey]
+            let rootIsOwn = message.senderID == ownUserID
+            let hasNotified = notifiedRoots.contains(message.eventID)
             candidates.append(
-                ThreadSummaryCandidate(rootID: message.eventID, lastReply: reply, localRead: localRead))
+                ThreadSummaryCandidate(
+                    rootID: message.eventID, rootIsOwn: rootIsOwn, hasNotifiedActivity: hasNotified, lastReply: reply,
+                    localRead: localRead))
             let replyMs = ActivityBadge.milliseconds(for: reply.timestamp)
             let localMs = localRead.map { String(ActivityBadge.milliseconds(for: $0.cutoff)) } ?? "-"
             let replyID = reply.eventID ?? ""
             let localID = localRead?.eventID ?? ""
-            keyParts.append("\(message.eventID):\(replyID):\(replyMs):\(localMs):\(localID)")
+            keyParts.append(
+                "\(message.eventID):\(rootIsOwn ? 1 : 0):\(hasNotified ? 1 : 0):\(replyID):\(replyMs):\(localMs):\(localID)"
+            )
         }
         guard !candidates.isEmpty else {
             unreadThreadsTask?.cancel()
@@ -6318,7 +6340,7 @@ extension MatrixService {
         let knownTimestamps = receiptEventTimestamps
         unreadThreadsTask = Task { @MainActor [weak self] in
             let result = await Self.scanUnreadThreadRoots(
-                client: client, roomID: roomID, ownUserID: ownUserID, candidates: candidates,
+                client: client, roomID: roomID, isDirect: isDirect, ownUserID: ownUserID, candidates: candidates,
                 knownTimestamps: knownTimestamps)
             guard let self, self.sessionGeneration == session, !Task.isCancelled, self.selectedRoomID == roomID,
                 self.lastUnreadThreadsKey == fingerprint
@@ -6335,7 +6357,7 @@ extension MatrixService {
     }
 
     private nonisolated static func scanUnreadThreadRoots(
-        client: Client, roomID: String, ownUserID: String, candidates: [ThreadSummaryCandidate],
+        client: Client, roomID: String, isDirect: Bool, ownUserID: String, candidates: [ThreadSummaryCandidate],
         knownTimestamps: [String: UInt64]
     ) async -> (unread: Set<String>, timestamps: [String: UInt64]) {
         guard let room = try? client.getRoom(roomId: roomID) else { return ([], [:]) }
@@ -6417,6 +6439,9 @@ extension MatrixService {
         var unread = Set<String>()
         for candidate in candidates {
             let threadIDs = threadReceiptsByRoot[candidate.rootID] ?? []
+            let participated =
+                isDirect || candidate.rootIsOwn || candidate.hasNotifiedActivity || !threadIDs.isEmpty
+            guard participated else { continue }
             let threadMs = maxTimestamp(for: threadIDs)
             let receiptEventIDs = Set(unthreadedIDs).union(threadIDs)
             if ThreadReadPolicy.isSummaryUnread(
@@ -6497,9 +6522,17 @@ extension MatrixService {
             entries: unseen, client: client, roomNames: joinedRooms, ownUserID: ownUserID)
         guard sessionGeneration == session, !Task.isCancelled, !hydrated.isEmpty else { return }
         var reconcileRooms = Set<String>()
+        var sawThreadActivity = false
         for var item in hydrated {
             item.allowsNativeNotification = false
-            if activity.recordBackfilled(item), !item.opened { reconcileRooms.insert(item.roomID) }
+            if activity.recordBackfilled(item) {
+                if item.threadRootID != nil { sawThreadActivity = true }
+                if !item.opened { reconcileRooms.insert(item.roomID) }
+            }
+        }
+        if sawThreadActivity {
+            threadFeed.updateNotifiedThreads(notifiedThreadKeys())
+            refreshUnreadThreads()
         }
         if !reconcileRooms.isEmpty { reconcileActivityReceipts(roomIDs: reconcileRooms) }
     }
