@@ -1297,26 +1297,34 @@ struct ThreadFeedDiscoveryTests {
         #expect(matrix.activity.items.first { $0.eventID == "$reply-act" }?.opened == true)
         #expect(matrix.activity.items.first { $0.eventID == "$reply-a-newer" }?.opened == true)
         #expect(fakeA.sentSingleReceipts.all.last?.eventID == "$reply-a-newer")
+        // Sending a newer receipt for `$root-a` from Activity keeps the active card read even if the feed still shows `$reply-a`.
+        #expect(matrix.threadFeed.items.first { $0.root.eventID == "$root-a" }?.isUnread == false)
     }
 
     // capability: threads.feed
-    @Test("A hung room times out cleanly without stalling the rest of Threads and recovers on retry")
+    @Test(
+        "A hung room times out cleanly without stalling the rest of Threads and recovers on retry even while SDK is still loading"
+    )
     func hungRoomTimesOutAndRecoversOnRetry() async {
         let me = "@me:example.org"
         let hungItem = ThreadListItem(
             rootEvent: threadEvent("$hung-root", timestamp: 1_000, sender: me, isOwn: true),
             latestEvent: threadEvent("$hung-reply", timestamp: 2_000), numReplies: 1)
         let hungList = FakeThreadList([])
+        hungList.emulateSDKLoadingNoOp = true
         hungList.paginateGate.arm()
+        let freshRetryList = FakeThreadList([hungItem])
         let fastList = FakeThreadList([
             ThreadListItem(
                 rootEvent: threadEvent("$fast-root", timestamp: 1_000, sender: me, isOwn: true),
                 latestEvent: threadEvent("$fast-reply", timestamp: 3_000), numReplies: 1)
         ])
+        let hungRoom = FakeThreadRoom(threads: hungList)
+        hungRoom.nextThreadLists = [hungList, freshRetryList]
         let client = FakeThreadClient(
             sdkRoom,
             rooms: [
-                rooms[0].id: FakeThreadRoom(threads: hungList),
+                rooms[0].id: hungRoom,
                 rooms[1].id: FakeThreadRoom(threads: fastList),
             ])
         feed.paginateTimeout = .milliseconds(30)
@@ -1326,18 +1334,188 @@ struct ThreadFeedDiscoveryTests {
             finished = true
         }
         let settled = await eventually(timeout: .seconds(1)) { finished }
-        if !settled { hungList.paginateGate.release() }
         await opening.value
         #expect(settled)
         #expect(!feed.isDiscovering)
         #expect(feed.failedRoomCount == 1)
         #expect(feed.items.map(\.root.eventID) == ["$fast-root"])
 
-        // Once the slow room unblocks, retrying recovers its thread cleanly.
-        hungList.values = [hungItem]
-        hungList.paginateGate.release()
+        // Even while the first timed-out SDK ThreadListService is STILL `.loading`, Retry creates a fresh service and recovers.
         await feed.retryFailed()
+        hungList.paginateGate.release()
         #expect(feed.failedRoomCount == 0)
         #expect(Set(feed.items.map(\.root.eventID)) == ["$fast-root", "$hung-root"])
+    }
+
+    // capability: threads.feed
+    @Test(
+        "Replying first keeps participation when someone else replies next, and warm-refresh timeouts preserve cached unread cards"
+    )
+    func firstReplierStaysParticipatedAndWarmTimeoutPreservesCache() async {
+        let me = "@me:example.org"
+        let channel = rooms[0]
+        let myReply = ThreadListItem(
+            rootEvent: threadEvent("$alice-root", timestamp: 1_000, sender: "@alice:example.org"),
+            latestEvent: threadEvent("$my-reply", timestamp: 2_000, sender: me, isOwn: true), numReplies: 1)
+        let list = FakeThreadList([myReply])
+        let fakeRoom = FakeThreadRoom(threads: list)
+        let client = FakeThreadClient(fakeRoom)
+        await feed.open(client: client, rooms: [channel], workspaceID: nil, ownUserID: me) { _ in }
+        #expect(feed.items.map(\.root.eventID) == ["$alice-root"])
+        #expect(feed.items.first?.isUnread == false)
+
+        // Bob replies next without mentioning me; the thread stays in Threads and turns unread.
+        let bobReply = ThreadListItem(
+            rootEvent: threadEvent("$alice-root", timestamp: 1_000, sender: "@alice:example.org"),
+            latestEvent: threadEvent("$bob-reply", timestamp: 4_000, sender: "@bob:example.org"), numReplies: 2)
+        list.emit([bobReply])
+        #expect(
+            await eventually {
+                feed.items.first?.root.eventID == "$alice-root" && feed.items.first?.isUnread == true
+            })
+        feed.close()
+        #expect(feed.unreadRoomIDs == [channel.id])
+
+        // Reopening when the room times out preserves the cached unread card and sidebar dot instead of erasing them.
+        let hungList = FakeThreadList([])
+        hungList.paginateGate.arm()
+        fakeRoom.nextThreadLists = [hungList]
+        feed.paginateTimeout = .milliseconds(30)
+        await feed.open(client: client, rooms: [channel], workspaceID: nil, ownUserID: me) { _ in }
+        hungList.paginateGate.release()
+        #expect(feed.failedRoomCount == 1)
+        #expect(feed.items.first?.root.eventID == "$alice-root" && feed.items.first?.isUnread == true)
+        #expect(feed.unreadRoomIDs == [channel.id])
+    }
+
+    // capability: threads.feed
+    @Test(
+        "All-messages channel notifications stay out of Threads, same-ms and edit-mention receipts stay accurate, redacted replies clear cleanly, and overlapping bulk reads queue"
+    )
+    func edgeCasesForReceiptsNotificationsRedactionAndQueuedBulkRead() async throws {
+        let me = "@me:example.org"
+        var roomA = ChatRoom(id: "!edge-a:example.org", name: "Ops")
+        roomA.spaceIDs = ["!ws-a:example.org"]
+        var roomB = ChatRoom(id: "!edge-b:example.org", name: "ops")
+        roomB.spaceIDs = ["!ws-b:example.org"]
+        #expect(ActivityService.roomID(fromKey: ActivityService.key(roomID: roomA.id, eventID: "$e")) == roomA.id)
+        #expect(ThreadFeedMapping.roomPriorityBefore(roomA, roomB))
+        #expect(!ThreadFeedMapping.roomPriorityBefore(roomB, roomA))
+
+        let sameMsThread = ThreadListItem(
+            rootEvent: threadEvent("$same-ms-root", timestamp: 1_000, sender: me, isOwn: true),
+            latestEvent: threadEvent("$r-b", timestamp: 5_000), numReplies: 2)
+        let unjoinedThread = ThreadListItem(
+            rootEvent: threadEvent("$unjoined-all-msg", timestamp: 1_000, sender: "@alice:example.org"),
+            latestEvent: threadEvent("$r-unjoined", timestamp: 6_000), numReplies: 1)
+        let redactedThread = ThreadListItem(
+            rootEvent: threadEvent("$redacted-root", timestamp: 1_000, sender: me, isOwn: true),
+            latestEvent: threadEvent("$r-redacted", timestamp: 7_000), numReplies: 1)
+
+        let fakeA = FakeThreadRoom(
+            threads: FakeThreadList([sameMsThread, unjoinedThread]),
+            receipts: [
+                // Earlier receipt `$r-a` shares millisecond 5_000 with `$r-b`.
+                .thread(threadRootEventId: "$same-ms-root"): UserReceipt(
+                    eventId: "$r-a", receipt: Receipt(timestamp: 5_000))
+            ],
+            eventTimestamps: ["$r-a": 5_000])
+        let fakeB = FakeThreadRoom(threads: FakeThreadList([redactedThread]))
+        fakeB.failSingleReceipt = true
+        fakeB.redactedEventIDs = ["$r-redacted"]
+
+        let matrix = MatrixService.scratch()
+        let client = FakeThreadClient(sdkRoom, rooms: [roomA.id: fakeA, roomB.id: fakeB])
+        matrix.configureRoomOpenForChecks(
+            client: client, roomList: FakeRoomListService(), user: ChatUser(id: me, name: "Me"))
+        matrix.rooms = [roomA, roomB]
+
+        // An "All messages" channel reply (`hasMention == false`) on an unjoined thread must NOT admit it to Threads
+        // or send a server threaded receipt during Mark all as read.
+        matrix.activity.record(
+            ActivityItem(
+                id: ActivityService.key(roomID: roomA.id, eventID: "$r-unjoined"), roomID: roomA.id,
+                eventID: "$r-unjoined", roomName: "Ops", senderID: "@alice:example.org", senderName: "Alice",
+                body: "Channel reply", timestamp: Date(timeIntervalSince1970: 6), hasMention: false,
+                threadRootID: "$unjoined-all-msg", kind: .message))
+        // A later edit on `$r-b` that introduces a mention has `eventID = $r-b`, `receiptEventID = $edit-mention`.
+        matrix.activity.record(
+            ActivityItem(
+                id: ActivityService.key(roomID: roomA.id, eventID: "$edit-mention"), roomID: roomA.id,
+                eventID: "$r-b", receiptEventID: "$edit-mention", roomName: "Ops", senderID: "@alice:example.org",
+                senderName: "Alice", body: "@me edit", timestamp: Date(timeIntervalSince1970: 9), hasMention: true,
+                threadRootID: "$same-ms-root", kind: .message))
+
+        await matrix.openThreads(workspaceID: nil)
+        #expect(Set(matrix.threadFeed.items.map(\.root.eventID)) == ["$same-ms-root", "$redacted-root"])
+
+        // Marking `$same-ms-root` card read sends a real server receipt on `$r-b` (even though `$r-a` shares 5_000ms)
+        // AND preserves the later `$edit-mention` Activity item!
+        let sameMsCard = try #require(matrix.threadFeed.items.first { $0.root.eventID == "$same-ms-root" })
+        await matrix.markThreadFeedItemRead(sameMsCard)
+        #expect(fakeA.sentSingleReceipts.all.map(\.eventID) == ["$r-b"])
+        #expect(matrix.activity.items.first { $0.receiptEventID == "$edit-mention" }?.opened == false)
+
+        // Overlapping workspace-A bulk read + global Shift-Esc bulk read queues cleanly; roomB's redacted reply clears
+        // locally instead of staying stuck, and unjoined `$r-unjoined` clears locally without a server receipt.
+        fakeA.singleReceiptGate.arm()
+        let wsRead = Task { await matrix.markAllThreadsRead(inWorkspace: "!ws-a:example.org") }
+        #expect(await eventually { fakeA.singleReceiptGate.isWaiting })
+        await matrix.markAllThreadsRead(inWorkspace: nil, excludingRooms: [])
+        fakeA.singleReceiptGate.release()
+        await wsRead.value
+
+        #expect(matrix.activity.items.first { $0.eventID == "$r-unjoined" }?.opened == true)
+        #expect(!fakeA.sentSingleReceipts.all.contains { $0.eventID == "$r-unjoined" })
+        #expect(fakeA.sentSingleReceipts.all.contains { $0.eventID == "$edit-mention" })
+        #expect(matrix.threadFeed.items.first { $0.root.eventID == "$redacted-root" }?.isUnread == false)
+    }
+
+    // capability: threads.feed
+    @Test(
+        "updateNotifiedThreads refreshes only the affected room and mid-discovery markThreadRead preserves room receipts"
+    )
+    func updateNotifiedThreadsAndMidDiscoveryReceipts() async {
+        let me = "@me:example.org"
+        let channel = rooms[0]
+        let receiptParticipated = ThreadListItem(
+            rootEvent: threadEvent("$receipt-only", timestamp: 1_000, sender: "@alice:example.org"),
+            latestEvent: threadEvent("$r-rec", timestamp: 2_000), numReplies: 1)
+        let ownUnread = ThreadListItem(
+            rootEvent: threadEvent("$own-unread", timestamp: 1_000, sender: me, isOwn: true),
+            latestEvent: threadEvent("$r-own", timestamp: 3_000), numReplies: 1)
+        let lateMentioned = ThreadListItem(
+            rootEvent: threadEvent("$late-mention", timestamp: 1_000, sender: "@alice:example.org"),
+            latestEvent: threadEvent("$r-late", timestamp: 4_000), numReplies: 1)
+        let fakeRoom = FakeThreadRoom(
+            threads: FakeThreadList([receiptParticipated, ownUnread, lateMentioned]),
+            receipts: [
+                .unthreaded: UserReceipt(eventId: "$room-5000", receipt: Receipt(timestamp: 5_000)),
+                .thread(threadRootEventId: "$receipt-only"): UserReceipt(
+                    eventId: "$r-rec", receipt: Receipt(timestamp: 2_000)),
+            ],
+            eventTimestamps: ["$room-5000": 5_000])
+        let client = FakeThreadClient(fakeRoom)
+
+        // Mark `$own-unread` read while discovery is suspended in `receiptGate` -> receipts still load cleanly before
+        // discovery ends so `$receipt-only` does not vanish.
+        fakeRoom.receiptGate.arm()
+        let opening = Task {
+            await feed.open(client: client, rooms: [channel], workspaceID: nil, ownUserID: me) { _ in }
+        }
+        #expect(await eventually { fakeRoom.receiptGate.isWaiting })
+        feed.markThreadRead(roomID: channel.id, rootID: "$own-unread", eventID: "$r-own")
+        fakeRoom.receiptGate.release()
+        await opening.value
+
+        #expect(Set(feed.items.map(\.root.eventID)) == ["$receipt-only", "$own-unread"])
+        #expect(feed.items.allSatisfy { !$0.isUnread })
+
+        // Late mention arriving via `updateNotifiedThreads` admits `$late-mention` and resolves the room's unthreaded receipt.
+        feed.updateNotifiedThreads([ActivityService.key(roomID: channel.id, eventID: "$late-mention")])
+        #expect(
+            await eventually {
+                feed.items.first { $0.root.eventID == "$late-mention" }?.isUnread == false
+            })
     }
 }

@@ -53,6 +53,8 @@ struct ThreadsFeedView: View {
                                         $0.eventID == item.root.eventID
                                             ? nil : feed.preview(roomID: item.roomID, eventID: $0.eventID)
                                     }, sessionID: feed.sessionID, matrix: matrix, onOpen: onOpen,
+                                    onMarkRead: matrix.isPreview
+                                        ? nil : { target in Task { await matrix.markThreadFeedItemRead(target) } },
                                     hydrate: { [feed] in await feed.hydratePreview(item, retry: $0) })
                             }
                             if feed.hasOlderThreads {
@@ -123,7 +125,9 @@ struct ThreadsToolbarControls: View {
 
     private var hasMarkableUnread: Bool {
         !matrix.isPreview
-            && (feed.hasUnread(inWorkspace: workspaceID, rooms: matrix.rooms)
+            && (matrix.rooms.contains {
+                ThreadFeedMapping.isInScope($0, workspaceID: workspaceID) && feed.unreadRoomIDs.contains($0.id)
+            }
                 || ThreadUnreadIndicator.hasUnreadThreads(
                     workspaceID: workspaceID, rooms: matrix.rooms, activityItems: matrix.activity.items,
                     threadFeedUnreadRooms: feed.unreadRoomIDs, openRoomID: matrix.selectedRoomID,
@@ -160,6 +164,7 @@ struct ThreadFeedRow: View {
     var sessionID = UUID()
     let matrix: MatrixService
     let onOpen: (ChatMessage) -> Void
+    var onMarkRead: ((ThreadFeedItem) -> Void)? = nil
     let hydrate: (_ retry: Bool) async -> Void
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
@@ -239,8 +244,8 @@ struct ThreadFeedRow: View {
             .task(id: "\(sessionID.uuidString):\(item.id):\(item.latest?.eventID ?? "")") { await hydrate(false) }
             .contextMenu {
                 Button("Open thread") { onOpen(rootMessage) }
-                if item.isUnread && !matrix.isPreview {
-                    Button("Mark as read") { Task { await matrix.markThreadFeedItemRead(item) } }
+                if item.isUnread, let onMarkRead {
+                    Button("Mark as read") { onMarkRead(item) }
                 }
                 if failed { Button("Retry preview") { Task { await hydrate(true) } } }
             }

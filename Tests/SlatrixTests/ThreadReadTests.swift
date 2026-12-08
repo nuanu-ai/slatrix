@@ -597,7 +597,7 @@ struct ThreadReadTests {
             senderID: "@alice:example.org", senderName: "Alice", avatarURL: nil,
             timestamp: Date(timeIntervalSince1970: 5), eventID: "$newer-reply")
 
-        // An unjoined thread in a channel (neither started by me, nor receipted, nor notified) stays quiet.
+        // An unjoined thread in a channel (even with an "All messages" non-mention Activity item) stays quiet.
         var unjoinedRoot = ChatMessage(
             id: "$t5", roomID: "!threads:example.org", senderID: "@alice:example.org", senderName: "Alice",
             body: "Someone else's thread", timestamp: Date(timeIntervalSince1970: 1))
@@ -605,6 +605,12 @@ struct ThreadReadTests {
         unjoinedRoot.lastReply = ThreadReply(
             senderID: "@bob:example.org", senderName: "Bob", avatarURL: nil,
             timestamp: Date(timeIntervalSince1970: 6), eventID: "$unjoined-reply")
+        matrix.activity.record(
+            ActivityItem(
+                id: ActivityService.key(roomID: "!threads:example.org", eventID: "$unjoined-reply"),
+                roomID: "!threads:example.org", eventID: "$unjoined-reply", roomName: "Threads",
+                senderID: "@bob:example.org", senderName: "Bob", body: "Channel reply",
+                timestamp: Date(timeIntervalSince1970: 6), hasMention: false, threadRootID: "$t5", kind: .message))
 
         // A thread where I was mentioned in Activity still marks unread even before I open it.
         var mentionedRoot = ChatMessage(
@@ -637,5 +643,15 @@ struct ThreadReadTests {
         let target = ThreadReadReceiptTarget(identity: try #require(matrix.threadReadIdentity), eventID: "$r2")
         try await matrix.markVisibleThreadRead(target, retries: [], isVisible: { true })
         #expect(matrix.unreadThreadRootIDs == ["$t4", "$t6"])
+
+        // Excluding the room leaves its open-room unread threads untouched; including it clears them via threaded receipts.
+        await matrix.markAllThreadsRead(inWorkspace: nil, excludingRooms: ["!threads:example.org"])
+        #expect(matrix.unreadThreadRootIDs == ["$t4", "$t6"])
+        #expect(room.sentSingleReceipts.all.isEmpty)
+
+        await matrix.markAllThreadsRead(inWorkspace: nil)
+        #expect(matrix.unreadThreadRootIDs.isEmpty)
+        #expect(Set(room.sentSingleReceipts.all.map(\.eventID)) == ["$newer-reply", "$mention-reply"])
+        #expect(room.markedReceipts.all.isEmpty)
     }
 }

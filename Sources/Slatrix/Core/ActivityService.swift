@@ -466,6 +466,13 @@ struct ServerNotificationEntry: Equatable, Sendable {
         "\(roomID.utf8.count):\(roomID)\(eventID)"
     }
 
+    nonisolated static func roomID(fromKey key: String) -> String? {
+        guard let colon = key.firstIndex(of: ":"), let count = Int(key[..<colon]), count > 0 else { return nil }
+        let start = key.utf8.index(after: colon)
+        guard let end = key.utf8.index(start, offsetBy: count, limitedBy: key.utf8.endIndex) else { return nil }
+        return String(key[start..<end])
+    }
+
     nonisolated static func previewBody(
         _ body: String, formatted: FormattedBody?, names: [String: String] = [:], reply: Bool = false
     )

@@ -1707,6 +1707,8 @@ struct RootView: View {
                         room.membership == "join", room.hasUnread || room.mentions > 0
                     {
                         markReadState(room, unread: false)
+                    } else if item.threadRootID != nil {
+                        Task { await matrix.markActivityThreadItemRead(item) }
                     } else {
                         matrix.activity.markSeen { $0.id == item.id }
                     }

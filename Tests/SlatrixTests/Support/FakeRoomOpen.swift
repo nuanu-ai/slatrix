@@ -221,9 +221,13 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     /// Joined unless the test invites you.
     var joined = true
     let markedReceipts = Recorder<ReceiptType>()
+    let sentSingleReceipts = Recorder<(type: ReceiptType, thread: ReceiptThread, eventID: String)>()
     let unreadFlags = Recorder<Bool>()
     override func membership() -> Membership { joined ? .joined : .invited }
     override func markAsRead(receiptType: ReceiptType) async throws { markedReceipts.append(receiptType) }
+    override func sendSingleReceipt(receiptType: ReceiptType, thread: ReceiptThread, eventId: String) async throws {
+        sentSingleReceipts.append((receiptType, thread, eventId))
+    }
     override func setUnreadFlag(newValue: Bool) async throws { unreadFlags.append(newValue) }
     override func timelineWithConfiguration(configuration: TimelineConfiguration) async throws -> Timeline {
         focuses.append(configuration.focus)
