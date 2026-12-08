@@ -109,6 +109,8 @@ final class FakeThreadRoom: Room, @unchecked Sendable {
     let threads: FakeThreadList
     let timelines: [String: FakeEventTimeline]
     let configurations = Recorder<TimelineConfiguration>()
+    let sentSingleReceipts = Recorder<(type: ReceiptType, thread: ReceiptThread, eventID: String)>()
+    let markedRoomReceipts = Recorder<ReceiptType>()
     let receiptGate = Gate()
     let timelineGate = Gate()
     private let lock = NSLock()
@@ -116,6 +118,7 @@ final class FakeThreadRoom: Room, @unchecked Sendable {
     private var storedPrivateReceipts: [ReceiptThread: UserReceipt]
     var eventTimestamps: [String: UInt64]
     var fail = false
+    var failSingleReceipt = false
     init(
         threads: FakeThreadList = FakeThreadList(), timelines: [String: FakeEventTimeline] = [:],
         receipts: [ReceiptThread: UserReceipt] = [:], privateReceipts: [ReceiptThread: UserReceipt] = [:],
@@ -154,6 +157,13 @@ final class FakeThreadRoom: Room, @unchecked Sendable {
             return FakeThreadReply(eventID: eventId, root: nil, ts: ts, body: "Event")
         }
         throw URLError(.resourceUnavailable)
+    }
+    override func sendSingleReceipt(receiptType: ReceiptType, thread: ReceiptThread, eventId: String) async throws {
+        if failSingleReceipt { throw ClientError.Generic(msg: "receipt failed", details: nil) }
+        sentSingleReceipts.append((receiptType, thread, eventId))
+    }
+    override func markAsRead(receiptType: ReceiptType) async throws {
+        markedRoomReceipts.append(receiptType)
     }
     override func timelineWithConfiguration(configuration: TimelineConfiguration) async throws -> Timeline {
         configurations.append(configuration)

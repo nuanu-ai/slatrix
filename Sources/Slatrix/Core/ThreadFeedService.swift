@@ -572,6 +572,21 @@ final class RoomSubscriptionCoordinator {
             }
             if changed { lastShownByScope[scope] = cached }
         }
+        if isActive, isDiscovering {
+            var updated = items
+            var changed = false
+            for index in updated.indices where updated[index].id == key && updated[index].isUnread {
+                let matchesReply =
+                    readEventID == nil
+                    || updated[index].latest?.eventID == readEventID
+                    || effectiveCutoff.map { updated[index].lastActivityAt <= $0 } == true
+                if matchesReply {
+                    updated[index].isUnread = false
+                    changed = true
+                }
+            }
+            if changed { items = updated }
+        }
         updateUnreadRoomIDs()
         guard isActive, let record = records[roomID] else { return }
         record.projected = nil
@@ -621,11 +636,60 @@ final class RoomSubscriptionCoordinator {
             }
             if changed { lastShownByScope[scope] = cached }
         }
+        if isActive, isDiscovering {
+            var updated = items
+            var changed = false
+            for index in updated.indices where updated[index].roomID == roomID && updated[index].isUnread {
+                let item = updated[index]
+                let covered =
+                    snapshot == nil || item.latest.map { acknowledged[item.id] == $0.eventID } == true
+                if covered {
+                    updated[index].isUnread = false
+                    changed = true
+                }
+            }
+            if changed { items = updated }
+        }
         if let record = records[roomID] { record.projected = nil }
         updateUnreadRoomIDs()
         guard isActive, records[roomID] != nil else { return }
         publishItems()
         refreshReceipts(for: roomID)
+    }
+
+    /// Returns unread threads across active and cached scopes for rooms in `workspaceID`, keeping the newest reply per
+    /// thread so bulk Mark all as read covers everything visible and cached in that workspace.
+    func unreadItems(inWorkspace workspaceID: String?, rooms: [ChatRoom]) -> [ThreadFeedItem] {
+        let allowed = Set(
+            rooms.filter { ThreadFeedMapping.isInScope($0, workspaceID: workspaceID) }.map(\.id))
+        guard !allowed.isEmpty else { return [] }
+        var byID: [String: ThreadFeedItem] = [:]
+        var liveThreadIDs = Set<String>()
+        var exhaustedRooms = Set<String>()
+        if isActive {
+            for item in items where allowed.contains(item.roomID) {
+                liveThreadIDs.insert(item.id)
+                if item.isUnread { byID[item.id] = item }
+            }
+            if !isDiscovering {
+                exhaustedRooms = Set(roomStates.filter { $0.state == .ready && !$0.hasMore }.map(\.id))
+            }
+        }
+        for (scope, cached) in lastShownByScope where !isActive || scope != self.workspaceID {
+            for item in cached
+            where item.isUnread && allowed.contains(item.roomID) && !exhaustedRooms.contains(item.roomID)
+                && !liveThreadIDs.contains(item.id)
+            {
+                if byID[item.id].map({ item.lastActivityAt > $0.lastActivityAt }) ?? true {
+                    byID[item.id] = item
+                }
+            }
+        }
+        return Array(byID.values)
+    }
+
+    func hasUnread(inWorkspace workspaceID: String?, rooms: [ChatRoom]) -> Bool {
+        !unreadItems(inWorkspace: workspaceID, rooms: rooms).isEmpty
     }
 
     func updateRooms(_ candidates: [ChatRoom]) {

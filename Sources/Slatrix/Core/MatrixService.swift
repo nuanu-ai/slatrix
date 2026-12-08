@@ -1023,6 +1023,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
     let verification = VerificationService()
     let threadFeed = ThreadFeedService()
+    private(set) var isMarkingAllThreadsRead = false
     let activity = ActivityService()
     let people = PeopleService()
     let pinnedMessages = PinnedMessagesService()
@@ -2212,6 +2213,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         presence.stop()
         sharedFiles.attach(nil)
         threadFeed.reset()
+        isMarkingAllThreadsRead = false
         locallyMarkedUnreadRooms = []
         activity.clear()
         roomSubscriptions.attach(nil)
@@ -4582,6 +4584,169 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             do { try await self.roomSubscriptions.setFeedRooms([]) } catch {
                 if self.sessionGeneration == token { self.errorMessage = Self.safeError(error) }
             }
+        }
+    }
+
+    private struct ThreadReadTarget: Sendable {
+        let roomID: String
+        let rootID: String
+        let eventID: String
+        let cutoff: Date
+    }
+
+    private func sendThreadedReadReceipt(_ target: ThreadReadTarget) async throws {
+        guard !isPreview, connectionStopTask == nil, let ownUserID = user?.id,
+            UnreadNavigation.isRemoteEventID(target.eventID), target.eventID != target.rootID
+        else { return }
+        let session = sessionGeneration
+        let itemMs = ActivityBadge.milliseconds(for: target.cutoff)
+        let pendingKey = Self.pendingReceiptKey(roomID: target.roomID, threadRootID: target.rootID)
+        var cleared = false
+        try await readDelivery.perform(roomID: target.roomID) { [weak self] in
+            guard let self, self.sessionGeneration == session, self.connectionStopTask == nil, !self.isPreview,
+                let activeClient = self.client, !Task.isCancelled
+            else { throw CancellationError() }
+            let room = try self.requireRoom(target.roomID)
+            guard room.membership() == .joined else { throw CancellationError() }
+            let check = await Self.shouldSendTargetedReceipt(
+                client: activeClient, roomID: target.roomID, ownUserID: ownUserID, eventID: target.eventID,
+                itemMs: itemMs, threadRootID: target.rootID, timelineOrder: [],
+                knownTimestamps: self.receiptEventTimestamps)
+            guard self.sessionGeneration == session, self.connectionStopTask == nil, !self.isPreview, !Task.isCancelled
+            else { throw CancellationError() }
+            self.recordReceiptEventTimestamps(check.timestamps)
+            if check.decision != .alreadyCovered {
+                try await room.sendSingleReceipt(
+                    receiptType: .read, thread: .thread(threadRootEventId: target.rootID), eventId: target.eventID)
+                guard self.sessionGeneration == session, !Task.isCancelled else { throw CancellationError() }
+            }
+            self.threadFeed.markThreadRead(
+                roomID: target.roomID, rootID: target.rootID, eventID: target.eventID, acknowledgedAt: target.cutoff)
+            self.activity.markSeen { item in
+                guard item.roomID == target.roomID, item.threadRootID == target.rootID else { return false }
+                if item.eventID == target.eventID || item.receiptEventID == target.eventID { return true }
+                return item.timestamp <= target.cutoff
+            }
+            if let pending = self.pendingActivityReceipts[pendingKey], pending.timestamp <= target.cutoff {
+                self.pendingActivityReceipts.removeValue(forKey: pendingKey)
+            }
+            self.markLocalThreadRootsRead(
+                roomID: target.roomID, roots: [(target.rootID, target.cutoff, target.eventID)], clearVisibleRoots: true)
+            cleared = true
+            self.requestRefresh()
+        }
+        guard cleared else { return }
+        await notifications?.withdrawThread(roomID: target.roomID, rootID: target.rootID)
+    }
+
+    /// Marks one thread card read using a strictly thread-scoped receipt without touching main-channel unread state.
+    func markThreadFeedItemRead(_ item: ThreadFeedItem) async {
+        guard !isPreview, let latest = item.latest, UnreadNavigation.isRemoteEventID(latest.eventID),
+            latest.eventID != item.root.eventID
+        else { return }
+        let target = ThreadReadTarget(
+            roomID: item.roomID, rootID: item.root.eventID, eventID: latest.eventID, cutoff: item.lastActivityAt)
+        do {
+            try await sendThreadedReadReceipt(target)
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = Self.safeError(error)
+        }
+    }
+
+    /// Marks every unread thread in `workspaceID` (feed, unopened thread Activity, and open-room unread thread bars)
+    /// read via threaded read receipts, leaving main-channel unread state untouched.
+    func markAllThreadsRead(inWorkspace workspaceID: String?, excludingRooms: Set<String> = []) async {
+        guard !isPreview, !isMarkingAllThreadsRead, connectionStopTask == nil, client != nil else { return }
+        let session = sessionGeneration
+        isMarkingAllThreadsRead = true
+        defer { if sessionGeneration == session { isMarkingAllThreadsRead = false } }
+
+        let inScopeRoomIDs = Set(
+            rooms.filter {
+                ThreadFeedMapping.isInScope($0, workspaceID: workspaceID) && !excludingRooms.contains($0.id)
+            }.map(\.id))
+        guard !inScopeRoomIDs.isEmpty else { return }
+
+        var targetsByThread: [String: ThreadReadTarget] = [:]
+        func mergeTarget(_ candidate: ThreadReadTarget) {
+            let key = ActivityService.key(roomID: candidate.roomID, eventID: candidate.rootID)
+            if targetsByThread[key].map({ candidate.cutoff > $0.cutoff }) ?? true {
+                targetsByThread[key] = candidate
+            }
+        }
+
+        for item in threadFeed.unreadItems(inWorkspace: workspaceID, rooms: rooms)
+        where inScopeRoomIDs.contains(item.roomID) {
+            guard let latest = item.latest, UnreadNavigation.isRemoteEventID(latest.eventID),
+                latest.eventID != item.root.eventID
+            else { continue }
+            mergeTarget(
+                ThreadReadTarget(
+                    roomID: item.roomID, rootID: item.root.eventID, eventID: latest.eventID,
+                    cutoff: item.lastActivityAt))
+        }
+
+        var localOnlyActivityIDs = Set<String>()
+        for item in activity.items
+        where item.kind != .invite && !item.opened && inScopeRoomIDs.contains(item.roomID) {
+            guard let rootID = item.threadRootID else { continue }
+            let eventID = item.receiptEventID ?? item.eventID
+            if let eventID, UnreadNavigation.isRemoteEventID(eventID), eventID != rootID {
+                mergeTarget(
+                    ThreadReadTarget(roomID: item.roomID, rootID: rootID, eventID: eventID, cutoff: item.timestamp))
+            } else {
+                localOnlyActivityIDs.insert(item.id)
+            }
+        }
+
+        var localOnlyOpenRoots: [(rootID: String, cutoff: Date, eventID: String?)] = []
+        if let openRoomID = selectedRoomID, inScopeRoomIDs.contains(openRoomID), !unreadThreadRootIDs.isEmpty {
+            for rootID in unreadThreadRootIDs {
+                guard let reply = messages.first(where: { $0.eventID == rootID })?.lastReply else { continue }
+                if let eventID = reply.eventID, UnreadNavigation.isRemoteEventID(eventID), eventID != rootID {
+                    mergeTarget(
+                        ThreadReadTarget(roomID: openRoomID, rootID: rootID, eventID: eventID, cutoff: reply.timestamp))
+                } else {
+                    localOnlyOpenRoots.append((rootID, reply.timestamp, nil))
+                }
+            }
+        }
+
+        if !localOnlyActivityIDs.isEmpty { activity.markSeen { localOnlyActivityIDs.contains($0.id) } }
+        if let openRoomID = selectedRoomID, !localOnlyOpenRoots.isEmpty {
+            markLocalThreadRootsRead(roomID: openRoomID, roots: localOnlyOpenRoots, clearVisibleRoots: true)
+        }
+
+        let targets = Array(targetsByThread.values)
+        guard !targets.isEmpty else { return }
+
+        var firstError: Error?
+        await withTaskGroup(of: Error?.self) { group in
+            var cursor = 0
+            func addNext() {
+                guard cursor < targets.count, !Task.isCancelled else { return }
+                let target = targets[cursor]
+                cursor += 1
+                group.addTask { @MainActor [weak self] in
+                    guard let self, self.sessionGeneration == session else { return CancellationError() }
+                    do {
+                        try await self.sendThreadedReadReceipt(target)
+                        return nil
+                    } catch {
+                        return error
+                    }
+                }
+            }
+            for _ in 0..<min(6, targets.count) { addNext() }
+            for await result in group {
+                if let result, !(result is CancellationError), firstError == nil { firstError = result }
+                if Task.isCancelled { group.cancelAll() } else { addNext() }
+            }
+        }
+        if sessionGeneration == session, let firstError {
+            errorMessage = Self.safeError(firstError)
         }
     }
 
