@@ -80,8 +80,12 @@ enum MessageBodySegment: Equatable {
     }
 }
 
-/// Linear-time, theme-aware syntax tinting for code block cards using only semantic `AppColors` roles.
+/// Linear-time, theme-aware syntax tinting for code block cards and document previews using only semantic `AppColors` roles.
 enum CodeSyntaxHighlighter {
+    enum TokenKind {
+        case plain, keyword, type, function, string, number, comment
+    }
+
     private static let keywords: Set<String> = [
         "actor", "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "def", "default",
         "defer", "do", "elif", "else", "enum", "export", "extends", "extension", "false", "fileprivate", "final",
@@ -100,29 +104,70 @@ enum CodeSyntaxHighlighter {
         _ code: String, language: String? = nil, colors: AppColors, font: Font
     ) -> AttributedString {
         var result = AttributedString()
-        let baseColor = colors.textBody
-        let keywordColor = colors.fileGlyph(.video)
-        let typeColor = colors.accent
-        let functionColor = colors.fileGlyph(.image)
-        let stringColor = colors.success
-        let numberColor = colors.warning
-        let commentColor = colors.textSecondary
-        let allowHashComments = language.map { hashCommentLanguages.contains($0.lowercased()) } ?? false
-
-        func append(_ slice: Substring, color: Color) {
-            guard !slice.isEmpty else { return }
+        let palette: (Color, Color, Color, Color, Color, Color, Color) = (
+            colors.textBody, colors.fileGlyph(.video), colors.accent, colors.fileGlyph(.image),
+            colors.success, colors.warning, colors.textSecondary
+        )
+        tokenize(code, language: language) { slice, kind in
             var chunk = AttributedString(slice)
-            chunk.foregroundColor = color
+            chunk.foregroundColor =
+                switch kind {
+                case .plain: palette.0
+                case .keyword: palette.1
+                case .type: palette.2
+                case .function: palette.3
+                case .string: palette.4
+                case .number: palette.5
+                case .comment: palette.6
+                }
             result.append(chunk)
         }
+        result.font = font
+        return result
+    }
 
+    static func nsAttributed(
+        _ code: String, language: String? = nil, colors: AppColors, font: NSFont,
+        baseAttributes: [NSAttributedString.Key: Any] = [:]
+    ) -> NSMutableAttributedString {
+        let result = NSMutableAttributedString()
+        let baseColor = colors.nsTextBody
+        let keywordColor = NSColor(colors.fileGlyph(.video))
+        let typeColor = colors.nsAccent
+        let functionColor = NSColor(colors.fileGlyph(.image))
+        let stringColor = NSColor(colors.success)
+        let numberColor = NSColor(colors.warning)
+        let commentColor = colors.nsTextSecondary
+
+        var attrs = baseAttributes
+        attrs[.font] = font
+        tokenize(code, language: language) { slice, kind in
+            attrs[.foregroundColor] =
+                switch kind {
+                case .plain: baseColor
+                case .keyword: keywordColor
+                case .type: typeColor
+                case .function: functionColor
+                case .string: stringColor
+                case .number: numberColor
+                case .comment: commentColor
+                }
+            result.append(NSAttributedString(string: String(slice), attributes: attrs))
+        }
+        return result
+    }
+
+    private static func tokenize(
+        _ code: String, language: String?, emit: (Substring, TokenKind) -> Void
+    ) {
+        let allowHashComments = language.map { hashCommentLanguages.contains($0.lowercased()) } ?? false
         let end = code.endIndex
         var cursor = code.startIndex
         var plainStart = cursor
 
         func flushPlain(upTo index: String.Index) {
             if plainStart < index {
-                append(code[plainStart..<index], color: baseColor)
+                emit(code[plainStart..<index], .plain)
             }
         }
 
@@ -144,7 +189,7 @@ enum CodeSyntaxHighlighter {
                 let start = cursor
                 cursor = next
                 while cursor < end && code[cursor] != "\n" { cursor = code.index(after: cursor) }
-                append(code[start..<cursor], color: commentColor)
+                emit(code[start..<cursor], .comment)
                 plainStart = cursor
                 continue
             }
@@ -162,7 +207,7 @@ enum CodeSyntaxHighlighter {
                     }
                     cursor = after
                 }
-                append(code[start..<cursor], color: commentColor)
+                emit(code[start..<cursor], .comment)
                 plainStart = cursor
                 continue
             }
@@ -182,7 +227,7 @@ enum CodeSyntaxHighlighter {
                     }
                 }
                 if cursor < end && code[cursor] == quote { cursor = code.index(after: cursor) }
-                append(code[start..<cursor], color: stringColor)
+                emit(code[start..<cursor], .string)
                 plainStart = cursor
                 continue
             }
@@ -208,7 +253,7 @@ enum CodeSyntaxHighlighter {
                         cursor = code.index(after: cursor)
                     }
                 }
-                append(code[start..<cursor], color: numberColor)
+                emit(code[start..<cursor], .number)
                 plainStart = cursor
                 continue
             }
@@ -224,17 +269,17 @@ enum CodeSyntaxHighlighter {
                 let word = String(slice)
                 if keywords.contains(word) {
                     flushPlain(upTo: start)
-                    append(slice, color: keywordColor)
+                    emit(slice, .keyword)
                     plainStart = cursor
                 } else if let first = word.first, first.isUppercase, word.count > 1,
                     word.contains(where: \.isLowercase)
                 {
                     flushPlain(upTo: start)
-                    append(slice, color: typeColor)
+                    emit(slice, .type)
                     plainStart = cursor
                 } else if cursor < end && code[cursor] == "(" {
                     flushPlain(upTo: start)
-                    append(slice, color: functionColor)
+                    emit(slice, .function)
                     plainStart = cursor
                 }
                 continue
@@ -244,8 +289,6 @@ enum CodeSyntaxHighlighter {
         }
 
         flushPlain(upTo: end)
-        result.font = font
-        return result
     }
 }
 

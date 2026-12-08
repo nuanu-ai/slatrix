@@ -29,14 +29,17 @@ func encryptedSource(url: String = "mxc://example.org/media", key: String = "AAA
             """)
 }
 
-func fileEvent(_ id: String, source: MediaSource?, sender: String = "@owner:example.org") -> EventTimelineItem {
+func fileEvent(
+    _ id: String, source: MediaSource?, sender: String = "@owner:example.org",
+    filename: String = "report.txt", mimeType: String = "text/plain"
+) -> EventTimelineItem {
     let kind: MsgLikeKind
     if let source {
         let file = FileMessageContent(
-            filename: "report.txt", caption: nil, formattedCaption: nil, source: source,
-            info: FileInfo(mimetype: "text/plain", size: 72, thumbnailInfo: nil, thumbnailSource: nil))
+            filename: filename, caption: nil, formattedCaption: nil, source: source,
+            info: FileInfo(mimetype: mimeType, size: 72, thumbnailInfo: nil, thumbnailSource: nil))
         kind = .message(
-            content: MessageContent(msgType: .file(content: file), body: "report.txt", isEdited: false, mentions: nil))
+            content: MessageContent(msgType: .file(content: file), body: filename, isEdited: false, mentions: nil))
     } else {
         kind = .redacted
     }

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 
@@ -209,5 +210,92 @@ struct TextFilePreviewTests {
         let deepQuotes = String(repeating: "> ", count: 80) + "leaf"
         let doc = MarkdownDocument.parse(deepQuotes)
         #expect(!doc.blocks.isEmpty)
+    }
+
+    @Test(
+        "DocumentPreviewRenderer builds rich selectable NSAttributedString for Markdown preview and verbatim source for Raw/Code"
+    )
+    func rendersDocumentAttributedText() throws {
+        let source = """
+            # Architecture
+
+            Read **this** and `inline()` at [Docs](https://example.org/docs).
+
+            ```swift
+            // note
+            let title = "Slatrix"
+            ```
+
+            > Important quote
+
+            - [x] Done
+
+            ---
+
+            | Col A | Col B |
+            | :--- | ---: |
+            | left | right |
+            """
+        let preview = try #require(TextFilePreview.decode(Data(source.utf8), kind: .markdown))
+        let colors = AppColors(dark: false)
+
+        let rendered = DocumentPreviewRenderer.attributed(for: preview, mode: .preview, fontSize: 14, colors: colors)
+        let nsRendered = rendered.string as NSString
+
+        // Heading uses larger bold font in primary text color
+        let headingLoc = nsRendered.range(of: "Architecture").location
+        try #require(headingLoc != NSNotFound)
+        let headingFont = try #require(rendered.attribute(.font, at: headingLoc, effectiveRange: nil) as? NSFont)
+        #expect(headingFont.pointSize > 18)
+
+        // Inline code gets monospace + .codeSpan pill attribute; safe link gets .link
+        let codeLoc = nsRendered.range(of: "inline()").location
+        try #require(codeLoc != NSNotFound)
+        #expect(rendered.attribute(.codeSpan, at: codeLoc, effectiveRange: nil) != nil)
+
+        let linkLoc = nsRendered.range(of: "Docs").location
+        try #require(linkLoc != NSNotFound)
+        #expect(
+            (rendered.attribute(.link, at: linkLoc, effectiveRange: nil) as? URL)?.absoluteString
+                == "https://example.org/docs")
+
+        // Fenced code block gets .codeBlock fill and syntax highlighting colors
+        let kwLoc = nsRendered.range(of: "let").location
+        let strLoc = nsRendered.range(of: "\"Slatrix\"").location
+        try #require(kwLoc != NSNotFound && strLoc != NSNotFound)
+        #expect(rendered.attribute(.codeBlock, at: kwLoc, effectiveRange: nil) != nil)
+        let kwColor = rendered.attribute(.foregroundColor, at: kwLoc, effectiveRange: nil) as? NSColor
+        let strColor = rendered.attribute(.foregroundColor, at: strLoc, effectiveRange: nil) as? NSColor
+        #expect(kwColor != nil && strColor != nil && kwColor != strColor)
+
+        // Blockquote carries .quoteBar; task item keeps checkbox
+        let quoteLoc = nsRendered.range(of: "Important quote").location
+        try #require(quoteLoc != NSNotFound)
+        #expect(rendered.attribute(.quoteBar, at: quoteLoc, effectiveRange: nil) != nil)
+        #expect(rendered.string.contains("☑ Done"))
+
+        // GFM table renders with native NSTextTable + column alignments
+        let rightCellLoc = nsRendered.range(of: "right").location
+        try #require(rightCellLoc != NSNotFound)
+        let rightStyle = try #require(
+            rendered.attribute(.paragraphStyle, at: rightCellLoc, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(rightStyle.textBlocks.contains { $0 is NSTextTableBlock })
+        #expect(rightStyle.alignment == .right)
+
+        // Raw mode preserves the exact Markdown source verbatim without rich links/tables
+        let raw = DocumentPreviewRenderer.attributed(for: preview, mode: .raw, fontSize: 14, colors: colors)
+        #expect(raw.string == preview.rawText)
+        let rawLinkLoc = (raw.string as NSString).range(of: "https://example.org/docs").location
+        #expect(raw.attribute(.link, at: rawLinkLoc, effectiveRange: nil) == nil)
+
+        // Code files preserve verbatim text with syntax highlighting
+        let swiftFile = try #require(
+            TextFilePreview.decode(Data("let count = 42\n".utf8), kind: .code(language: "swift")))
+        let codeRendered = DocumentPreviewRenderer.attributed(
+            for: swiftFile, mode: .preview, fontSize: 14, colors: colors)
+        #expect(codeRendered.string == "let count = 42\n")
+        let codeKw = codeRendered.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        let codeNum = codeRendered.attribute(.foregroundColor, at: 12, effectiveRange: nil) as? NSColor
+        #expect(codeKw != nil && codeNum != nil && codeKw != codeNum)
     }
 }

@@ -34,6 +34,8 @@ private struct MediaViewerPage: View {
     let onForward: (MessageActionTarget) -> Void
     @State private var loaded: Loaded?
     @State private var downloading = false
+    @State private var documentMode: DocumentPreviewMode = .preview
+    @State private var documentZoom: CGFloat = 1.0
     private var colors: AppColors { appearance.colors }
     private var message: ChatMessage {
         viewer.files == nil ? (messages.first { $0.id == opened.id } ?? opened) : opened
@@ -48,6 +50,7 @@ private struct MediaViewerPage: View {
         var eventID: String
         var image: NSImage?
         var lease: AttachmentPreviewLease?
+        var document: TextFilePreview?
         var error: String?
     }
 
@@ -61,23 +64,45 @@ private struct MediaViewerPage: View {
         }
         VStack(spacing: 0) {
             header
-            // Margins wide enough for the arrows, so they never sit on the picture.
-            MediaStage(
-                content: content(current), onStep: step, onClose: viewer.close,
-                onVideoError: { messageError in
-                    loaded = Loaded(eventID: message.eventID, error: messageError)
-                },
-                onCopyImage: { image in
-                    if AttachmentFiles.writeImageToPasteboard(image) {
-                        toasts?.show("Image copied")
+            // Margins wide enough for the arrows, so they never sit on the picture or document sheet.
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if case .image = content(current) {
+                            viewer.close()
+                        } else if current?.document != nil {
+                            viewer.close()
+                        }
+                    }
+                ZStack {
+                    MediaStage(
+                        content: content(current), onStep: step, onClose: viewer.close,
+                        onVideoError: { messageError in
+                            loaded = Loaded(eventID: message.eventID, error: messageError)
+                        },
+                        onCopyImage: { image in
+                            if AttachmentFiles.writeImageToPasteboard(image) {
+                                toasts?.show("Image copied")
+                            }
+                        }
+                    )
+                    .allowsHitTesting(current?.document == nil)
+                    if let document = current?.document {
+                        DocumentPreviewSheet(
+                            document: document, documentID: message.eventID,
+                            mode: $documentMode, zoomScale: $documentZoom,
+                            onStep: step, onClose: viewer.close,
+                            onCopyText: { text, showToast in
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(text, forType: .string)
+                                if showToast { toasts?.show("Text copied") }
+                            }
+                        )
                     }
                 }
-            )
-            .overlay { placeholder(current) }
-            .padding(.horizontal, m.sp40 + m.sp32).padding(.bottom, (caption != nil) ? m.sp12 : m.sp40)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if case .image = content(current) { viewer.close() }
+                .overlay { placeholder(current) }
+                .padding(.horizontal, m.sp40 + m.sp32).padding(.bottom, (caption != nil) ? m.sp12 : m.sp40)
             }
             .overlay(alignment: .leading) { arrow(-1) }
             .overlay(alignment: .trailing) { arrow(1) }
@@ -105,6 +130,7 @@ private struct MediaViewerPage: View {
             return .video(url, from: viewer.videoStart(message))
         }
         if !message.isViewerMedia {
+            if loaded?.document != nil { return .empty }
             return loaded?.lease.map { .file($0.url) } ?? .empty
         }
         if let image = loaded?.image {
@@ -241,6 +267,8 @@ private struct MediaViewerPage: View {
     private func load() async {
         let eventID = message.eventID
         loaded = nil
+        documentMode = .preview
+        documentZoom = 1.0
         guard message.sendState == "sent", message.kind != "m.audio" else { return }
         do {
             if message.isViewerMedia && message.kind != "m.video" {
@@ -250,7 +278,21 @@ private struct MediaViewerPage: View {
             } else {
                 let lease = try await matrix.prepareAttachmentPreview(message)
                 guard !Task.isCancelled, lease.isCurrent else { return }
-                loaded = Loaded(eventID: eventID, lease: lease)
+                let document: TextFilePreview?
+                if !message.isViewerMedia,
+                    TextFilePreview.kind(name: attachment.name, mimeType: attachment.mimeType) != nil
+                {
+                    let url = lease.url
+                    let name = attachment.name
+                    let mimeType = attachment.mimeType
+                    document = await Task.detached(priority: .userInitiated) {
+                        TextFilePreview.load(from: url, name: name, mimeType: mimeType)
+                    }.value
+                } else {
+                    document = nil
+                }
+                guard !Task.isCancelled, lease.isCurrent else { return }
+                loaded = Loaded(eventID: eventID, lease: lease, document: document)
             }
         } catch is CancellationError {
             guard !Task.isCancelled else { return }
@@ -384,7 +426,11 @@ final class MediaStageView: NSView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil, let window, window.firstResponder === self {
+        if newWindow == nil, let window,
+            window.firstResponder === self || window.firstResponder === window
+                || window.firstResponder is DocumentPreviewTextView
+                || DocumentPreviewKeyRouter.ownsResponder(in: window)
+        {
             window.makeFirstResponder(previousResponder)
         }
         super.viewWillMove(toWindow: newWindow)
@@ -443,6 +489,7 @@ final class MediaStageView: NSView {
         switch next {
         case .empty: picture.image = nil
         case .image(let id, let image, let size, let animates):
+            if case .empty = previous { window?.makeFirstResponder(self) }
             scroll.isHidden = false
             picture.image = image
             picture.playing = animates
@@ -451,6 +498,7 @@ final class MediaStageView: NSView {
             fitted = true
             fit()
         case .video(let url, let start):
+            if case .empty = previous { window?.makeFirstResponder(self) }
             let view = player ?? AVPlayerView(frame: bounds)
             view.autoresizingMask = [.width, .height]
             view.controlsStyle = .floating
@@ -473,6 +521,7 @@ final class MediaStageView: NSView {
             player = view
             video.play()
         case .file(let url):
+            if case .empty = previous { window?.makeFirstResponder(self) }
             guard let view = preview ?? QLPreviewView(frame: bounds, style: .normal) else { return }
             view.autoresizingMask = [.width, .height]
             // The stage closes it; closing it again after the window did is a Quick Look crash.
