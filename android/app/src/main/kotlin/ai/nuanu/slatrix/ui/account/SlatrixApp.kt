@@ -457,7 +457,18 @@ internal fun SlatrixApp(
                                     openConversation = selected?.takeIf { it.threadRoot == null }?.conversation,
                                     onInvitation = { invitation = it },
                                     onOpenRoom = { room -> threads?.back(); workspace?.open(room) },
-                                    onThreadsShown = { activeThreadFeed?.refresh() }) { list ->
+                                    onThreadsShown = { activeThreadFeed?.refresh() },
+                                    onMarkAllThreadsRead = {
+                                        laterScope.launch {
+                                            val marked = activeThreadFeed?.markAllRead().orEmpty()
+                                            for ((roomId, rootId, eventId) in marked) {
+                                                PushNotifications(context).clearMessages(roomId, threadRoot = rootId)
+                                                activity?.markThreadRead(roomId, rootId)
+                                                selected?.takeIf { ch -> ch.room.id == roomId && ch.threadRoot == null }
+                                                    ?.conversation?.markLocalThreadRead(rootId, eventId)
+                                            }
+                                        }
+                                    }) { list ->
                                     if (list.map { it.id }.toSet() != threadRooms?.map { it.id }?.toSet()) threadRooms = list
                                 }
                             }
@@ -509,6 +520,15 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
     /** Opens a thread, with the reply count the opener showed, which only the replies bar does, to read it or to reply. */
     onOpenThread: (root: String, row: ConversationMessage?, openedWith: Int?, replying: Boolean) -> Unit = { _, _, _, _ -> }) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // However a thread opens, its Activity replies clear only while the thread itself is resumed and uncovered.
+    LaunchedEffect(activity, open.room.id, open.threadRoot, lifecycleOwner) {
+        val root = open.threadRoot ?: return@LaunchedEffect
+        val feed = activity ?: return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            feed.items.collect { feed.markThreadRead(open.room.id, root) }
+        }
+    }
     // The room as the list follows it, so a change of name, topic or permissions shows while it's open; read only
     // below, so other rooms' updates don't recompose the conversation.
     val roomList = rooms?.state?.collectAsState()
@@ -771,6 +791,7 @@ private fun LiveActivity(activity: MatrixActivity?, rooms: MatrixRooms?, threads
     selectedSpaceId: String?, threadFeed: ThreadFeedState, jump: (RoomSummary, String, String?) -> Unit,
     openRoomId: String?, openConversation: MatrixConversation?,
     onInvitation: (String) -> Unit, onOpenRoom: (RoomSummary) -> Unit, onThreadsShown: () -> Unit,
+    onMarkAllThreadsRead: () -> Unit,
     onThreadRooms: (List<RoomSummary>) -> Unit) {
     val all = activity?.items?.collectAsState()?.value.orEmpty()
     val roomState = rooms?.state?.collectAsState()?.value
@@ -804,7 +825,7 @@ private fun LiveActivity(activity: MatrixActivity?, rooms: MatrixRooms?, threads
         // Asks for the feed only while the Threads filter shows, and refreshes receipts on each visit to Threads.
         LaunchedEffect(Unit) { onThreadsShown() }
         LaunchedEffect(inScope) { onThreadRooms(inScope) }
-        ThreadsFeed(threadFeed, unreadOnly, onOpenThread)
+        ThreadsFeed(threadFeed, unreadOnly, onMarkAllRead = onMarkAllThreadsRead, onOpenThread = onOpenThread)
     }
 }
 

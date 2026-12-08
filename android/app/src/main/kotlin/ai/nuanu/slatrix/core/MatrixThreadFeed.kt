@@ -4,6 +4,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,7 +14,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.Client
+import org.matrix.rustcomponents.sdk.DateDividerMode
 import org.matrix.rustcomponents.sdk.ProfileDetails
 import org.matrix.rustcomponents.sdk.ReceiptThread
 import org.matrix.rustcomponents.sdk.ReceiptType
@@ -22,8 +26,12 @@ import org.matrix.rustcomponents.sdk.ThreadListEntriesListener
 import org.matrix.rustcomponents.sdk.ThreadListItemEvent
 import org.matrix.rustcomponents.sdk.ThreadListService
 import org.matrix.rustcomponents.sdk.ThreadListUpdate
+import org.matrix.rustcomponents.sdk.TimelineConfiguration
+import org.matrix.rustcomponents.sdk.TimelineFilter
+import org.matrix.rustcomponents.sdk.TimelineFocus
 import org.matrix.rustcomponents.sdk.TimelineItemContent
 import org.matrix.rustcomponents.sdk.UserReceipt
+import uniffi.matrix_sdk_ui.TimelineReadReceiptTracking
 
 data class ThreadFeedMessage(val senderName: String, val initials: String, val colorIndex: Int, val body: String, val timestamp: Long,
     val avatarUrl: String? = null)
@@ -89,6 +97,50 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
             }
         }
         refresh(roomId)
+    }
+
+    /** Sends threaded read receipts for every currently unread thread and clears them locally on success. */
+    suspend fun markAllRead(): List<Triple<String, String, String>> {
+        val targets = mutableState.value.items.mapNotNull { item ->
+            if (!item.unread) return@mapNotNull null
+            val eventId = latestEventIds[item.roomId to item.rootId] ?: return@mapNotNull null
+            Triple(item.roomId, item.rootId, eventId)
+        }
+        if (targets.isEmpty()) return emptyList()
+        val gate = Semaphore(4)
+        val succeeded = withContext(Dispatchers.Default) {
+            coroutineScope {
+                targets.map { target ->
+                    async {
+                        gate.withPermit {
+                            val sent = quietly {
+                                client.getRoom(target.first)?.use { room ->
+                                    room.timelineWithConfiguration(TimelineConfiguration(
+                                        focus = TimelineFocus.Thread(target.second),
+                                        filter = TimelineFilter.All,
+                                        internalIdPrefix = null,
+                                        dateDividerMode = DateDividerMode.DAILY,
+                                        trackReadReceipts = TimelineReadReceiptTracking.DISABLED,
+                                        reportUtds = false,
+                                    )).use { timeline ->
+                                        timeline.sendReadReceipt(ReceiptType.READ, target.third)
+                                    }
+                                    true
+                                } == true
+                            } == true
+                            target.takeIf { sent }
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }
+        val touchedRooms = HashSet<String>()
+        for ((roomId, rootId, eventId) in succeeded) {
+            locallyRead[roomId to rootId] = eventId
+            touchedRooms += roomId
+        }
+        touchedRooms.forEach(::refresh)
+        return succeeded
     }
 
     init {

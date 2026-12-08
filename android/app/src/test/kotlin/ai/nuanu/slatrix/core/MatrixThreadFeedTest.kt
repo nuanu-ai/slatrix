@@ -169,6 +169,27 @@ class MatrixThreadFeedTest {
         assertEquals("Snapshotted thread clears", false, after.getValue("\$same").unread)
         assertEquals("Reply arriving after snapshot stays unread", true, after.getValue("\$uncached").unread)
     }
+
+    // capability: threads.feed
+    @Test fun markAllReadSendsThreadedReadReceiptsAndClearsUnreadThreads() = runTest {
+        val design = FeedRoom("!design:example.org", listOf(
+            thread(root = event("\$t1", "@alex:example.org", 1u, "Thread 1"),
+                latest = event("\$r1", "@sam:example.org", 50u, "Reply 1")),
+            thread(root = event("\$t2", "@alex:example.org", 2u, "Thread 2"),
+                latest = event("\$r2", "@alex:example.org", 60u, "Own reply")),
+        ))
+        val client = object : Client(NoHandle) {
+            override fun getRoom(roomId: String): Room? = design.takeIf { it.roomId == roomId }
+        }
+        val feed = MatrixThreadFeed(backgroundScope, client, "@alex:example.org",
+            listOf(RoomSummary(design.roomId, "design", false, "", UnreadBadge.None, "D", 0)))
+        assertEquals(listOf(true, false), feed.state.first { !it.loading }.items.sortedBy { it.rootId }.map { it.unread })
+
+        val marked = feed.markAllRead()
+        assertEquals(listOf(Triple("!design:example.org", "\$t1", "\$r1")), marked)
+        assertEquals(listOf(Triple("\$t1", ReceiptType.READ, "\$r1")), design.sentThreadReceipts)
+        assertEquals(true, feed.state.first { it.items.none { item -> item.unread } }.items.none { it.unread })
+    }
 }
 
 private class FeedRoom(val roomId: String, private val threads: List<ThreadListItem>,
@@ -177,6 +198,15 @@ private class FeedRoom(val roomId: String, private val threads: List<ThreadListI
     private val eventTimestamps: Map<String, ULong> = emptyMap()) : Room(NoHandle) {
     @Volatile var unthreadedReceipt: UserReceipt? = null
     @Volatile var unthreadedPrivateReceipt: UserReceipt? = null
+    val sentThreadReceipts = java.util.concurrent.CopyOnWriteArrayList<Triple<String, ReceiptType, String>>()
+    override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline {
+        val root = (configuration.focus as? TimelineFocus.Thread)?.rootEventId ?: error("expected thread focus")
+        return object : Timeline(NoHandle) {
+            override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) {
+                sentThreadReceipts += Triple(root, receiptType, eventId)
+            }
+        }
+    }
     private var loaded = emptyList<ThreadListItem>()
     private var listener: ThreadListEntriesListener? = null
     fun change(threads: List<ThreadListItem>) {

@@ -24,6 +24,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,12 +43,21 @@ import kotlinx.coroutines.delay
 
 /** The threads you're in, newest activity first; one with replies you haven't read is bold and dotted. */
 @Composable
-fun ThreadsFeed(state: ThreadFeedState, unreadOnly: Boolean = false, onOpenThread: (ThreadFeedItem) -> Unit) {
+fun ThreadsFeed(state: ThreadFeedState, unreadOnly: Boolean = false, onMarkAllRead: (() -> Unit)? = null,
+    onOpenThread: (ThreadFeedItem) -> Unit) {
     val colors = SlatrixTheme.colors
     var waited by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(UiMetrics.ProgressDelayMillis); waited = true }
     val shown = remember(state.items, unreadOnly) { if (unreadOnly) state.items.filter { it.unread } else state.items }
+    val hasUnread = remember(state.items) { state.items.any { it.unread } }
     LazyColumn(Modifier.fillMaxSize()) {
+        if (onMarkAllRead != null && hasUnread) item(key = "mark-all-read") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = UiMetrics.GapLarge), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onMarkAllRead) {
+                    Text("Mark all read", style = MaterialTheme.typography.labelLarge, color = colors.accent)
+                }
+            }
+        }
         if (shown.isEmpty()) item(key = "empty") {
             Box(Modifier.fillMaxWidth().height(UiMetrics.Touch), contentAlignment = Alignment.Center) {
                 if (!state.loading) Text(if (unreadOnly) "No unread threads" else "No threads yet",
