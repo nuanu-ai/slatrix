@@ -48,6 +48,7 @@ private struct MediaViewerPage: View {
         var eventID: String
         var image: NSImage?
         var lease: AttachmentPreviewLease?
+        var document: TextFilePreview?
         var error: String?
     }
 
@@ -61,23 +62,45 @@ private struct MediaViewerPage: View {
         }
         VStack(spacing: 0) {
             header
-            // Margins wide enough for the arrows, so they never sit on the picture.
-            MediaStage(
-                content: content(current), onStep: step, onClose: viewer.close,
-                onVideoError: { messageError in
-                    loaded = Loaded(eventID: message.eventID, error: messageError)
-                },
-                onCopyImage: { image in
-                    if AttachmentFiles.writeImageToPasteboard(image) {
-                        toasts?.show("Image copied")
+            // Margins wide enough for the arrows, so they never sit on the picture or document sheet.
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if case .image = content(current) {
+                            viewer.close()
+                        } else if current?.document != nil {
+                            viewer.close()
+                        }
+                    }
+                ZStack {
+                    MediaStage(
+                        content: content(current), holdsFocus: current?.document == nil,
+                        onStep: step, onClose: viewer.close,
+                        onVideoError: { messageError in
+                            loaded = Loaded(eventID: message.eventID, error: messageError)
+                        },
+                        onCopyImage: { image in
+                            if AttachmentFiles.writeImageToPasteboard(image) {
+                                toasts?.show("Image copied")
+                            }
+                        }
+                    )
+                    .allowsHitTesting(current?.document == nil)
+                    if let document = current?.document {
+                        DocumentPreviewSheet(
+                            document: document, documentID: message.eventID,
+                            onStep: step, onClose: viewer.close,
+                            onCopyText: { text, showToast in
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(text, forType: .string)
+                                if showToast { toasts?.show("Text copied") }
+                            }
+                        )
                     }
                 }
-            )
-            .overlay { placeholder(current) }
-            .padding(.horizontal, m.sp40 + m.sp32).padding(.bottom, (caption != nil) ? m.sp12 : m.sp40)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if case .image = content(current) { viewer.close() }
+                .overlay { placeholder(current) }
+                .padding(.horizontal, m.sp40 + m.sp32).padding(.bottom, (caption != nil) ? m.sp12 : m.sp40)
             }
             .overlay(alignment: .leading) { arrow(-1) }
             .overlay(alignment: .trailing) { arrow(1) }
@@ -105,6 +128,7 @@ private struct MediaViewerPage: View {
             return .video(url, from: viewer.videoStart(message))
         }
         if !message.isViewerMedia {
+            if loaded?.document != nil { return .empty }
             return loaded?.lease.map { .file($0.url) } ?? .empty
         }
         if let image = loaded?.image {
@@ -250,7 +274,19 @@ private struct MediaViewerPage: View {
             } else {
                 let lease = try await matrix.prepareAttachmentPreview(message)
                 guard !Task.isCancelled, lease.isCurrent else { return }
-                loaded = Loaded(eventID: eventID, lease: lease)
+                let document: TextFilePreview?
+                if !message.isViewerMedia,
+                    let previewKind = TextFilePreview.kind(name: attachment.name, mimeType: attachment.mimeType)
+                {
+                    let url = lease.url
+                    document = await Task.detached(priority: .userInitiated) {
+                        TextFilePreview.load(from: url, kind: previewKind)
+                    }.value
+                } else {
+                    document = nil
+                }
+                guard !Task.isCancelled, lease.isCurrent else { return }
+                loaded = Loaded(eventID: eventID, lease: lease, document: document)
             }
         } catch is CancellationError {
             guard !Task.isCancelled else { return }
@@ -294,6 +330,7 @@ private struct ViewerButton: View {
 /// while the viewer is open.
 struct MediaStage: NSViewRepresentable {
     let content: MediaStageView.Content
+    var holdsFocus = true
     let onStep: (Int) -> Void
     let onClose: () -> Void
     var onVideoError: (String) -> Void = { _ in }
@@ -306,6 +343,7 @@ struct MediaStage: NSViewRepresentable {
         view.onClose = onClose
         view.onVideoError = onVideoError
         view.onCopyImage = onCopyImage
+        view.setHoldsFocus(holdsFocus)
         view.show(content)
     }
 
@@ -344,6 +382,8 @@ final class MediaStageView: NSView {
     private var preview: QLPreviewView?
     /// Whether the picture follows the window's size, until the reader zooms.
     private var fitted = true
+    /// False while a selectable `DocumentPreviewSheet` owns the viewer's keyboard focus.
+    private var holdsFocus = true
 
     init() {
         super.init(frame: .zero)
@@ -384,10 +424,22 @@ final class MediaStageView: NSView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil, let window, window.firstResponder === self {
-            window.makeFirstResponder(previousResponder)
+        if newWindow == nil, let window {
+            // The viewer covers the whole window while open, so any non-sheet responder inside it returns focus to the
+            // responder that was active before the viewer opened (such as the composer).
+            if window.attachedSheet == nil, let previousResponder {
+                window.makeFirstResponder(previousResponder)
+            }
         }
         super.viewWillMove(toWindow: newWindow)
+    }
+
+    func setHoldsFocus(_ next: Bool) {
+        let reclaimed = next && !holdsFocus
+        holdsFocus = next
+        if reclaimed, window?.firstResponder !== self {
+            window?.makeFirstResponder(self)
+        }
     }
 
     override func keyDown(with event: NSEvent) {

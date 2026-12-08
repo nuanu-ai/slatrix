@@ -80,8 +80,12 @@ enum MessageBodySegment: Equatable {
     }
 }
 
-/// Linear-time, theme-aware syntax tinting for code block cards using only semantic `AppColors` roles.
+/// Linear-time, theme-aware syntax tinting for code block cards and document previews using only semantic `AppColors` roles.
 enum CodeSyntaxHighlighter {
+    private enum TokenKind {
+        case plain, keyword, type, function, string, number, comment
+    }
+
     private static let keywords: Set<String> = [
         "actor", "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "def", "default",
         "defer", "do", "elif", "else", "enum", "export", "extends", "extension", "false", "fileprivate", "final",
@@ -107,22 +111,74 @@ enum CodeSyntaxHighlighter {
         let stringColor = colors.success
         let numberColor = colors.warning
         let commentColor = colors.textSecondary
-        let allowHashComments = language.map { hashCommentLanguages.contains($0.lowercased()) } ?? false
-
-        func append(_ slice: Substring, color: Color) {
-            guard !slice.isEmpty else { return }
+        tokenize(code, language: language) { slice, kind in
             var chunk = AttributedString(slice)
-            chunk.foregroundColor = color
+            chunk.foregroundColor =
+                switch kind {
+                case .plain: baseColor
+                case .keyword: keywordColor
+                case .type: typeColor
+                case .function: functionColor
+                case .string: stringColor
+                case .number: numberColor
+                case .comment: commentColor
+                }
             result.append(chunk)
         }
+        result.font = font
+        return result
+    }
 
+    static func nsAttributed(
+        _ code: String, language: String? = nil, colors: AppColors, font: NSFont,
+        baseAttributes: [NSAttributedString.Key: Any] = [:]
+    ) -> NSMutableAttributedString {
+        var plainAttrs = baseAttributes
+        plainAttrs[.font] = font
+        plainAttrs[.foregroundColor] = colors.nsTextBody
+        let result = NSMutableAttributedString(string: code, attributes: plainAttrs)
+
+        let keywordColor = NSColor(colors.fileGlyph(.video))
+        let typeColor = colors.nsAccent
+        let functionColor = NSColor(colors.fileGlyph(.image))
+        let stringColor = NSColor(colors.success)
+        let numberColor = NSColor(colors.warning)
+        let commentColor = colors.nsTextSecondary
+
+        result.beginEditing()
+        defer { result.endEditing() }
+        var offset = 0
+        tokenize(code, language: language) { slice, kind in
+            let length = slice.utf16.count
+            if kind != .plain, length > 0 {
+                let color: NSColor =
+                    switch kind {
+                    case .plain: colors.nsTextBody
+                    case .keyword: keywordColor
+                    case .type: typeColor
+                    case .function: functionColor
+                    case .string: stringColor
+                    case .number: numberColor
+                    case .comment: commentColor
+                    }
+                result.addAttribute(.foregroundColor, value: color, range: NSRange(location: offset, length: length))
+            }
+            offset += length
+        }
+        return result
+    }
+
+    private static func tokenize(
+        _ code: String, language: String?, emit: (Substring, TokenKind) -> Void
+    ) {
+        let allowHashComments = language.map { hashCommentLanguages.contains($0.lowercased()) } ?? false
         let end = code.endIndex
         var cursor = code.startIndex
         var plainStart = cursor
 
         func flushPlain(upTo index: String.Index) {
             if plainStart < index {
-                append(code[plainStart..<index], color: baseColor)
+                emit(code[plainStart..<index], .plain)
             }
         }
 
@@ -144,7 +200,7 @@ enum CodeSyntaxHighlighter {
                 let start = cursor
                 cursor = next
                 while cursor < end && code[cursor] != "\n" { cursor = code.index(after: cursor) }
-                append(code[start..<cursor], color: commentColor)
+                emit(code[start..<cursor], .comment)
                 plainStart = cursor
                 continue
             }
@@ -162,7 +218,7 @@ enum CodeSyntaxHighlighter {
                     }
                     cursor = after
                 }
-                append(code[start..<cursor], color: commentColor)
+                emit(code[start..<cursor], .comment)
                 plainStart = cursor
                 continue
             }
@@ -182,7 +238,7 @@ enum CodeSyntaxHighlighter {
                     }
                 }
                 if cursor < end && code[cursor] == quote { cursor = code.index(after: cursor) }
-                append(code[start..<cursor], color: stringColor)
+                emit(code[start..<cursor], .string)
                 plainStart = cursor
                 continue
             }
@@ -208,7 +264,7 @@ enum CodeSyntaxHighlighter {
                         cursor = code.index(after: cursor)
                     }
                 }
-                append(code[start..<cursor], color: numberColor)
+                emit(code[start..<cursor], .number)
                 plainStart = cursor
                 continue
             }
@@ -224,17 +280,17 @@ enum CodeSyntaxHighlighter {
                 let word = String(slice)
                 if keywords.contains(word) {
                     flushPlain(upTo: start)
-                    append(slice, color: keywordColor)
+                    emit(slice, .keyword)
                     plainStart = cursor
                 } else if let first = word.first, first.isUppercase, word.count > 1,
                     word.contains(where: \.isLowercase)
                 {
                     flushPlain(upTo: start)
-                    append(slice, color: typeColor)
+                    emit(slice, .type)
                     plainStart = cursor
                 } else if cursor < end && code[cursor] == "(" {
                     flushPlain(upTo: start)
-                    append(slice, color: functionColor)
+                    emit(slice, .function)
                     plainStart = cursor
                 }
                 continue
@@ -244,8 +300,6 @@ enum CodeSyntaxHighlighter {
         }
 
         flushPlain(upTo: end)
-        result.font = font
-        return result
     }
 }
 
@@ -300,13 +354,9 @@ private struct CodeBlockHeader: View {
 
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
-    @State private var hoveringCopy = false
-    @State private var copied = false
-    @State private var copyGeneration = 0
 
     var body: some View {
         let colors = appearance.colors
-        let buttonShape = RoundedRectangle(cornerRadius: m(6))
         HStack(spacing: m.sp8) {
             Text(language ?? "code")
                 .font(m.font(.subheadline, .medium, design: .monospaced))
@@ -314,39 +364,77 @@ private struct CodeBlockHeader: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
-            Button {
-                onCopy(code)
-                copied = true
-                copyGeneration += 1
-            } label: {
-                // Keep both labels in one ZStack so Copy → Copied never widens the button or wraps the header.
-                ZStack(alignment: .trailing) {
-                    label(symbol: "doc.on.doc", title: "Copy", semibold: false)
-                        .foregroundStyle(
-                            hoveringCopy
-                                ? colors.textPrimary : (cardHovered ? colors.textSecondary : colors.textTertiary)
-                        )
-                        .opacity(copied ? 0 : 1)
-                    label(symbol: "checkmark", title: "Copied", semibold: true)
-                        .foregroundStyle(colors.success)
-                        .opacity(copied ? 1 : 0)
-                }
-                .padding(.horizontal, m(7)).padding(.vertical, m.sp2)
-                .background(hoveringCopy ? colors.hover : .clear, in: buttonShape)
-                .overlay(buttonShape.strokeBorder(hoveringCopy ? colors.border : .clear, lineWidth: 1))
-            }
-            .buttonStyle(.row)
-            .onHover { hoveringCopy = $0 }
+            CopyFeedbackButton(
+                resetKey: "\(messageID ?? ""):\(code.hashValue)",
+                textRole: .subheadline,
+                cornerRadius: m(6),
+                horizontalPadding: m(7),
+                verticalPadding: m.sp2,
+                restForeground: cardHovered ? colors.textSecondary : colors.textTertiary,
+                helpText: "Copy code",
+                copiedAccessibilityLabel: "Copied code",
+                action: { onCopy(code) }
+            )
             .animation(Motion.overlay, value: cardHovered)
-            .animation(Motion.overlay, value: copied)
-            .animation(Motion.overlay, value: hoveringCopy)
-            .help("Copy code")
-            .accessibilityLabel(copied ? "Copied code" : "Copy code")
         }
         .padding(.leading, m.sp12).padding(.trailing, m.sp8).padding(.vertical, m(5))
         .background(colors.sunken.opacity(0.45))
-        .onChange(of: messageID) { resetFeedback() }
-        .onChange(of: code) { resetFeedback() }
+    }
+}
+
+/// Stable-width Copy → ✓ Copied button whose hover and reset timer live in an isolated leaf view.
+struct CopyFeedbackButton: View {
+    let resetKey: String
+    var textRole: TextRole = .caption
+    var cornerRadius: CGFloat
+    var horizontalPadding: CGFloat
+    var verticalPadding: CGFloat
+    var restForeground: Color? = nil
+    var disabled = false
+    let helpText: String
+    let copiedAccessibilityLabel: String
+    let action: () -> Void
+
+    @Environment(\.metrics) private var m
+    @EnvironmentObject private var appearance: AppearanceStore
+    @State private var hovering = false
+    @State private var copied = false
+    @State private var copyGeneration = 0
+
+    var body: some View {
+        let colors = appearance.colors
+        let buttonShape = RoundedRectangle(cornerRadius: cornerRadius)
+        let resting = restForeground ?? colors.textSecondary
+        Button {
+            action()
+            copied = true
+            copyGeneration += 1
+        } label: {
+            // Keep both labels in one ZStack so Copy → Copied never widens the button or wraps the bar.
+            ZStack(alignment: .trailing) {
+                label(symbol: "doc.on.doc", title: "Copy", semibold: false)
+                    .foregroundStyle(hovering ? colors.textPrimary : resting)
+                    .opacity(copied ? 0 : 1)
+                label(symbol: "checkmark", title: "Copied", semibold: true)
+                    .foregroundStyle(colors.success)
+                    .opacity(copied ? 1 : 0)
+            }
+            .padding(.horizontal, horizontalPadding).padding(.vertical, verticalPadding)
+            .background(hovering ? colors.hover : .clear, in: buttonShape)
+            .overlay(buttonShape.strokeBorder(hovering ? colors.border : .clear, lineWidth: 1))
+        }
+        .buttonStyle(.row)
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
+        .onHover { hovering = $0 }
+        .animation(Motion.overlay, value: copied)
+        .animation(Motion.overlay, value: hovering)
+        .help(helpText)
+        .accessibilityLabel(copied ? copiedAccessibilityLabel : helpText)
+        .onChange(of: resetKey) {
+            copied = false
+            hovering = false
+        }
         .task(id: copyGeneration) {
             guard copied else { return }
             try? await Task.sleep(for: .milliseconds(1300))
@@ -354,15 +442,10 @@ private struct CodeBlockHeader: View {
         }
     }
 
-    private func resetFeedback() {
-        copied = false
-        hoveringCopy = false
-    }
-
     private func label(symbol: String, title: String, semibold: Bool) -> some View {
         HStack(spacing: m.sp4) {
-            Image(systemName: symbol).font(m.font(.subheadline, semibold ? .semibold : .regular))
-            Text(title).font(m.font(.subheadline, .medium)).lineLimit(1).fixedSize()
+            Image(systemName: symbol).font(m.font(textRole, semibold ? .semibold : .regular))
+            Text(title).font(m.font(textRole, .medium)).lineLimit(1).fixedSize()
         }
     }
 }
