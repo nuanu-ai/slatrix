@@ -245,4 +245,49 @@ struct ActivityBadgeTests {
         #expect(matrix.activity.items.first { $0.id == "reaction-later" }?.opened == true)
         #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == 0)
     }
+
+    // capability: activity.feed
+    @Test("Activity summary rooms sort newest first, hide rooms already covered by Recent, and clear on Threads tab")
+    func summaryRoomsSortByRecencyAndDeduplicate() {
+        var alphaOld = ChatRoom(id: "!alpha", name: "Alpha", unread: 1, unreadMessages: 1)
+        alphaOld.latest = LatestMessage(body: "Older", timestamp: Date(timeIntervalSince1970: 100), isOwn: false)
+        var zebraNew = ChatRoom(id: "!zebra", name: "Zebra", unread: 1, unreadMessages: 1)
+        zebraNew.latest = LatestMessage(body: "Newest", timestamp: Date(timeIntervalSince1970: 500), isOwn: false)
+        var covered = ChatRoom(id: "!covered", name: "Covered", unread: 1, unreadMessages: 1)
+        covered.latest = LatestMessage(body: "Covered", timestamp: Date(timeIntervalSince1970: 600), isOwn: false)
+        var mentionRoom = ChatRoom(id: "!mention", name: "Mentions", mentions: 1)
+        mentionRoom.latest = LatestMessage(body: "@me", timestamp: Date(timeIntervalSince1970: 300), isOwn: false)
+        var invite = ChatRoom(id: "!invite", name: "Zeta Invite", membership: "invite")
+        invite.latest = nil
+        let rooms = [alphaOld, zebraNew, covered, mentionRoom, invite]
+
+        let coveredItem = ActivityItem(
+            id: "covered-1", roomID: "!covered", eventID: "$c1", roomName: "Covered",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Hello",
+            timestamp: Date(timeIntervalSince1970: 600), hasMention: false, threadRootID: nil, kind: .message)
+        let threadItem = ActivityItem(
+            id: "thread-1", roomID: "!zebra", eventID: "$t1", roomName: "Zebra",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Thread reply",
+            timestamp: Date(timeIntervalSince1970: 550), hasMention: false, threadRootID: "$root", kind: .message)
+
+        // Invites first, then newest activity first; `!covered` is hidden because `coveredItem` is unread below,
+        // and `!zebra` is also covered by `threadItem`.
+        let summaryAll = ActivityFeedPolicy.summaryRooms(rooms, items: [coveredItem, threadItem], filter: .all)
+        #expect(summaryAll.map(\.id) == ["!invite", "!mention", "!alpha"])
+
+        // Once the mention itself is shown unread in Recent, `!mention` drops from Mentions summary (leaving only invites).
+        let mentionItem = ActivityItem(
+            id: "mention-1", roomID: "!mention", eventID: "$m1", roomName: "Mentions",
+            senderID: "@alice:example.org", senderName: "Alice", body: "@me",
+            timestamp: Date(timeIntervalSince1970: 300), hasMention: true, threadRootID: nil, kind: .message)
+        #expect(
+            ActivityFeedPolicy.summaryRooms(rooms, items: [mentionItem], filter: .mentions).map(\.id) == ["!invite"])
+
+        // Threads tab shows only thread replies and never room-level summary rows.
+        let roomsByID = Dictionary(rooms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        #expect(ActivityFeedPolicy.summaryRooms(rooms, items: [coveredItem, threadItem], filter: .threads).isEmpty)
+        let threadOnly = ActivityFeedPolicy.filteredItems(
+            [coveredItem, threadItem, mentionItem], roomsByID: roomsByID, filter: .threads, unreadOnly: true)
+        #expect(threadOnly.map(\.id) == ["thread-1"])
+    }
 }

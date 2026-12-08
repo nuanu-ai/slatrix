@@ -1713,6 +1713,7 @@ struct RootView: View {
             .onAppear {
                 matrix.recheckCopies()
                 matrix.reconcileActivityReceipts()
+                matrix.backfillActivityNotifications()
             }
             .task {
                 while !Task.isCancelled {

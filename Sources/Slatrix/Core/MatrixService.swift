@@ -1153,6 +1153,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     @ObservationIgnored private var locallyReadThreadRoots: [String: Date] = [:]
     @ObservationIgnored private var unreadThreadsTask: Task<Void, Never>?
     @ObservationIgnored private var lastUnreadThreadsKey: String?
+    @ObservationIgnored private var activityBackfillTask: Task<Void, Never>?
+    @ObservationIgnored private var lastActivityBackfillAt: Date?
+    @ObservationIgnored private var backfilledInitialRooms = false
     /// Whether the open conversation or open thread shows undecryptable messages this device can unlock; apart from
     /// `messages`, so its readers aren't redrawn by every message.
     private(set) var hasLockedMessages = false
@@ -1702,6 +1705,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             if self.workspaces != refresher.workspaces { self.workspaces = refresher.workspaces }
             if self.roomsLoaded != refresher.loaded { self.roomsLoaded = refresher.loaded }
             self.threadFeed.updateRooms(refresher.rooms)
+            if self.roomsLoaded, !self.backfilledInitialRooms {
+                self.backfilledInitialRooms = true
+                self.backfillActivityNotifications()
+            }
             if self.roomsLoaded, !self.warmedStarred,
                 self.rooms.contains(where: { $0.favorite && !$0.isSpace && $0.membership == "join" })
             {
@@ -2216,6 +2223,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         lastUnreadThreadsKey = nil
         locallyReadThreadRoots = [:]
         if !unreadThreadRootIDs.isEmpty { unreadThreadRootIDs = [] }
+        activityBackfillTask?.cancel()
+        activityBackfillTask = nil
+        lastActivityBackfillAt = nil
+        backfilledInitialRooms = false
         selection = UUID()
         notificationRetries.reset()
         profileLoadTask?.cancel()
@@ -5234,6 +5245,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 if openState == .failed { Task { [weak self] in await self?.retryOpenRoom() } }
                 if let id = failedSubscriptionRoomID, id == selectedRoomID { updateSubscriptions(id) }
                 reconcileActivityReceipts()
+                backfillActivityNotifications(force: true)
                 if needsInitialProfileLoad { loadInitialProfile() }
                 if let liveRoom = projectedLiveRoomID, liveRoom == selectedRoomID, focusedEventID == nil {
                     reconcileLiveTimelineSendQueue(roomID: liveRoom)
@@ -5979,5 +5991,143 @@ extension MatrixService {
         activity.remove(keys)
         guard let notifications else { return }
         Task { await notifications.withdraw(keys) }
+    }
+
+    private nonisolated static let activityBackfillCooldown: TimeInterval = 30
+
+    /// Backfills Activity from `/_matrix/client/v3/notifications` so messages received while offline, before launch,
+    /// or dropped by Sliding Sync's timeline limit still appear with decrypted previews and thread context.
+    @discardableResult func backfillActivityNotifications(force: Bool = false) -> Task<Void, Never> {
+        guard let client, user?.id != nil, !isPreview, connectionStopTask == nil else { return Task {} }
+        let now = Date()
+        if !force, let last = lastActivityBackfillAt, now.timeIntervalSince(last) < Self.activityBackfillCooldown {
+            return activityBackfillTask ?? Task {}
+        }
+        if let running = activityBackfillTask { return running }
+        lastActivityBackfillAt = now
+        let session = sessionGeneration
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.sessionGeneration == session { self.activityBackfillTask = nil }
+            }
+            guard let data = await Self.fetchServerNotifications(client: client),
+                let self, self.sessionGeneration == session, !Task.isCancelled
+            else { return }
+            let entries = ActivityService.parseServerNotifications(data)
+            await self.ingestServerNotifications(entries)
+        }
+        activityBackfillTask = task
+        return task
+    }
+
+    /// Hydrates parsed server notification entries through the room event cache (decrypting E2EE events) and records
+    /// them into Activity without firing desktop banners.
+    func ingestServerNotifications(_ entries: [ServerNotificationEntry]) async {
+        guard let client, let ownUserID = user?.id, !entries.isEmpty else { return }
+        let session = sessionGeneration
+        let joinedRooms = Dictionary(
+            rooms.filter { $0.membership == "join" && !$0.isSpace }.map { ($0.id, $0.name) },
+            uniquingKeysWith: { first, _ in first })
+        let unseen = entries.filter { entry in
+            entry.senderID != ownUserID && joinedRooms[entry.roomID] != nil
+                && !activity.contains(id: ActivityService.key(roomID: entry.roomID, eventID: entry.eventID))
+        }
+        guard !unseen.isEmpty else { return }
+        let hydrated = await Self.hydrateServerNotifications(
+            entries: unseen, client: client, roomNames: joinedRooms, ownUserID: ownUserID)
+        guard sessionGeneration == session, !Task.isCancelled, !hydrated.isEmpty else { return }
+        var reconcileRooms = Set<String>()
+        for var item in hydrated {
+            item.allowsNativeNotification = false
+            if activity.record(item), !item.opened { reconcileRooms.insert(item.roomID) }
+        }
+        if !reconcileRooms.isEmpty { reconcileActivityReceipts(roomIDs: reconcileRooms) }
+    }
+
+    private nonisolated static func fetchServerNotifications(client: Client) async -> Data? {
+        guard let session = try? client.session(), var url = URL(string: session.homeserverUrl) else { return nil }
+        url.append(path: "_matrix/client/v3/notifications")
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        components.queryItems = [URLQueryItem(name: "limit", value: "50")]
+        guard let targetURL = components.url else { return nil }
+        var request = URLRequest(url: targetURL)
+        request.timeoutInterval = 15
+        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+            (response as? HTTPURLResponse)?.statusCode == 200
+        else { return nil }
+        return data
+    }
+
+    private nonisolated static func hydrateServerNotifications(
+        entries: [ServerNotificationEntry], client: Client, roomNames: [String: String], ownUserID: String
+    ) async -> [ActivityItem] {
+        var result: [ActivityItem] = []
+        var memberCache: [String: (name: String, avatar: String?)] = [:]
+        func memberInfo(room: Room, roomID: String, userID: String) async -> (name: String, avatar: String?) {
+            let cacheKey = "\(roomID)\0\(userID)"
+            if let cached = memberCache[cacheKey] { return cached }
+            if let member = try? await room.member(userId: userID) {
+                let info = (
+                    DisplayNames.name(userID, member: member.displayName, ambiguous: member.isNameAmbiguous),
+                    member.avatarUrl
+                )
+                memberCache[cacheKey] = info
+                return info
+            }
+            let fallback = (DisplayNames.name(userID, member: nil, ambiguous: false), Optional<String>.none)
+            memberCache[cacheKey] = fallback
+            return fallback
+        }
+        for entry in entries {
+            guard !Task.isCancelled else { break }
+            guard let roomName = roomNames[entry.roomID],
+                let room = try? client.getRoom(roomId: entry.roomID),
+                room.membership() == .joined
+            else { continue }
+            let sender = await memberInfo(room: room, roomID: entry.roomID, userID: entry.senderID)
+            if let event = try? await room.loadOrFetchEvent(eventId: entry.eventID) {
+                let mentioned = ActivityService.mentionedIDs(event)
+                var names: [String: String] = [:]
+                for mentionedID in mentioned {
+                    names[mentionedID] = (await memberInfo(room: room, roomID: entry.roomID, userID: mentionedID)).name
+                }
+                if let built = ActivityService.timelineItem(
+                    from: event, roomID: entry.roomID, roomName: roomName, ownUserID: ownUserID,
+                    senderName: sender.name, avatarURL: sender.avatar, hasMention: entry.hasHighlight,
+                    threadRootID: event.threadRootEventId() ?? entry.threadRootID,
+                    reactionKey: entry.reactionKey ?? "", names: names, opened: entry.read)
+                {
+                    result.append(built)
+                }
+                continue
+            }
+            // Fall back to plaintext fields from the server notification only when the event wasn't encrypted.
+            guard entry.eventType != "m.room.encrypted" else { continue }
+            let timestamp = Date(timeIntervalSince1970: Double(entry.timestampMs) / 1000)
+            if entry.eventType == "m.reaction", let targetID = entry.reactionTargetID {
+                let reactionBody =
+                    entry.reactionKey.map { $0.isEmpty ? "Reacted to a message" : "Reacted \($0)" }
+                    ?? "Reacted to a message"
+                result.append(
+                    ActivityItem(
+                        id: ActivityService.key(roomID: entry.roomID, eventID: entry.eventID), roomID: entry.roomID,
+                        eventID: targetID, roomName: roomName, senderID: entry.senderID, senderName: sender.name,
+                        body: reactionBody, timestamp: timestamp, hasMention: false, threadRootID: nil,
+                        kind: .reaction, avatarURL: sender.avatar, allowsNativeNotification: false, opened: entry.read))
+            } else if entry.eventType == "m.room.message", let rawBody = entry.body {
+                let formatted = entry.formattedBody.map { FormattedBody(format: .html, body: $0) }
+                let preview = ActivityService.previewBody(
+                    rawBody, formatted: formatted, reply: entry.inReplyToID != nil)
+                result.append(
+                    ActivityItem(
+                        id: ActivityService.key(roomID: entry.roomID, eventID: entry.eventID), roomID: entry.roomID,
+                        eventID: entry.eventID, roomName: roomName, senderID: entry.senderID, senderName: sender.name,
+                        body: preview, timestamp: timestamp, hasMention: entry.hasHighlight,
+                        threadRootID: entry.threadRootID, kind: .message, avatarURL: sender.avatar,
+                        allowsNativeNotification: false, opened: entry.read))
+            }
+        }
+        return result
     }
 }

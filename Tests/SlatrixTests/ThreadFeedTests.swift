@@ -216,6 +216,141 @@ struct ActivityTests {
         #expect(activity.items.isEmpty)
     }
 
+    // capability: activity.feed
+    @Test("Message edit events stay out of Activity even when push rules notify on All messages")
+    func editEventsIgnored() {
+        var note = notification(NotificationEvent(noHandle: .init()), actions: [.notify])
+        note.rawEvent = """
+            {"type":"m.room.message","content":{"body":"* edited","m.relates_to":{"rel_type":"m.replace","event_id":"$orig"}}}
+            """
+        #expect(activity.receive(note, roomID: room.id, ownUserID: me) == nil)
+        #expect(activity.items.isEmpty)
+    }
+
+    // capability: activity.feed
+    @Test(
+        "Server /notifications payloads parse thread roots, highlights, and reactions while skipping edits and redactions"
+    )
+    func parsesServerNotificationsPayload() throws {
+        let json = """
+            {
+              "notifications": [
+                {
+                  "actions": ["notify", {"set_tweak": "highlight"}],
+                  "read": false,
+                  "room_id": "!imm:example.org",
+                  "ts": 5000,
+                  "event": {
+                    "event_id": "$thread-reply",
+                    "room_id": "!imm:example.org",
+                    "sender": "@alice:example.org",
+                    "origin_server_ts": 5000,
+                    "type": "m.room.message",
+                    "content": {
+                      "msgtype": "m.text",
+                      "body": "Check this thread",
+                      "m.relates_to": {"rel_type": "m.thread", "event_id": "$root-1"}
+                    }
+                  }
+                },
+                {
+                  "actions": ["notify", {"set_tweak": "highlight", "value": false}],
+                  "read": true,
+                  "room_id": "!imm:example.org",
+                  "ts": 4000,
+                  "event": {
+                    "event_id": "$enc-1",
+                    "room_id": "!imm:example.org",
+                    "sender": "@bob:example.org",
+                    "origin_server_ts": 4000,
+                    "type": "m.room.encrypted",
+                    "content": {}
+                  }
+                },
+                {
+                  "actions": ["notify"],
+                  "read": false,
+                  "room_id": "!imm:example.org",
+                  "ts": 3000,
+                  "event": {
+                    "event_id": "$edit-1",
+                    "room_id": "!imm:example.org",
+                    "sender": "@alice:example.org",
+                    "origin_server_ts": 3000,
+                    "type": "m.room.message",
+                    "content": {
+                      "body": "* fixed typo",
+                      "m.relates_to": {"rel_type": "m.replace", "event_id": "$root-1"}
+                    }
+                  }
+                },
+                {
+                  "actions": ["notify"],
+                  "read": false,
+                  "room_id": "!imm:example.org",
+                  "ts": 2000,
+                  "event": {
+                    "event_id": "$redacted-1",
+                    "room_id": "!imm:example.org",
+                    "sender": "@alice:example.org",
+                    "origin_server_ts": 2000,
+                    "type": "m.room.message",
+                    "content": {},
+                    "unsigned": {"redacted_because": {"event_id": "$del"}}
+                  }
+                }
+              ]
+            }
+            """
+        let parsed = ActivityService.parseServerNotifications(Data(json.utf8))
+        #expect(parsed.count == 2)
+        #expect(parsed[0].eventID == "$thread-reply" && parsed[0].threadRootID == "$root-1" && parsed[0].hasHighlight)
+        #expect(!parsed[0].read)
+        #expect(parsed[1].eventID == "$enc-1" && !parsed[1].hasHighlight && parsed[1].read)
+    }
+
+    // capability: activity.feed
+    @Test("Backfilling server notifications hydrates encrypted thread replies and reconciles stored receipts")
+    func ingestsEncryptedServerNotificationsWithoutNativeBanners() async {
+        let openRoom = FakeOpenRoom("!imm:example.org", cached: [])
+        openRoom.threadRoots = ["$enc-reply": "$root-1"]
+        openRoom.eventTimestamps = ["$enc-reply": 5_000]
+        openRoom.receipts = [
+            .thread(threadRootEventId: "$root-1"): UserReceipt(
+                eventId: "$enc-reply", receipt: Receipt(timestamp: 5_000))
+        ]
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [openRoom]), roomList: FakeRoomListService(),
+            user: ChatUser(id: me, name: "Me"))
+        matrix.rooms = [ChatRoom(id: "!imm:example.org", name: "Immunity AI")]
+
+        let entries = [
+            ServerNotificationEntry(
+                eventID: "$enc-reply", roomID: "!imm:example.org", senderID: "@alice:example.org",
+                eventType: "m.room.encrypted", timestampMs: 5_000, read: false, hasHighlight: false),
+            ServerNotificationEntry(
+                eventID: "$plain-reply", roomID: "!imm:example.org", senderID: "@bob:example.org",
+                eventType: "m.room.message", timestampMs: 6_000, read: false, hasHighlight: true,
+                body: "@me please check", threadRootID: "$root-2"),
+            ServerNotificationEntry(
+                eventID: "$own-msg", roomID: "!imm:example.org", senderID: me,
+                eventType: "m.room.message", timestampMs: 7_000, read: false, hasHighlight: false,
+                body: "My own"),
+        ]
+        await matrix.ingestServerNotifications(entries)
+
+        #expect(matrix.activity.items.count == 2)
+        #expect(matrix.activity.items.allSatisfy { !$0.allowsNativeNotification })
+        let decrypted = matrix.activity.items.first { $0.eventID == "$enc-reply" }
+        #expect(decrypted?.threadRootID == "$root-1" && decrypted?.roomName == "Immunity AI")
+        let plain = matrix.activity.items.first { $0.eventID == "$plain-reply" }
+        #expect(plain?.hasMention == true && plain?.threadRootID == "$root-2")
+        // Stored thread receipt on `$root-1` reconciles `$enc-reply` to opened.
+        #expect(await eventually { matrix.activity.items.first { $0.eventID == "$enc-reply" }?.opened == true })
+        #expect(matrix.activity.items.first { $0.eventID == "$plain-reply" }?.opened == false)
+    }
+
     @Test(
         "A native alert is allowed unless the SDK's actions omit notify",
         arguments: [([], false), ([.notify], true), (nil, true)] as [([Action]?, Bool)])

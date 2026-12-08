@@ -259,6 +259,8 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     /// The events looked up one by one.
     let lookups = Recorder<String>()
     var eventTimestamps: [String: UInt64] = [:]
+    var eventBodies: [String: String] = [:]
+    override func member(userId: String) async throws -> RoomMember { throw URLError(.resourceUnavailable) }
     private let receiptLock = NSLock()
     private var storedReceipts: [ReceiptThread: UserReceipt] = [:]
     private var storedPrivateReceipts: [ReceiptThread: UserReceipt] = [:]
@@ -282,10 +284,11 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     override func loadOrFetchEvent(eventId: String) async throws -> TimelineEvent {
         lookups.append(eventId)
         if let root = threadRoots[eventId] {
-            return FakeThreadReply(root: root, ts: eventTimestamps[eventId] ?? 0)
+            return FakeThreadReply(
+                eventID: eventId, root: root, ts: eventTimestamps[eventId] ?? 0, body: eventBodies[eventId] ?? "Reply")
         }
         if let ts = eventTimestamps[eventId] {
-            return FakeThreadReply(root: nil, ts: ts)
+            return FakeThreadReply(eventID: eventId, root: nil, ts: ts, body: eventBodies[eventId] ?? "Reply")
         }
         throw URLError(.resourceUnavailable)
     }
@@ -320,21 +323,27 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
 }
 
 private final class FakeThreadReply: TimelineEvent, @unchecked Sendable {
+    let id: String
     let root: String?
     let ts: UInt64
-    init(root: String?, ts: UInt64 = 0) {
+    let body: String
+    init(eventID: String, root: String?, ts: UInt64 = 0, body: String = "Reply") {
+        self.id = eventID
         self.root = root
         self.ts = ts
+        self.body = body
         super.init(noHandle: .init())
     }
     required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+    override func eventId() -> String { id }
+    override func senderId() -> String { "@alice:example.org" }
     override func threadRootEventId() -> String? { root }
     override func timestamp() -> UInt64 { ts }
     // Asked whether it was deleted.
     override func content() throws -> TimelineEventContent {
         .messageLike(
             content: .roomMessage(
-                messageType: .text(content: TextMessageContent(body: "Reply", formatted: nil)), inReplyToEventId: nil))
+                messageType: .text(content: TextMessageContent(body: body, formatted: nil)), inReplyToEventId: nil))
     }
 }
 
