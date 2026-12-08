@@ -40,6 +40,12 @@ struct SidebarView: View {
         let scope = ActivityBadge.scoped(rooms: matrix.rooms, items: matrix.activity.items, workspaceID: workspaceID)
         return ActivityBadge.count(rooms: scope.rooms, items: scope.items)
     }
+    private var hasUnreadThreads: Bool {
+        ThreadUnreadIndicator.hasUnreadThreads(
+            workspaceID: workspaceID, rooms: matrix.rooms, activityItems: matrix.activity.items,
+            threadFeedUnreadRooms: matrix.threadFeed.unreadRoomIDs, openRoomID: matrix.selectedRoomID,
+            openUnreadThreadRootIDs: matrix.unreadThreadRootIDs)
+    }
     private var visibleRooms: [ChatRoom] {
         matrix.rooms.filter { room in
             !room.isSpace
@@ -89,7 +95,7 @@ struct SidebarView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 shortcut(.activity, label: "Activity", badge: activityCount)
-                shortcut(.threads, label: "Threads")
+                shortcut(.threads, label: "Threads", unread: hasUnreadThreads)
                 shortcut(.saved, label: "Later", count: matrix.savedMessages.list.tab(.inProgress).count)
                 shortcut(.drafts, label: "Drafts", count: draftCount ?? draftRoomIDs.count)
                 if visibleRooms.contains(where: \.favorite) {
@@ -182,7 +188,9 @@ struct SidebarView: View {
         }.padding(.horizontal, m.sp8).padding(.vertical, m.sp8)
     }
 
-    private func shortcut(_ item: AppRoute, label: String, badge: Int = 0, count: Int = 0) -> some View {
+    private func shortcut(
+        _ item: AppRoute, label: String, badge: Int = 0, count: Int = 0, unread: Bool = false
+    ) -> some View {
         let selected = route == item
         return Button {
             route = item
@@ -191,19 +199,23 @@ struct SidebarView: View {
                 // In the accent, as Mail's mailboxes are.
                 Image(systemName: item.symbol).font(m.font(.body)).frame(width: m.sp16)
                     .foregroundStyle(colors.accent)
-                Text(label).font(m.font(.body))
+                Text(label).font(m.font(.body, unread ? .semibold : .regular))
                 Spacer(minLength: 0)
                 if badge > 0 {
                     CountBadge(text: UnreadBadge.label(badge))
                 } else if count > 0 {
                     Text("\(count)").font(m.font(.subheadline)).monospacedDigit().foregroundStyle(colors.textSecondary)
                         .padding(.trailing, m.sp2)
+                } else if unread {
+                    Circle().fill(colors.accent).frame(width: m(6), height: m(6)).padding(.trailing, m.sp2)
                 }
             }
             .foregroundStyle(colors.textPrimary)
             .padding(.horizontal, m.sp8).frame(height: m.row)
             .modifier(SidebarRowFill(selected: selected))
-        }.buttonStyle(.row).accessibilityAddTraits(selected ? .isSelected : [])
+        }.buttonStyle(.row)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityValue(unread ? "Unread" : "")
     }
 
     private func roomSection(

@@ -1145,8 +1145,14 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 threadMessages[0] = root
             }
             countThreadReplies()
+            refreshUnreadThreads()
         }
     }
+    /// Thread roots in the open conversation with replies newer than the reader's receipt.
+    private(set) var unreadThreadRootIDs = Set<String>()
+    @ObservationIgnored private var locallyReadThreadRoots: [String: Date] = [:]
+    @ObservationIgnored private var unreadThreadsTask: Task<Void, Never>?
+    @ObservationIgnored private var lastUnreadThreadsKey: String?
     /// Whether the open conversation or open thread shows undecryptable messages this device can unlock; apart from
     /// `messages`, so its readers aren't redrawn by every message.
     private(set) var hasLockedMessages = false
@@ -1709,6 +1715,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     !item.opened && item.kind != .invite && touched.contains(item.roomID) ? item.roomID : nil
                 })
             if !roomsWithUnopened.isEmpty { self.reconcileActivityReceipts(roomIDs: roomsWithUnopened) }
+            if let selected = self.selectedRoomID, touched.contains(selected) {
+                self.refreshUnreadThreads(force: true)
+            }
         }
         refresher.onError = { [weak self] error in self?.errorMessage = Self.safeError(error) }
         return refresher
@@ -2202,6 +2211,11 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         pendingReceiptRoomIDs = []
         pendingReceiptAll = false
         receiptEventTimestamps = [:]
+        unreadThreadsTask?.cancel()
+        unreadThreadsTask = nil
+        lastUnreadThreadsKey = nil
+        locallyReadThreadRoots = [:]
+        if !unreadThreadRootIDs.isEmpty { unreadThreadRootIDs = [] }
         selection = UUID()
         notificationRetries.reset()
         profileLoadTask?.cancel()
@@ -3011,6 +3025,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         if !threadMedia.isEmpty { threadMedia = [:] }
         mainForwardMedia = [:]
         threadForwardMedia = [:]
+        unreadThreadsTask?.cancel()
+        unreadThreadsTask = nil
+        lastUnreadThreadsKey = nil
+        if !unreadThreadRootIDs.isEmpty { unreadThreadRootIDs = [] }
         replyPreviewLoads.removeAll()
         // Per-item lookups belong to the open timelines only; without this they grow with every room visited.
         eventIDs.removeAll()
@@ -4594,6 +4612,12 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     }
                     self.threadFeed.markThreadRead(
                         roomID: target.identity.roomID, rootID: target.identity.rootID, eventID: target.eventID)
+                    let rootKey = ActivityService.key(roomID: target.identity.roomID, eventID: target.identity.rootID)
+                    let cutoff = acknowledgedAt ?? Date()
+                    self.locallyReadThreadRoots[rootKey] = max(self.locallyReadThreadRoots[rootKey] ?? cutoff, cutoff)
+                    if self.selectedRoomID == target.identity.roomID {
+                        self.unreadThreadRootIDs.remove(target.identity.rootID)
+                    }
                     self.requestRefresh()
                 }
             }
@@ -4732,6 +4756,16 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 } else {
                     self.locallyMarkedUnreadRooms.remove(roomID)
                     self.threadFeed.markRoomRead(roomID: roomID, snapshot: threadSnapshot)
+                    if self.selectedRoomID == roomID {
+                        let now = Date()
+                        for message in self.messages where (message.replyCount ?? 0) > 0 {
+                            let rootKey = ActivityService.key(roomID: roomID, eventID: message.eventID)
+                            let cutoff = message.lastReply?.timestamp ?? now
+                            self.locallyReadThreadRoots[rootKey] = max(
+                                self.locallyReadThreadRoots[rootKey] ?? cutoff, cutoff)
+                        }
+                        if !self.unreadThreadRootIDs.isEmpty { self.unreadThreadRootIDs = [] }
+                    }
                     markedRead = true
                 }
                 self.requestRefresh()
@@ -5836,6 +5870,107 @@ extension MatrixService {
             }
         }
         return (covered, withdrawKeys, discoveredTimestamps)
+    }
+
+    private struct ThreadSummaryCandidate: Sendable {
+        let rootID: String
+        let lastReply: ThreadReply
+        let locallyReadAt: Date?
+    }
+
+    /// Computes which thread summaries in the open conversation have replies newer than the user's stored receipts.
+    func refreshUnreadThreads(force: Bool = false) {
+        guard let roomID = selectedRoomID, let ownUserID = user?.id, let client, !isPreview, connectionStopTask == nil
+        else {
+            unreadThreadsTask?.cancel()
+            unreadThreadsTask = nil
+            lastUnreadThreadsKey = nil
+            if !unreadThreadRootIDs.isEmpty { unreadThreadRootIDs = [] }
+            return
+        }
+        var candidates: [ThreadSummaryCandidate] = []
+        var keyParts: [String] = [roomID, ownUserID]
+        for message in messages {
+            guard (message.replyCount ?? 0) > 0, let reply = message.lastReply,
+                UnreadNavigation.isRemoteEventID(message.eventID), reply.senderID != ownUserID
+            else { continue }
+            let rootKey = ActivityService.key(roomID: roomID, eventID: message.eventID)
+            let localRead = locallyReadThreadRoots[rootKey]
+            candidates.append(
+                ThreadSummaryCandidate(rootID: message.eventID, lastReply: reply, locallyReadAt: localRead))
+            let replyMs = Int64((reply.timestamp.timeIntervalSince1970 * 1000).rounded())
+            let localMs = localRead.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) } ?? -1
+            keyParts.append("\(message.eventID):\(replyMs):\(localMs)")
+        }
+        guard !candidates.isEmpty else {
+            unreadThreadsTask?.cancel()
+            unreadThreadsTask = nil
+            lastUnreadThreadsKey = nil
+            if !unreadThreadRootIDs.isEmpty { unreadThreadRootIDs = [] }
+            return
+        }
+        let fingerprint = keyParts.joined(separator: "|")
+        if !force, fingerprint == lastUnreadThreadsKey { return }
+        lastUnreadThreadsKey = fingerprint
+        unreadThreadsTask?.cancel()
+        let session = sessionGeneration
+        let knownTimestamps = receiptEventTimestamps
+        unreadThreadsTask = Task { @MainActor [weak self] in
+            let result = await Self.scanUnreadThreadRoots(
+                client: client, roomID: roomID, ownUserID: ownUserID, candidates: candidates,
+                knownTimestamps: knownTimestamps)
+            guard let self, self.sessionGeneration == session, !Task.isCancelled, self.selectedRoomID == roomID,
+                self.lastUnreadThreadsKey == fingerprint
+            else { return }
+            for (cacheKey, ts) in result.timestamps { self.receiptEventTimestamps[cacheKey] = ts }
+            if result.unread != self.unreadThreadRootIDs { self.unreadThreadRootIDs = result.unread }
+        }
+    }
+
+    private nonisolated static func scanUnreadThreadRoots(
+        client: Client, roomID: String, ownUserID: String, candidates: [ThreadSummaryCandidate],
+        knownTimestamps: [String: UInt64]
+    ) async -> (unread: Set<String>, timestamps: [String: UInt64]) {
+        guard let room = try? client.getRoom(roomId: roomID) else { return ([], [:]) }
+        var discoveredTimestamps: [String: UInt64] = [:]
+        var attempted = Set<String>()
+        func receiptTimestamp(_ receipt: UserReceipt?) async -> UInt64? {
+            guard let receipt else { return nil }
+            let cacheKey = "\(roomID)\0\(receipt.eventId)"
+            if let cached = discoveredTimestamps[cacheKey] ?? knownTimestamps[cacheKey] { return cached }
+            if attempted.insert(receipt.eventId).inserted,
+                let eventTs = try? await room.loadOrFetchEvent(eventId: receipt.eventId).timestamp()
+            {
+                discoveredTimestamps[cacheKey] = eventTs
+                return eventTs
+            }
+            return receipt.receipt.timestamp
+        }
+        func latestReceiptMs(_ thread: ReceiptThread) async -> UInt64? {
+            let pub = try? await room.loadUserReceipt(receiptType: .read, thread: thread, userId: ownUserID)
+            let priv = try? await room.loadUserReceipt(receiptType: .readPrivate, thread: thread, userId: ownUserID)
+            let pubTs = await receiptTimestamp(pub)
+            let privTs = await receiptTimestamp(priv)
+            switch (pubTs, privTs) {
+            case (nil, nil): return nil
+            case (let a?, nil): return a
+            case (nil, let b?): return b
+            case (let a?, let b?): return max(a, b)
+            }
+        }
+        let unthreadedMs = await latestReceiptMs(.unthreaded)
+        var unread = Set<String>()
+        for candidate in candidates {
+            guard !Task.isCancelled else { break }
+            let threadMs = await latestReceiptMs(.thread(threadRootEventId: candidate.rootID))
+            if ThreadReadPolicy.isSummaryUnread(
+                lastReply: candidate.lastReply, ownUserID: ownUserID, threadReceiptMs: threadMs,
+                unthreadedReceiptMs: unthreadedMs, locallyReadAt: candidate.locallyReadAt)
+            {
+                unread.insert(candidate.rootID)
+            }
+        }
+        return (unread, discoveredTimestamps)
     }
 
     /// Deleted messages, by Activity key, leave Activity and Notification Center.

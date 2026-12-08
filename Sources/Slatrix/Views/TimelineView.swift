@@ -344,7 +344,8 @@ struct TimelineView: View {
             savedIDs: savedIDs, highlighted: highlighted,
             sendFailures: failures, waitingToReconnect: waitingToReconnect, externalFailure: externalFailure,
             pendingSendActions: matrix.pendingSendActions, sendActions: sendActions,
-            collapsedMedia: matrix.collapsedMedia)
+            collapsedMedia: matrix.collapsedMedia,
+            unreadThreadRootIDs: thread ? [] : matrix.unreadThreadRootIDs)
         return layout.entries(for: inputs) {
             buildEntries(
                 rows, showOlder: showOlder, olderBusy: olderBusy, failures: failures,
@@ -376,6 +377,7 @@ struct TimelineView: View {
         }
         // Read once: each read of a published property costs more than the lookups below.
         let pinned = Set(room.pinnedEventIDs)
+        let unreadThreads = thread ? Set<String>() : matrix.unreadThreadRootIDs
         let pending = matrix.pendingSendActions
         let collapsed = matrix.collapsedMedia
         let seen = matrix.user.map { SeenPolicy.headers(rows, me: $0.id) } ?? [:]
@@ -426,7 +428,8 @@ struct TimelineView: View {
                                 sendWaitStatus: waitStatus,
                                 sendBusy: !pending.isEmpty && pending.contains(key) || sendActions.contains(message.id),
                                 seenBy: seen[row.id],
-                                mediaCollapsed: !collapsed.isEmpty && collapsed.contains(message.eventID)))))
+                                mediaCollapsed: !collapsed.isEmpty && collapsed.contains(message.eventID),
+                                unreadReplies: !unreadThreads.isEmpty && unreadThreads.contains(message.eventID)))))
             }
         }
         if showOlder {
@@ -602,6 +605,7 @@ struct TimelineView: View {
         var pendingSendActions: Set<SendQueueMessageKey>
         var sendActions: Set<String>
         var collapsedMedia: Set<String>
+        var unreadThreadRootIDs: Set<String>
     }
     private var entryInputs: EntryInputs?
     private var entries: [TimelineEntry] = []
@@ -696,6 +700,7 @@ struct MessageRow: View {
     var highlighted = false
     var isSaved = false
     var isPinned = false
+    var hasUnreadReplies = false
     var sendFailure: MessageSendFailure? = nil
     var sendWaitStatus: SendWaitStatus? = nil
     var sendBusy = false
@@ -916,7 +921,7 @@ struct MessageRow: View {
         if !message.reactions.isEmpty { reactions.padding(.top, m(3)) }
         if !isThread, let count = message.replyCount, count > 0 {
             ThreadRepliesBar(
-                count: count, lastReply: message.lastReply, avatar: replierAvatar,
+                count: count, lastReply: message.lastReply, avatar: replierAvatar, isUnread: hasUnreadReplies,
                 prepare: actions.prepareThread, action: actions.openReplies
             ).padding(.top, m.sp4)
         }
@@ -1204,6 +1209,7 @@ struct ThreadRepliesBar: View {
     let count: Int
     let lastReply: ThreadReply?
     let avatar: AvatarView?
+    var isUnread = false
     let prepare: () -> Void
     let action: () -> Void
     @State var hovering = false
@@ -1212,11 +1218,15 @@ struct ThreadRepliesBar: View {
     var body: some View {
         let colors = appearance.colors
         let shape = RoundedRectangle(cornerRadius: m.radius)
+        let replyWord = count == 1 ? "reply" : "replies"
         Button(action: action) {
             FitWidthLayout(max: m(Self.maxWidth)) {
                 HStack(spacing: m.sp8) {
                     if let avatar { avatar }
-                    Text("\(count) \(count == 1 ? "reply" : "replies")").font(m.font(.body, .semibold))
+                    if isUnread {
+                        Circle().fill(colors.accent).frame(width: m(6), height: m(6))
+                    }
+                    Text("\(count) \(replyWord)").font(m.font(.body, .semibold))
                         .foregroundStyle(colors.accent)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -1252,7 +1262,9 @@ struct ThreadRepliesBar: View {
                 hovering = $0
                 if $0 { prepare() }
             }
-            .accessibilityLabel("\(count) replies, view thread")
+            .accessibilityLabel(
+                isUnread ? "\(count) \(replyWord), unread, view thread" : "\(count) \(replyWord), view thread"
+            )
             // The face lines up with the text above; the hover box reaches past it.
             .padding(.leading, -m.sp8)
     }

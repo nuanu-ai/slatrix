@@ -54,4 +54,46 @@ enum ThreadReadPolicy {
                 && $0.sendState == "sent" && $0.kind != "m.room.encrypted"
         }
     }
+    /// Whether a channel timeline's thread summary bar has an unread reply from someone else.
+    static func isSummaryUnread(
+        lastReply: ThreadReply?, ownUserID: String?, threadReceiptMs: UInt64?, unthreadedReceiptMs: UInt64?,
+        locallyReadAt: Date? = nil
+    ) -> Bool {
+        guard let lastReply, let ownUserID, lastReply.senderID != ownUserID else { return false }
+        if let locallyReadAt, locallyReadAt >= lastReply.timestamp { return false }
+        let replyMs = UInt64(max(0, (lastReply.timestamp.timeIntervalSince1970 * 1000).rounded()))
+        if let threadReceiptMs, threadReceiptMs >= replyMs { return false }
+        if let unthreadedReceiptMs, unthreadedReceiptMs >= replyMs { return false }
+        return true
+    }
+}
+
+/// Whether the sidebar's Threads row highlights unread threads in the shown workspace, as Slack's does.
+enum ThreadUnreadIndicator {
+    static func hasUnreadThreads(
+        workspaceID: String?, rooms: [ChatRoom], activityItems: [ActivityItem], threadFeedUnreadRooms: Set<String>,
+        openRoomID: String?, openUnreadThreadRootIDs: Set<String>
+    ) -> Bool {
+        var inScope: [String: ChatRoom] = [:]
+        for room in rooms where room.membership == "join" && !room.isSpace {
+            if WorkspaceMembership.includes(direct: room.isDirect, spaceIDs: room.spaceIDs, spaceID: workspaceID) {
+                inScope[room.id] = room
+            }
+        }
+        if activityItems.contains(where: { item in
+            guard item.kind == .message, item.threadRootID != nil, !item.opened, let room = inScope[item.roomID] else {
+                return false
+            }
+            return !room.muted || item.hasMention
+        }) {
+            return true
+        }
+        if threadFeedUnreadRooms.contains(where: { id in inScope[id].map { !$0.muted } ?? false }) {
+            return true
+        }
+        if let openRoomID, !openUnreadThreadRootIDs.isEmpty, let room = inScope[openRoomID], !room.muted {
+            return true
+        }
+        return false
+    }
 }

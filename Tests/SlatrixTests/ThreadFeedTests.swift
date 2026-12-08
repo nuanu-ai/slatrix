@@ -693,4 +693,22 @@ struct ThreadFeedDiscoveryTests {
         #expect(!feed.hasOlderThreads)
         #expect(pagedList.pages.all.count == 2)
     }
+
+    // capability: threads.feed
+    @Test("Unread thread rooms stay tracked after closing the feed and clear when marked read or reset")
+    func unreadRoomIDsSurviveCloseAndClearOnRead() async {
+        let me = "@me:example.org"
+        let list = FakeThreadList([
+            ThreadListItem(
+                rootEvent: threadEvent("$root", timestamp: 1_000),
+                latestEvent: threadEvent("$reply", timestamp: 2_000, sender: "@alice:example.org"), numReplies: 1)
+        ])
+        let client = FakeThreadClient(FakeThreadRoom(threads: list))
+        await feed.open(client: client, rooms: [rooms[0]], workspaceID: nil, ownUserID: me) { _ in }
+        #expect(feed.unreadRoomIDs == [rooms[0].id])
+        feed.close()
+        #expect(feed.unreadRoomIDs == [rooms[0].id])
+        feed.markThreadRead(roomID: rooms[0].id, rootID: "$root", eventID: "$reply")
+        #expect(feed.unreadRoomIDs.isEmpty)
+    }
 }

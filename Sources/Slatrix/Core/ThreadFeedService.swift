@@ -250,6 +250,8 @@ final class RoomSubscriptionCoordinator {
 @MainActor
 @Observable final class ThreadFeedService {
     private(set) var items: [ThreadFeedItem] = []
+    /// Joined rooms known to hold an unread thread across active or recently viewed scopes, for the sidebar.
+    private(set) var unreadRoomIDs = Set<String>()
     private(set) var roomStates: [ThreadFeedRoomState] = []
     private(set) var isLoading = false
     private(set) var errorMessage: String?
@@ -466,6 +468,7 @@ final class RoomSubscriptionCoordinator {
         lastShownByScope = [:]
         current = [:]
         locallyReadThreads = [:]
+        if !unreadRoomIDs.isEmpty { unreadRoomIDs = [] }
     }
 
     func close() {
@@ -490,6 +493,7 @@ final class RoomSubscriptionCoordinator {
         errorMessage = nil
         liveRoomCount = 0
         isActive = false
+        updateUnreadRoomIDs()
     }
 
     func unavailable(_ message: String) {
@@ -519,6 +523,7 @@ final class RoomSubscriptionCoordinator {
             }
             if changed { lastShownByScope[scope] = cached }
         }
+        updateUnreadRoomIDs()
         guard isActive, let record = records[roomID] else { return }
         record.projected = nil
         publishItems()
@@ -568,6 +573,7 @@ final class RoomSubscriptionCoordinator {
             if changed { lastShownByScope[scope] = cached }
         }
         if let record = records[roomID] { record.projected = nil }
+        updateUnreadRoomIDs()
         guard isActive, records[roomID] != nil else { return }
         publishItems()
         refreshReceipts(for: roomID)
@@ -1027,6 +1033,18 @@ final class RoomSubscriptionCoordinator {
         // Rooms report their thread lists again and again as sync runs; an unchanged list must not redraw the feed.
         let next = sortedItems()
         if next != items { items = next }
+        updateUnreadRoomIDs()
+    }
+
+    private func updateUnreadRoomIDs() {
+        var rooms = Set<String>()
+        if isActive {
+            for item in items where item.isUnread { rooms.insert(item.roomID) }
+        }
+        for (scope, cached) in lastShownByScope where !isActive || scope != workspaceID {
+            for item in cached where item.isUnread { rooms.insert(item.roomID) }
+        }
+        if rooms != unreadRoomIDs { unreadRoomIDs = rooms }
     }
 
     /// Rooms report their thread lists in bursts as sync runs; the feed sorts once for the whole burst.
