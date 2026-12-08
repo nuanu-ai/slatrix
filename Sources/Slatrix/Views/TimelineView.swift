@@ -1399,7 +1399,7 @@ extension TimelineRowContext {
         let message = row.message
         let own = message.senderID == matrix?.user?.id
         let copyText = MessageMenuCommand(
-            id: "copy-text", title: "Copy text",
+            id: MessageMenuCommand.copyTextID, title: "Copy text",
             perform: { [members = matrix?.members ?? []] in
                 // The text as shown, so a mention copies as "@Name", never as its link or ID.
                 let rendered = MessageBodyRenderer.shared.render(
