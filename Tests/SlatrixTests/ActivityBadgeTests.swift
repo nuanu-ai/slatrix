@@ -389,5 +389,34 @@ struct ActivityBadgeTests {
         room.receipts = [.main: UserReceipt(eventId: "$missing-ts", receipt: Receipt(timestamp: 1_000))]
         await matrix.acknowledgeSeenActivity([laterMention], retries: []).value
         #expect(mainTimeline.writes.all == ["read:$mention-5"])
+
+        // Edit-mentions do not send targeted receipts that would skip intervening unread messages.
+        room.receipts = [:]
+        let editMention = ActivityItem(
+            id: "edit-12", roomID: "!act:example.org", eventID: "$mention-5", receiptEventID: "$edit-12",
+            roomName: "Act", senderID: "@alice:example.org", senderName: "Alice", body: "@me",
+            timestamp: Date(timeIntervalSince1970: 12), hasMention: true, threadRootID: nil, kind: .message)
+        await matrix.acknowledgeSeenActivity([editMention], retries: []).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
+
+        // Two messages in the same millisecond advance to the later one in timeline order, even if the Activity item's
+        // cached body is still the encrypted placeholder once the timeline row has decrypted.
+        let sameMsA = ChatMessage(
+            id: "$same-A", roomID: "!act:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "First", timestamp: Date(timeIntervalSince1970: 15))
+        let sameMsB = ChatMessage(
+            id: "$same-B", roomID: "!act:example.org", senderID: "@alice:example.org", senderName: "Alice",
+            body: "Second", timestamp: Date(timeIntervalSince1970: 15))
+        matrix.messages = [sameMsA, sameMsB]
+        let itemA = ActivityItem(
+            id: "a", roomID: "!act:example.org", eventID: "$same-A", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "First",
+            timestamp: Date(timeIntervalSince1970: 15), hasMention: true, threadRootID: nil, kind: .message)
+        let itemB = ActivityItem(
+            id: "b", roomID: "!act:example.org", eventID: "$same-B", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: ActivityService.encryptedPlaceholder,
+            timestamp: Date(timeIntervalSince1970: 15), hasMention: true, threadRootID: nil, kind: .message)
+        await matrix.acknowledgeSeenActivity([itemA, itemB], retries: []).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5", "read:$same-B"])
     }
 }

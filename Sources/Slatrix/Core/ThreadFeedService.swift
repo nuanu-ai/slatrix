@@ -1044,11 +1044,13 @@ final class RoomSubscriptionCoordinator {
     }
 
     /// Propagates live read state for ready rooms into other cached scopes (e.g. DMs cached under All Workspaces)
-    /// so a cross-device read doesn't linger in `unreadRoomIDs` while open or after closing Threads.
+    /// so a cross-device read doesn't linger in `unreadRoomIDs` while open or after closing Threads. Only clears a
+    /// thread absent from `liveItems` when the room reached the end of its pages (`!hasMore`).
     private func syncReadyRoomsIntoCachedScopes(_ liveItems: [ThreadFeedItem]) {
         guard isActive else { return }
-        let readyRooms = Set(roomStates.filter { $0.state == .ready }.map(\.id))
-        guard !readyRooms.isEmpty else { return }
+        var exhaustedByRoom: [String: Bool] = [:]
+        for state in roomStates where state.state == .ready { exhaustedByRoom[state.id] = !state.hasMore }
+        guard !exhaustedByRoom.isEmpty else { return }
         let unreadThreadIDs = Set(liveItems.filter(\.isUnread).map(\.id))
         var liveActivityByThread: [String: Date] = [:]
         for item in liveItems {
@@ -1058,11 +1060,12 @@ final class RoomSubscriptionCoordinator {
         }
         for (scope, var cached) in lastShownByScope where scope != workspaceID {
             var changed = false
-            for index in cached.indices where readyRooms.contains(cached[index].roomID) && cached[index].isUnread {
+            for index in cached.indices where cached[index].isUnread {
+                guard let exhausted = exhaustedByRoom[cached[index].roomID] else { continue }
                 let threadID = cached[index].id
-                if !unreadThreadIDs.contains(threadID),
-                    liveActivityByThread[threadID].map({ $0 >= cached[index].lastActivityAt }) ?? true
-                {
+                let coveredByLive =
+                    liveActivityByThread[threadID].map { $0 >= cached[index].lastActivityAt } ?? exhausted
+                if !unreadThreadIDs.contains(threadID), coveredByLive {
                     cached[index].isUnread = false
                     changed = true
                 }
@@ -1073,15 +1076,20 @@ final class RoomSubscriptionCoordinator {
 
     private func updateUnreadRoomIDs() {
         var rooms = Set<String>()
-        let liveReadyRooms: Set<String>
+        var exhaustedRooms = Set<String>()
+        var liveThreadIDs = Set<String>()
         if isActive {
-            for item in items where item.isUnread { rooms.insert(item.roomID) }
-            liveReadyRooms = isDiscovering ? [] : Set(roomStates.filter { $0.state == .ready }.map(\.id))
-        } else {
-            liveReadyRooms = []
+            for item in items {
+                liveThreadIDs.insert(item.id)
+                if item.isUnread { rooms.insert(item.roomID) }
+            }
+            if !isDiscovering {
+                exhaustedRooms = Set(roomStates.filter { $0.state == .ready && !$0.hasMore }.map(\.id))
+            }
         }
         for (scope, cached) in lastShownByScope where !isActive || scope != workspaceID {
-            for item in cached where item.isUnread && !liveReadyRooms.contains(item.roomID) {
+            for item in cached
+            where item.isUnread && !exhaustedRooms.contains(item.roomID) && !liveThreadIDs.contains(item.id) {
                 rooms.insert(item.roomID)
             }
         }

@@ -488,6 +488,25 @@ struct ActivityTests {
                 eventType: "m.room.encrypted", timestampMs: 8_000, read: false, hasHighlight: false)
         ])
         #expect(matrix.activity.items.first { $0.eventID == "$late-decrypt" }?.body == "Now decrypted")
+
+        // Synapse's room-level `read: true` must not hide an unread thread reply without a thread receipt, and an
+        // edit-mention targeting a thread reply recovers its thread root from the edited reply.
+        openRoom.threadRoots["$orig-thread-reply"] = "$root-3"
+        openRoom.eventTimestamps["$orig-thread-reply"] = 8_500
+        openRoom.eventTimestamps["$edit-on-thread"] = 9_000
+        await matrix.ingestServerNotifications([
+            ServerNotificationEntry(
+                eventID: "$unread-thread-marked-read", roomID: "!imm:example.org", senderID: "@bob:example.org",
+                eventType: "m.room.message", timestampMs: 8_600, read: true, hasHighlight: false,
+                body: "Unread in another thread", threadRootID: "$root-4"),
+            ServerNotificationEntry(
+                eventID: "$edit-on-thread", roomID: "!imm:example.org", senderID: "@alice:example.org",
+                eventType: "m.room.message", timestampMs: 9_000, read: false, hasHighlight: true,
+                body: "@me in thread", editedEventID: "$orig-thread-reply"),
+        ])
+        #expect(matrix.activity.items.first { $0.eventID == "$unread-thread-marked-read" }?.opened == false)
+        let threadEdit = matrix.activity.items.first { $0.receiptEventID == "$edit-on-thread" }
+        #expect(threadEdit?.eventID == "$orig-thread-reply" && threadEdit?.threadRootID == "$root-3")
     }
 
     @Test(
@@ -995,13 +1014,23 @@ struct ThreadFeedDiscoveryTests {
         feed.close()
         #expect(feed.unreadRoomIDs.isEmpty)
 
-        // A new unread reply stays tracked after close and clears on `reset()`.
+        // When another workspace only loaded page 1 (`hasMore == true`), an older unread DM thread cached on page 2
+        // stays tracked instead of being wiped.
+        list.values = [
+            ThreadListItem(
+                rootEvent: threadEvent("$older-root", timestamp: 500),
+                latestEvent: threadEvent("$older-reply", timestamp: 600, sender: "@alice:example.org"), numReplies: 1)
+        ]
+        await feed.open(client: client, rooms: [dm], workspaceID: nil, ownUserID: me) { _ in }
+        #expect(feed.unreadRoomIDs == [dm.id])
+        feed.close()
         list.values = [
             ThreadListItem(
                 rootEvent: threadEvent("$root", timestamp: 1_000),
-                latestEvent: threadEvent("$reply-2", timestamp: 4_000, sender: "@alice:example.org"), numReplies: 2)
+                latestEvent: threadEvent("$reply", timestamp: 2_000, sender: "@alice:example.org"), numReplies: 1)
         ]
-        await feed.open(client: client, rooms: [dm], workspaceID: nil, ownUserID: me) { _ in }
+        list.remainingPages = 2
+        await feed.open(client: client, rooms: [dm], workspaceID: "!ws-a:example.org", ownUserID: me) { _ in }
         #expect(feed.unreadRoomIDs == [dm.id])
         feed.close()
         #expect(feed.unreadRoomIDs == [dm.id])

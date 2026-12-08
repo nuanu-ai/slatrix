@@ -311,7 +311,8 @@ struct ServerNotificationEntry: Equatable, Sendable {
                     }
                 if let text {
                     body = Self.previewBody(text.body, formatted: text.formatted, names: names, reply: reply)
-                    // Synapse cannot evaluate push rules on ciphertext; infer mention from HTML mention pill only.
+                    // shortcut: pinned matrix-rust-sdk's TimelineEvent does not expose m.mentions; infer encrypted
+                    // backfill mentions from HTML mention pills until the SDK exposes mentions directly.
                     if detectEncryptedMention {
                         detectedMention = Self.mentionsUser(ownUserID, formatted: text.formatted)
                     }
@@ -347,11 +348,11 @@ struct ServerNotificationEntry: Equatable, Sendable {
     }
 
     nonisolated static func parseServerNotificationsPage(_ data: Data) -> (
-        entries: [ServerNotificationEntry], nextToken: String?
+        entries: [ServerNotificationEntry], nextToken: String?, hasRawItems: Bool
     ) {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let rawList = root["notifications"] as? [[String: Any]]
-        else { return ([], nil) }
+        else { return ([], nil, false) }
         let nextToken = (root["next_token"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let bounded = rawList.prefix(100)
         var entries: [ServerNotificationEntry] = []
@@ -405,7 +406,7 @@ struct ServerNotificationEntry: Equatable, Sendable {
                     threadRootID: threadRootID, inReplyToID: inReplyToID, editedEventID: editedEventID,
                     reactionTargetID: reactionTargetID, reactionKey: reactionKey))
         }
-        return (entries, nextToken)
+        return (entries, nextToken, !rawList.isEmpty)
     }
 
     private nonisolated static func validatedTimestampMs(_ value: Any?) -> UInt64? {
