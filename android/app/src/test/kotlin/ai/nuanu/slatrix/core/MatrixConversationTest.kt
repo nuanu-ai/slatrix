@@ -1351,8 +1351,28 @@ class MatrixConversationTest {
             jumpRoom.receipts[ReceiptType.READ to ReceiptThread.Main] = UserReceipt("\$uncached", Receipt(9_999u))
             assertFalse("Unknown receipt order must fail closed", focused.acknowledgeSeen("\$old", 2_000L))
             assertTrue(around.receipts.tryReceive().isFailure)
+
+            // loadUserReceipt exception must fail closed rather than look like an absent receipt.
+            jumpRoom.receiptFailure = IllegalStateException("store error")
+            assertFalse("Receipt lookup failure must fail closed", focused.acknowledgeSeen("\$old", 2_000L))
+            assertTrue(around.receipts.tryReceive().isFailure)
+            jumpRoom.receiptFailure = null
         } finally {
             focused.close()
+        }
+
+        // Own message must never trigger targeted sendReadReceipt (SDK would redirect to preceding event).
+        val ownTimeline = ConversationTimeline(listOf(
+            conversationItem("other", "\$other", "Earlier", timestamp = 1_000u),
+            conversationItem("mine", "\$mine", "My message", sender = "@me:example.org", editable = true, timestamp = 2_000u),
+        ))
+        val ownConv = MatrixConversation(backgroundScope, ConversationRoom(ownTimeline))
+        try {
+            ownConv.state.first { it.rows.messages.size == 2 }
+            assertFalse("Own message must not trigger SDK-redirected targeted receipt", ownConv.acknowledgeSeen("\$mine", 2_000L))
+            assertTrue(ownTimeline.receipts.tryReceive().isFailure)
+        } finally {
+            ownConv.close()
         }
 
         // 2) Live channel mid-scroll + encrypted guard + heldUnread guard.
@@ -1750,7 +1770,21 @@ class MatrixConversationTest {
             assertEquals(setOf("\$t4"), afterOne.unreadThreadRoots)
 
             val snapshot = conversation.snapshotThreads()
+            // A newer reply arriving on `$t4` after the snapshot must keep its unread dot when the snapshot applies.
+            timeline.emit(listOf(TimelineDiff.Set(3u, threadRoot("t4", "Same-ms unread", "\$r4-after", "@sam:example.org", 3_000u))))
+            withContext(Dispatchers.Default) {
+                withTimeout(2_000) {
+                    conversation.state.first {
+                        it.rows.messages.single { m -> m.eventId == "\$t4" }.shownThread?.lastReplyEventId == "\$r4-after"
+                    }
+                }
+            }
             conversation.markAllLocalThreadsRead(snapshot)
+            conversation.markLocalThreadRead("\$t4", "\$r4-old", 2_000L)
+            assertEquals("Newer reply after snapshot stays unread", setOf("\$t4"), conversation.state.value.unreadThreadRoots)
+
+            val freshSnapshot = conversation.snapshotThreads()
+            conversation.markAllLocalThreadsRead(freshSnapshot)
             val afterAll = withContext(Dispatchers.Default) {
                 withTimeout(2_000) { conversation.state.first { it.unreadThreadRoots.isEmpty() } }
             }
@@ -2084,8 +2118,11 @@ private class JumpRoom(private val live: Timeline, private val around: Timeline,
     val focuses = mutableListOf<TimelineFocus>()
     val receipts = mutableMapOf<Pair<ReceiptType, ReceiptThread>, UserReceipt>()
     val eventTimestamps = mutableMapOf<String, ULong>()
-    override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? =
-        receipts[receiptType to thread]
+    var receiptFailure: Exception? = null
+    override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? {
+        receiptFailure?.let { throw it }
+        return receipts[receiptType to thread]
+    }
     override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent {
         val ts = eventTimestamps[eventId]
         val root = threadRoots[eventId]
@@ -2111,8 +2148,11 @@ private class ConversationRoom(private val value: Timeline) : Room(NoHandle) {
     var threads = emptyList<ThreadListItem>()
     val receipts = mutableMapOf<Pair<ReceiptType, ReceiptThread>, UserReceipt>()
     val eventTimestamps = mutableMapOf<String, ULong>()
-    override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? =
-        receipts[receiptType to thread]
+    var receiptFailure: Exception? = null
+    override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? {
+        receiptFailure?.let { throw it }
+        return receipts[receiptType to thread]
+    }
     override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent {
         val ts = eventTimestamps[eventId] ?: throw IllegalStateException("Unknown event $eventId")
         return object : TimelineEvent(NoHandle) {

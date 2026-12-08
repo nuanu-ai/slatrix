@@ -447,16 +447,27 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 }
                 if (update is Update.LocalRoomThreadsRead) {
                     val wasScanning = threadScanJob?.isActive == true
-                    threadUnreadGeneration.incrementAndGet()
-                    threadScanJob?.cancel()
-                    threadScanJob = null
                     val entries = update.snapshot ?: snapshotThreads()
-                    for ((rootId, pair) in entries) localReadThreads[rootId] = pair
-                    if (wasScanning) lastScannedThreads = null
-                    val nextUnread = unreadThreadRoots - entries.keys
-                    if (nextUnread != unreadThreadRoots || wasScanning) {
-                        unreadThreadRoots = nextUnread
-                        shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                    val coveredRoots = HashSet<String>()
+                    for ((rootId, pair) in entries) {
+                        localReadThreads[rootId] = pair
+                        val currentThread = (mutableState.value.rows.firstOrNull { (it as? ConversationMessage)?.eventId == rootId }
+                            as? ConversationMessage)?.shownThread
+                        val coversLatest = pair.first == null || currentThread == null ||
+                            pair.first == currentThread.lastReplyEventId ||
+                            (currentThread.lastReplyAt != null && pair.second > currentThread.lastReplyAt)
+                        if (coversLatest) coveredRoots += rootId
+                    }
+                    if (coveredRoots.isNotEmpty() || wasScanning) {
+                        threadUnreadGeneration.incrementAndGet()
+                        threadScanJob?.cancel()
+                        threadScanJob = null
+                        if (wasScanning) lastScannedThreads = null
+                        val nextUnread = unreadThreadRoots - coveredRoots
+                        if (nextUnread != unreadThreadRoots || wasScanning) {
+                            unreadThreadRoots = nextUnread
+                            shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                        }
                     }
                     continue
                 }
@@ -1286,6 +1297,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     val rows = mutableState.value.rows
                     val row = rows.firstOrNull { (it as? ConversationMessage)?.eventId == eventId } as? ConversationMessage
                         ?: return@withLock false
+                    // Skip own messages: the SDK redirects public receipts on own events to the preceding remote event,
+                    // which could be an undecrypted message or the thread root.
+                    if (row.own || row.senderId == ownUserId) return@withLock false
                     if (row.sendState != MessageSendState.Sent || row.kind == MessageKind.Encrypted) return@withLock false
                     val itemMs = timestampMs ?: row.timestamp
                     when (decideTargetedReceipt(eventId, itemMs, rows)) {
@@ -1296,7 +1310,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                             if (!lifetime.isActive || heldUnread) return@withLock false
                             val refreshed = mutableState.value.rows.firstOrNull { (it as? ConversationMessage)?.eventId == eventId }
                                 as? ConversationMessage ?: return@withLock false
-                            if (refreshed.sendState != MessageSendState.Sent || refreshed.kind == MessageKind.Encrypted) {
+                            if (refreshed.own || refreshed.senderId == ownUserId ||
+                                refreshed.sendState != MessageSendState.Sent || refreshed.kind == MessageKind.Encrypted
+                            ) {
                                 return@withLock false
                             }
                             timeline.sendReadReceipt(ReceiptType.READ, eventId)
@@ -1333,7 +1349,15 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         var hadUnknownOrder = false
         for (scope in scopes) {
             for (type in RECEIPT_TYPES) {
-                val receipt = quietly { room.loadUserReceipt(type, scope, me) } ?: continue
+                val receipt = try {
+                    room.loadUserReceipt(type, scope, me)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Distinguish a lookup failure from an absent receipt so we fail closed instead of moving backwards.
+                    hadUnknownOrder = true
+                    continue
+                } ?: continue
                 if (receipt.eventId == eventId) return TargetedReceiptDecision.AlreadyCovered
                 val receiptIndex = indexByEventId[receipt.eventId]
                 if (targetIndex != null && receiptIndex != null) {

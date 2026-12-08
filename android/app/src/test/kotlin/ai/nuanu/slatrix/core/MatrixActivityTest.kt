@@ -521,6 +521,91 @@ class MatrixActivityTest {
         assertTrue("Private receipt matching receiptEventId clears edit-mention even when public lookup fails with newer client timestamp",
             activity.items.value.none { it.unread })
     }
+
+    // capability: activity.feed
+    @Test fun roomV11RedactionAndBackfillRedactionScrubReactionPreviewsAndEncryptedEditsKeepMentions() = runTest {
+        val roomSummary = RoomSummary("!team:example.org", "Team", false, "", UnreadBadge.Bold, "T", 0)
+        val activity = MatrixActivity("@alex:example.org", backgroundScope) { room, event ->
+            if (room == "!team:example.org" && event == "\$target") ReactedEvent("Secret message") else null
+        }
+        // Live message + reaction quoting it, then live room-v11 RoomRedaction (target in SDK redactedEventId only).
+        activity.listener.onNotification(notification("\$target", "Secret message", at = 1_000u, mention = true), "!team:example.org")
+        activity.listener.onNotification(reaction("\$rx", "👍", at = 2_000u, related = "\$target"), "!team:example.org")
+        activity.items.first { it.size == 2 && it.first().reactedTo == "Secret message" }
+
+        activity.listener.onNotification(
+            item("\$redaction", 3_000u, "@sam:example.org",
+                TimelineEventContent.MessageLike(MessageLikeEventContent.RoomRedaction("\$target", null)),
+                """{"type":"m.room.redaction","content":{"redacts":"${'$'}target"}}""",
+                mention = false, thread = null, direct = false),
+            "!team:example.org",
+        )
+        assertEquals(listOf("!team:example.org \$rx"), activity.items.value.map { it.id })
+        assertEquals("Reaction preview must be scrubbed once its target is redacted", null, activity.items.value.single().reactedTo)
+
+        // Live message + encrypted edit-mention + backfill page marking live message redacted + page 2 missed mention.
+        activity.listener.onNotification(notification("\$live1", "Already seen live", at = 4_000u), "!team:example.org")
+        activity.listener.onNotification(notification("\$to-redact", "Old body", at = 4_500u), "!team:example.org")
+        activity.items.first { it.size == 3 }
+
+        val client = object : Client(NoHandle) {
+            override fun getRoom(roomId: String): Room? = if (roomId != "!team:example.org") null else object : Room(NoHandle) {
+                override fun membership(): Membership = Membership.JOINED
+                override suspend fun member(userId: String): RoomMember =
+                    RoomMember(userId, "Sam", null, null, null, MembershipState.Join, false, PowerLevel.Value(0),
+                        false, uniffi.matrix_sdk.RoomMemberRole.USER, null, false)
+                override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? = null
+                override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent = when (eventId) {
+                    "\$enc-orig" -> object : TimelineEvent(NoHandle) {
+                        override fun eventId(): String = "\$enc-orig"
+                        override fun senderId(): String = "@sam:example.org"
+                        override fun timestamp(): ULong = 5_000u
+                        override fun threadRootEventId(): String = "\$thread1"
+                        override fun content(): TimelineEventContent = TimelineEventContent.MessageLike(
+                            MessageLikeEventContent.RoomMessage(MessageType.Text(TextMessageContent("Before", null)), null))
+                    }
+                    "\$enc-edit" -> object : TimelineEvent(NoHandle) {
+                        override fun eventId(): String = "\$enc-edit"
+                        override fun senderId(): String = "@sam:example.org"
+                        override fun timestamp(): ULong = 6_000u
+                        override fun threadRootEventId(): String? = null
+                        override fun content(): TimelineEventContent = TimelineEventContent.MessageLike(
+                            MessageLikeEventContent.RoomMessage(MessageType.Text(TextMessageContent(
+                                "Hey Alex", FormattedBody(MessageFormat.Html,
+                                    "<a href=\"https://matrix.to/#/@alex:example.org\">Alex</a> check this"),
+                            )), null))
+                    }
+                    else -> throw IllegalStateException("missing $eventId")
+                }
+            }
+        }
+        val pages = mapOf<String?, String>(
+            // Page 1 has only already-known `$live1` + redacted `$to-redact`: initial backfill MUST still fetch page 2!
+            null to """{"next_token":"p2","notifications":[{"room_id":"!team:example.org","read":false,"actions":["notify"],"event":{"event_id":"${'$'}live1","type":"m.room.message","sender":"@sam:example.org","origin_server_ts":4000,"content":{"body":"Already seen live"}}},{"room_id":"!team:example.org","read":false,"actions":["notify"],"event":{"event_id":"${'$'}to-redact","type":"m.room.message","sender":"@sam:example.org","origin_server_ts":4500,"unsigned":{"redacted_because":{"event_id":"${'$'}d1"}},"content":{}}}]}""",
+            "p2" to """{"notifications":[{"room_id":"!team:example.org","read":false,"actions":["notify"],"event":{"event_id":"${'$'}enc-edit","type":"m.room.encrypted","sender":"@sam:example.org","origin_server_ts":6000,"content":{"m.relates_to":{"rel_type":"m.replace","event_id":"${'$'}enc-orig"}}}}]}""",
+        )
+        activity.backfillFromServer(client, listOf(roomSummary)) { token -> pages[token] }
+        assertTrue("Backfill unsigned.redacted_because removes existing copy",
+            activity.items.value.none { it.eventId == "\$to-redact" })
+        val encEdit = activity.items.value.firstOrNull { it.id == "!team:example.org \$enc-edit" }
+        assertTrue("Encrypted edit introducing mention pill must be kept", encEdit != null)
+        assertEquals(ActivityKind.Mention, encEdit?.kind)
+        assertEquals("\$enc-orig", encEdit?.eventId)
+        assertEquals("\$enc-edit", encEdit?.receiptEventId)
+        assertEquals("\$thread1", encEdit?.threadRoot)
+
+        // Same-ms receipt on R1 must not clear distinct reply R2; markThreadRead with cutoff preserves newer reply.
+        val r2 = ActivityItem("!team:example.org \$r2", "!team:example.org", "\$r2", "Team", false,
+            "Sam", "S", 0, "Reply 2", 100L, ActivityKind.ThreadReply, "\$t")
+        assertFalse("Same-ms receipt on R1 must not clear distinct R2", r2.isCoveredByReceipt("\$r1", 100L))
+        assertTrue("Strictly newer receipt clears R2", r2.isCoveredByReceipt("\$r1", 101L))
+        activity.listener.onNotification(notification("\$tr1", "Older", at = 1_000u, thread = "\$t"), "!team:example.org")
+        activity.listener.onNotification(notification("\$tr2", "Newer", at = 2_000u, thread = "\$t"), "!team:example.org")
+        activity.items.first { items -> items.any { it.eventId == "\$tr2" } }
+        activity.markThreadRead("!team:example.org", "\$t", throughTimestamp = 1_000L)
+        assertFalse(activity.items.value.single { it.eventId == "\$tr1" }.unread)
+        assertTrue("Newer thread reply past cutoff stays unread", activity.items.value.single { it.eventId == "\$tr2" }.unread)
+    }
 }
 
 class ActivityWorkspaceTest {

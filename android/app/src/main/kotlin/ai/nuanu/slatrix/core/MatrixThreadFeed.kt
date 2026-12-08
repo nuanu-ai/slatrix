@@ -48,9 +48,14 @@ data class ThreadFeedItem(
     val unread: Boolean,
     /** The root's row, for its thread to show at once; null for an event that shows none. */
     val rootRow: ConversationMessage? = null,
+    /** Immutable snapshot of the latest reply's event ID, so bulk Mark all read only acknowledges displayed replies. */
+    val latestEventId: String? = null,
 ) {
     val lastActivity: Long get() = latest?.timestamp ?: root.timestamp
 }
+
+/** One thread whose unread replies were acknowledged by [MatrixThreadFeed.markAllRead]. */
+data class MarkedThread(val roomId: String, val rootId: String, val eventId: String, val timestamp: Long)
 
 data class ThreadFeedState(val items: List<ThreadFeedItem> = emptyList(), val loading: Boolean = true)
 
@@ -100,11 +105,11 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
     }
 
     /** Sends threaded read receipts for every currently unread thread and clears them locally on success. */
-    suspend fun markAllRead(): List<Triple<String, String, String>> {
+    suspend fun markAllRead(): List<MarkedThread> {
         val targets = mutableState.value.items.mapNotNull { item ->
             if (!item.unread) return@mapNotNull null
-            val eventId = latestEventIds[item.roomId to item.rootId] ?: return@mapNotNull null
-            Triple(item.roomId, item.rootId, eventId)
+            val eventId = item.latestEventId ?: return@mapNotNull null
+            MarkedThread(item.roomId, item.rootId, eventId, item.lastActivity)
         }
         if (targets.isEmpty()) return emptyList()
         val gate = Semaphore(4)
@@ -114,16 +119,16 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
                     async {
                         gate.withPermit {
                             val sent = quietly {
-                                client.getRoom(target.first)?.use { room ->
+                                client.getRoom(target.roomId)?.use { room ->
                                     room.timelineWithConfiguration(TimelineConfiguration(
-                                        focus = TimelineFocus.Thread(target.second),
+                                        focus = TimelineFocus.Thread(target.rootId),
                                         filter = TimelineFilter.All,
                                         internalIdPrefix = null,
                                         dateDividerMode = DateDividerMode.DAILY,
                                         trackReadReceipts = TimelineReadReceiptTracking.DISABLED,
                                         reportUtds = false,
                                     )).use { timeline ->
-                                        timeline.sendReadReceipt(ReceiptType.READ, target.third)
+                                        timeline.sendReadReceipt(ReceiptType.READ, target.eventId)
                                     }
                                     true
                                 } == true
@@ -135,9 +140,9 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
             }
         }
         val touchedRooms = HashSet<String>()
-        for ((roomId, rootId, eventId) in succeeded) {
-            locallyRead[roomId to rootId] = eventId
-            touchedRooms += roomId
+        for (marked in succeeded) {
+            locallyRead[marked.roomId to marked.rootId] = marked.eventId
+            touchedRooms += marked.roomId
         }
         touchedRooms.forEach(::refresh)
         return succeeded
@@ -242,7 +247,8 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
                     rootRow = thread.rootEvent.run {
                         (content as? TimelineItemContent.MsgLike)?.content
                             ?.let { messageRow(eventId, eventId, sender, senderProfile, isOwn, timestamp, it) }
-                    })
+                    },
+                    latestEventId = latest?.eventId)
             }
         } finally {
             threads.forEach { it.destroy() }

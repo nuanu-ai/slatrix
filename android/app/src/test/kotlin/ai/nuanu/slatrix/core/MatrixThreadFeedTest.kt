@@ -186,7 +186,7 @@ class MatrixThreadFeedTest {
         assertEquals(listOf(true, false), feed.state.first { !it.loading }.items.sortedBy { it.rootId }.map { it.unread })
 
         val marked = feed.markAllRead()
-        assertEquals(listOf(Triple("!design:example.org", "\$t1", "\$r1")), marked)
+        assertEquals(listOf(MarkedThread("!design:example.org", "\$t1", "\$r1", 50L)), marked)
         assertEquals(listOf(Triple("\$t1", ReceiptType.READ, "\$r1")), design.sentThreadReceipts)
         assertEquals(true, feed.state.first { it.items.none { item -> item.unread } }.items.none { it.unread })
     }
