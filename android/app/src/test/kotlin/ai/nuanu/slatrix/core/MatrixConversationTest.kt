@@ -1242,6 +1242,42 @@ class MatrixConversationTest {
         conversation.close()
     }
 
+    // capability: thread.read-state
+    @Test fun aThreadWithoutReadableRepliesFromOthersNeverCallsMarkAsRead() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("root", "\$root", "Plan?")))
+        val room = ConversationRoom(timeline)
+        val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root")
+        try {
+            conversation.state.first { it.rows.messages.size == 1 }
+            assertFalse("Root-only thread must not send threaded markAsRead", conversation.markRead("\$root"))
+            assertTrue(timeline.receipts.tryReceive().isFailure)
+
+            timeline.emit(listOf(TimelineDiff.PushBack(
+                conversationItem("mine", "\$mine", "My own reply", sender = "@me:example.org", editable = true),
+            )))
+            conversation.state.first { it.rows.messages.size == 2 }
+            assertFalse("Own-replies-only thread must not send threaded markAsRead", conversation.markRead("\$mine"))
+            assertTrue(timeline.receipts.tryReceive().isFailure)
+
+            val encrypted = TimelineItemContent.MsgLike(MsgLikeContent(
+                MsgLikeKind.UnableToDecrypt(EncryptedMessage.Unknown), null, null, null,
+            ))
+            timeline.emit(listOf(TimelineDiff.PushBack(
+                conversationItem("other", "\$other", "", content = encrypted),
+            )))
+            conversation.state.first { it.rows.messages.last().kind == MessageKind.Encrypted }
+            assertFalse("Undecrypted reply must not send threaded markAsRead", conversation.markRead("\$other"))
+            assertTrue(timeline.receipts.tryReceive().isFailure)
+
+            timeline.emit(listOf(TimelineDiff.Set(2u, conversationItem("other", "\$other", "Looks good"))))
+            conversation.state.first { it.rows.messages.last().kind == MessageKind.Text }
+            assertTrue("Decrypted reply from someone else marks the thread read", conversation.markRead("\$other"))
+            assertEquals(ReceiptType.READ to "\$other", timeline.receipts.receive())
+        } finally {
+            conversation.close()
+        }
+    }
+
     // capability: conversation.jump-to-message
     @Test fun aMessageTheLiveTimelineHoldsOpensLiveAndHighlighted() = runTest {
         val live = ConversationTimeline(listOf(conversationItem("a", "\$a", "Hello"), conversationItem("b", "\$b", "World")))

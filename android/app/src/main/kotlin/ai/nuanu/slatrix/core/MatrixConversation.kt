@@ -1189,8 +1189,16 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** A timeline opened at an older message isn't the newest, and an undecrypted message isn't readable yet. */
     private fun isLatestRemote(eventId: String): Boolean {
         if (!lifetime.isActive || shown?.focused == true) return false
-        val newest = mutableState.value.rows.asReversed().firstOrNull { (it as? ConversationMessage)?.eventId != null } as? ConversationMessage
-        return newest?.eventId == eventId && newest.kind != MessageKind.Encrypted
+        val rows = mutableState.value.rows
+        val newest = rows.asReversed().firstOrNull { (it as? ConversationMessage)?.eventId != null } as? ConversationMessage
+        if (newest?.eventId != eventId || newest.kind == MessageKind.Encrypted) return false
+        val rootId = threadRoot ?: return true
+        // Without a decrypted remote reply from someone else, Matrix's thread markAsRead targets the root and returns 400.
+        return rows.any {
+            it is ConversationMessage && it.eventId != null && it.eventId != rootId &&
+                !it.own && it.senderId != ownUserId &&
+                it.sendState == MessageSendState.Sent && it.kind != MessageKind.Encrypted
+        }
     }
 
     /** True only when an existing message gained a reaction from someone else or a non-own edit. */

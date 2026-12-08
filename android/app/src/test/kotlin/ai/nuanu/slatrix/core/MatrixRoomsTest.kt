@@ -222,6 +222,39 @@ class MatrixRoomsTest {
         rooms.close()
     }
 
+    // capability: home.unread-badges
+    @Test fun nonMessageNotificationsNeverBoldAReadChannelOrInflateDmCounts() = runTest {
+        val threadEdited = TestRoom(roomInfo("!design:example.org", "design").copy(
+            numUnreadMessages = 0u, numUnreadNotifications = 3u, fullyReadEventId = "\$last",
+        ))
+        val editMentioned = TestRoom(roomInfo("!ops:example.org", "ops").copy(
+            numUnreadMessages = 0u, numUnreadNotifications = 1u, numUnreadMentions = 1u,
+        ))
+        val manuallyUnread = TestRoom(roomInfo("!manual:example.org", "manual").copy(
+            numUnreadMessages = 0u, numUnreadNotifications = 1u, isMarkedUnread = true,
+        ))
+        val dm = TestRoom(roomInfo("!sam:example.org", "Sam", direct = true).copy(
+            numUnreadMessages = 1u, numUnreadNotifications = 4u,
+        ))
+        val rooms = MatrixRooms(backgroundScope, RoomsClient(listOf(threadEdited, editMentioned, manuallyUnread, dm)))
+        try {
+            val summaries = rooms.state.first { !it.loading }.rooms.associateBy { it.id }
+            assertEquals("Non-message notifications alone must not bold a read channel",
+                UnreadBadge.None, summaries.getValue("!design:example.org").unread)
+            assertNull("Non-message notifications alone must not set resumeAt",
+                summaries.getValue("!design:example.org").resumeAt)
+            assertEquals("Mentions from edits still count",
+                UnreadBadge.Count("1"), summaries.getValue("!ops:example.org").unread)
+            assertEquals(1L, summaries.getValue("!ops:example.org").mentions)
+            assertEquals("Manual unread mark still bolds the channel",
+                UnreadBadge.Bold, summaries.getValue("!manual:example.org").unread)
+            assertEquals("DM unread badge caps notifications at unread messages",
+                UnreadBadge.Count("1"), summaries.getValue("!sam:example.org").unread)
+        } finally {
+            rooms.close()
+        }
+    }
+
     @Test fun aRoomTransitioningToReadOnSyncEmitsOnReadRooms() = runTest {
         val design = TestRoom(roomInfo("!design:example.org", "design").copy(numUnreadMessages = 3u, numUnreadNotifications = 1u),
             latest = latest(5_000u, "See you", own = false))

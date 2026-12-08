@@ -402,10 +402,13 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
             return
         }
         spaces.remove(info.id)
+        val messages = info.numUnreadMessages.clampedLong()
         val unread = RoomUnread(
             direct = info.isDirect, muted = info.cachedUserDefinedNotificationMode == RoomNotificationMode.MUTE,
-            markedUnread = info.isMarkedUnread, messages = info.numUnreadMessages.clampedLong(),
-            notifications = info.numUnreadNotifications.clampedLong(), mentions = info.numUnreadMentions.clampedLong(),
+            markedUnread = info.isMarkedUnread, messages = messages,
+            // Non-message notifications (such as thread edits) must not bold a read channel or inflate DM counts.
+            notifications = minOf(info.numUnreadNotifications.clampedLong(), messages),
+            mentions = info.numUnreadMentions.clampedLong(),
         )
         val partner = info.heroes.singleOrNull()?.userId?.takeIf { info.isDirect }
         val summary = RoomSummary(
