@@ -27,6 +27,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 
 /**
@@ -116,12 +118,15 @@ internal fun ThreadReplies(thread: MessageThread, onOpen: (() -> Unit)?) {
     Column(Modifier.padding(top = UiMetrics.GapSmall)) {
         HorizontalDivider(color = colors.border)
         Row(Modifier.heightIn(min = UiMetrics.ThreadBar)
+            .semantics { if (thread.unread) stateDescription = "Unread replies" }
             .then(if (onOpen != null) Modifier.clickable(onClickLabel = "View thread", onClick = onOpen) else Modifier),
             horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall), verticalAlignment = Alignment.CenterVertically) {
             thread.lastReplier?.let {
                 LiveAvatar(it, UiMetrics.Facepile, thread.lastReplierAvatarUrl)
             }
+            if (thread.unread) Box(Modifier.size(UiMetrics.GapSmall).background(colors.accent, CircleShape))
             Text("${thread.replies} ${if (thread.replies == 1) "reply" else "replies"}", style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (thread.unread) FontWeight.SemiBold else FontWeight.Normal,
                 color = colors.accent, maxLines = 1)
             thread.lastReplyAt?.let { at ->
                 val now = System.currentTimeMillis()

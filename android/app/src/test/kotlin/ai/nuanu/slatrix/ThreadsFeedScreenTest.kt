@@ -33,7 +33,7 @@ class ThreadsFeedScreenTest {
         compose.setContent {
             SlatrixTheme {
                 ActivityScreen(emptyList(), {}, { opened = it }) { onOpenThread, unreadOnly ->
-                    ThreadsFeed(ThreadFeedState(listOf(thread), loading = false), unreadOnly, onOpenThread)
+                    ThreadsFeed(ThreadFeedState(listOf(thread), loading = false), unreadOnly, onOpenThread = onOpenThread)
                 }
             }
         }
@@ -57,7 +57,7 @@ class ThreadsFeedScreenTest {
         compose.setContent {
             SlatrixTheme {
                 ActivityScreen(emptyList(), {}, {}) { onOpenThread, unreadOnly ->
-                    ThreadsFeed(ThreadFeedState(listOf(unread, read), loading = false), unreadOnly, onOpenThread)
+                    ThreadsFeed(ThreadFeedState(listOf(unread, read), loading = false), unreadOnly, onOpenThread = onOpenThread)
                 }
             }
         }
@@ -71,5 +71,25 @@ class ThreadsFeedScreenTest {
 
         compose.onNodeWithText("Unreads").performClick()
         compose.onNodeWithText("Read thread").assertExists()
+    }
+
+    // capability: threads.feed
+    @Test fun markAllReadShowsOnlyWhenUnreadThreadsExistAndInvokesCallback() {
+        val unread = ThreadFeedItem("!design:example.org", "design", false, "\$a",
+            ThreadFeedMessage("Sam", "S", 0, "Unread thread", 2_000), ThreadFeedMessage("Mira", "M", 1, "New reply", 3_000),
+            replies = 1, unread = true)
+        val read = unread.copy(unread = false)
+        val state = androidx.compose.runtime.mutableStateOf(ThreadFeedState(listOf(read), loading = false))
+        var marked = 0
+        compose.setContent {
+            SlatrixTheme {
+                ThreadsFeed(state.value, onOpenThread = {}, onMarkAllRead = { marked++ })
+            }
+        }
+        compose.onNodeWithText("Mark all read").assertDoesNotExist()
+        compose.runOnIdle { state.value = ThreadFeedState(listOf(unread), loading = false) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Mark all read").performClick()
+        compose.runOnIdle { assertEquals(1, marked) }
     }
 }

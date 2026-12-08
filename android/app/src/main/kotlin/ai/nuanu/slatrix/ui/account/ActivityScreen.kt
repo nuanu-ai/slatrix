@@ -62,6 +62,7 @@ fun ActivityScreen(items: List<ActivityItem>, onOpenItem: (ActivityItem) -> Unit
     mentionRooms: List<RoomSummary> = emptyList(),
     onOpenInvitation: (String) -> Unit = {},
     onOpenRoom: (RoomSummary) -> Unit = {},
+    hasUnreadThreads: Boolean = false,
     threads: @Composable (onOpenThread: (ThreadFeedItem) -> Unit, unreadOnly: Boolean) -> Unit = { _, _ -> }) {
     var filter by rememberSaveable { mutableStateOf(ActivityFilter.All) }
     var unreadOnly by rememberSaveable { mutableStateOf(false) }
@@ -81,14 +82,23 @@ fun ActivityScreen(items: List<ActivityItem>, onOpenItem: (ActivityItem) -> Unit
         }
     }
     // Every room with persisted unread mentions counted by the Activity badge stays listed until its unread mentions are already shown below.
-    val shownMentions = remember(mentionRooms, shown, filter) {
+    val shownMentions = remember(mentionRooms, items, shown, filter) {
+        val latestActivityByRoom = HashMap<String, Long>()
+        for (item in items) {
+            val prev = latestActivityByRoom[item.roomId]
+            if (prev == null || item.timestamp > prev) latestActivityByRoom[item.roomId] = item.timestamp
+        }
         when (filter) {
             ActivityFilter.All, ActivityFilter.Mentions -> mentionRooms
             ActivityFilter.Dms -> mentionRooms.filter { it.direct }
             ActivityFilter.Threads -> emptyList()
         }.filter { room ->
             room.mentions > shown.count { it.roomId == room.id && it.kind == ActivityKind.Mention && it.unread }
-        }
+        }.sortedWith(
+            compareByDescending<RoomSummary> { maxOf(it.latest?.timestamp ?: Long.MIN_VALUE, latestActivityByRoom[it.id] ?: Long.MIN_VALUE) }
+                .thenBy { it.name.lowercase() }
+                .thenBy { it.id },
+        )
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -96,7 +106,9 @@ fun ActivityScreen(items: List<ActivityItem>, onOpenItem: (ActivityItem) -> Unit
             horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall)) {
             // Slack's Unreads narrows any filter to what you haven't opened, so it leads the row.
             ChoiceChip("Unreads", unreadOnly) { unreadOnly = !unreadOnly }
-            ActivityFilter.entries.forEach { ChoiceChip(it.label, it == filter) { filter = it } }
+            ActivityFilter.entries.forEach {
+                ChoiceChip(it.label, it == filter, badge = it == ActivityFilter.Threads && hasUnreadThreads) { filter = it }
+            }
         }
         // Threads lists the threads you're in, as Slack's Threads view does, rather than only the replies that notified you.
         if (filter == ActivityFilter.Threads) threads(onOpenThread, unreadOnly)
@@ -168,10 +180,12 @@ private fun ActivitySummaryRow(initials: String, colorIndex: Int, avatarUrl: Str
 
 /** Material's filter chip: a light accent tint with a check when chosen, an outline when not. */
 @Composable
-internal fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun ChoiceChip(label: String, selected: Boolean, badge: Boolean = false, onClick: () -> Unit) {
     val colors = SlatrixTheme.colors
     FilterChip(selected, onClick, { Text(label, maxLines = 1) },
+        modifier = Modifier.semantics { if (badge) stateDescription = "Unread" },
         leadingIcon = if (selected) {{ Icon(SlackIcons.Check, null, Modifier.size(FilterChipDefaults.IconSize)) }} else null,
+        trailingIcon = if (badge) {{ Box(Modifier.size(UiMetrics.GapSmall).background(colors.accent, CircleShape)) }} else null,
         colors = FilterChipDefaults.filterChipColors(labelColor = colors.textPrimary, selectedContainerColor = colors.accentTint,
             selectedLabelColor = colors.accent, selectedLeadingIconColor = colors.accent),
         border = FilterChipDefaults.filterChipBorder(true, selected, borderColor = colors.borderStrong))

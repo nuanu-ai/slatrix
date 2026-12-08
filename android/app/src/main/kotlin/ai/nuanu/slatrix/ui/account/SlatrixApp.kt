@@ -78,15 +78,18 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import ai.nuanu.slatrix.core.OpenChannel
+import ai.nuanu.slatrix.core.ActivityKind
 import ai.nuanu.slatrix.core.ConversationMessage
 import ai.nuanu.slatrix.core.MatrixActivity
 import ai.nuanu.slatrix.core.ActivityBadge
+import ai.nuanu.slatrix.core.MessageKind
 import ai.nuanu.slatrix.core.RoomUnread
 import ai.nuanu.slatrix.core.inWorkspace
 import ai.nuanu.slatrix.core.readWith
 import ai.nuanu.slatrix.core.MatrixThreadFeed
 import ai.nuanu.slatrix.core.RoomSummary
 import ai.nuanu.slatrix.core.ThreadFeedState
+import ai.nuanu.slatrix.core.ThreadUnreadPolicy
 import ai.nuanu.slatrix.core.WorkspaceMembership
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -98,6 +101,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -250,6 +254,7 @@ internal fun SlatrixApp(
                 }
                 // Opens a message highlighted in its conversation and a thread reply in its thread too: for notifications
                 // and Activity, and next for search results and reply quotes.
+                var openedActivityItemId by remember(userId) { mutableStateOf<String?>(null) }
                 val jump: (RoomSummary, String, String?) -> Unit = remember(workspace, threads) {
                     { room, eventId, threadRoot ->
                         workspace?.jumpTo(room, eventId, threadRoot)
@@ -274,6 +279,15 @@ internal fun SlatrixApp(
                 // Cross-device reads clear stale message alerts (without erasing newer pushes) and keep Activity read.
                 LaunchedEffect(rooms, activity) {
                     val source = rooms ?: return@LaunchedEffect
+                    launch {
+                        val act = activity ?: return@launch
+                        source.connection.collect { conn ->
+                            if (conn == ConnectionState.Connected) {
+                                val known = source.state.first { !it.loading }.rooms
+                                if (known.isNotEmpty()) act.backfillFromServer(source.client, known)
+                            }
+                        }
+                    }
                     launch {
                         source.readRooms.collect { read ->
                             PushNotifications(context).clearMessages(read.roomId, throughTimestamp = read.throughTimestamp)
@@ -350,14 +364,18 @@ internal fun SlatrixApp(
                         LiveWorkspace(listOfNotNull(
                             selected?.let { WorkspaceCover(it.room.id) {
                                 LiveConversation(it, workspace, workspace, jump, rooms, media, saved, setSaved, people, { id, name -> person = id to name },
-                                    activity = activity) { root, row, openedWith, replying ->
+                                    activity = activity, openedActivityItemId = openedActivityItemId) { root, row, openedWith, replying ->
                                     threads?.open(it.room, root, root = row, openedWith = openedWith, replying = replying)
                                 }
                             } },
                             thread?.let { WorkspaceCover("${it.room.id} ${it.threadRoot}") {
                                 LiveConversation(it, threads, workspace, jump, rooms, media, saved, setSaved, people, { id, name -> person = id to name },
-                                    activity = activity,
-                                    onThreadRead = { roomId, rootId, eventId -> activeThreadFeed?.markThreadRead(roomId, rootId, eventId) })
+                                    activity = activity, openedActivityItemId = openedActivityItemId,
+                                    onThreadRead = { roomId, rootId, eventId ->
+                                        activeThreadFeed?.markThreadRead(roomId, rootId, eventId)
+                                        selected?.takeIf { ch -> ch.room.id == roomId && ch.threadRoot == null }
+                                            ?.conversation?.markLocalThreadRead(rootId, eventId)
+                                    })
                             } },
                             WorkspaceCover("you") {
                                 LiveYouScreen(userId, ownName,
@@ -418,7 +436,15 @@ internal fun SlatrixApp(
                         )) {
                             LiveHome(userId, userAvatarUrl, rooms, workspace, search, people, activity, jump, { you = true }, selectedSpaceId, chooseSpace,
                                 { channels = it }, { invitation = it }, { newMessage = true }, { id, name -> person = id to name },
-                                onRoomMarkedRead = { id -> activeThreadFeed?.markRoomRead(id) }, later = {
+                                onSnapshotRoomThreads = { id ->
+                                    activeThreadFeed?.snapshotRoomThreads(id) to
+                                        selected?.takeIf { ch -> ch.room.id == id && ch.threadRoot == null }?.conversation?.snapshotThreads()
+                                },
+                                onRoomMarkedRead = { id, snapshots ->
+                                    activeThreadFeed?.markRoomRead(id, snapshots?.first)
+                                    selected?.takeIf { ch -> ch.room.id == id && ch.threadRoot == null }
+                                        ?.conversation?.markAllLocalThreadsRead(snapshots?.second)
+                                }, later = {
                                     LaterScreen(later, roomList?.value?.rooms.orEmpty(), { item -> rooms?.client?.let { MatrixSaved(it).preview(item) } },
                                         LaterActions({ item -> roomList?.value?.rooms?.firstOrNull { it.id == item.roomId }?.let { room ->
                                             // A saved reply opens in its thread, so it is looked up first.
@@ -427,10 +453,27 @@ internal fun SlatrixApp(
                                             { item, at -> laterSync.remind(item.roomId, item.eventId, at) },
                                             { item -> setSaved(item.roomId, item.eventId, false) }), laterPreviews, laterList)
                                 }) {
-                                LiveActivity(activity, rooms, threads, selectedSpaceId, threadFeed, jump,
+                                LiveActivity(activity, rooms, threads, selectedSpaceId, threadFeed,
+                                    onOpenActivityItem = { item, room ->
+                                        openedActivityItemId = item.id
+                                        jump(room, item.eventId, item.threadRoot)
+                                    },
+                                    openRoomId = selected?.takeIf { it.threadRoot == null }?.room?.id,
+                                    openConversation = selected?.takeIf { it.threadRoot == null }?.conversation,
                                     onInvitation = { invitation = it },
                                     onOpenRoom = { room -> threads?.back(); workspace?.open(room) },
-                                    onThreadsShown = { activeThreadFeed?.refresh() }) { list ->
+                                    onThreadsShown = { activeThreadFeed?.refresh() },
+                                    onMarkAllThreadsRead = {
+                                        laterScope.launch {
+                                            val marked = activeThreadFeed?.markAllRead().orEmpty()
+                                            for (item in marked) {
+                                                PushNotifications(context).clearMessages(item.roomId, throughTimestamp = item.timestamp, threadRoot = item.rootId)
+                                                activity?.markThreadRead(item.roomId, item.rootId, throughTimestamp = item.timestamp)
+                                                selected?.takeIf { ch -> ch.room.id == item.roomId && ch.threadRoot == null }
+                                                    ?.conversation?.markLocalThreadRead(item.rootId, item.eventId, item.timestamp)
+                                            }
+                                        }
+                                    }) { list ->
                                     if (list.map { it.id }.toSet() != threadRooms?.map { it.id }?.toSet()) threadRooms = list
                                 }
                             }
@@ -478,6 +521,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
     jump: (RoomSummary, String, String?) -> Unit, rooms: MatrixRooms?, media: MatrixMedia, saved: List<SavedMessage>,
     onSetSaved: (String, String, Boolean) -> Unit, people: MatrixPeople?, onPerson: (userId: String, name: String?) -> Unit,
     activity: MatrixActivity? = null,
+    openedActivityItemId: String? = null,
     onThreadRead: (roomId: String, rootId: String, eventId: String) -> Unit = { _, _, _ -> },
     /** Opens a thread, with the reply count the opener showed, which only the replies bar does, to read it or to reply. */
     onOpenThread: (root: String, row: ConversationMessage?, openedWith: Int?, replying: Boolean) -> Unit = { _, _, _, _ -> }) {
@@ -501,6 +545,15 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
     val composer = open.composer
     LaunchedEffect(conversation, rooms) { rooms?.refusedChanges?.collect { conversation?.refused(it) } }
     val timeline = conversation?.state?.collectAsState()?.value ?: open.waiting()
+    // Tombstone deleted messages observed in the open timeline so in-flight Activity backfill cannot resurrect them.
+    val deletedEventIds = remember(timeline.rows) {
+        timeline.rows.mapNotNullTo(HashSet()) { row ->
+            (row as? ConversationMessage)?.takeIf { it.kind == MessageKind.Deleted }?.eventId
+        }
+    }
+    LaunchedEffect(activity, open.room.id, deletedEventIds) {
+        if (deletedEventIds.isNotEmpty()) activity?.remove(open.room.id, deletedEventIds)
+    }
     val draft = composer?.state?.collectAsState()?.value ?: ComposerState()
     val scope = rememberCoroutineScope()
     var details by rememberSaveable(open.room.id) { mutableStateOf(false) }
@@ -553,6 +606,9 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
             }, profile, { notice = it }) {
         fun row(root: String) = timeline.rows.firstOrNull { (it as? ConversationMessage)?.eventId == root } as? ConversationMessage
         LaunchedEffect(room.direct, conversation) { conversation?.setDirect(room.direct) }
+        LaunchedEffect(room.unread, room.latest, room.resumeAt, conversation, open.threadRoot) {
+            if (open.threadRoot == null) conversation?.refreshThreadUnread()
+        }
         val messageActions = rememberMessageActions(conversation, composer, main, room)
         LiveChannelScreen(room, timeline, draft, { composer?.edit(it); if (draft.target !is ComposerTarget.Edit) open.typing?.changed(it) }, { composer?.send(); open.typing?.stopped() },
             { owner?.back() }, { conversation?.loadOlder() },
@@ -561,6 +617,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                     if (conversation?.markRead(event) == true) {
                         if (open.threadRoot != null) {
                             PushNotifications(context).clearMessages(open.room.id, threadRoot = open.threadRoot)
+                            activity?.markThreadRead(open.room.id, open.threadRoot)
                             onThreadRead(open.room.id, open.threadRoot, event)
                         } else {
                             PushNotifications(context).clearMessages(open.room.id)
@@ -599,7 +656,31 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
             loadThreadOrigin = { conversation?.threadOrigin(it) }, onSendShown = { conversation?.sendShown() },
             onOpenReplies = { root, replies -> onOpenThread(root, row(root), replies, false) }, replying = open.replying,
             // Slack opens the thread ready to type after Reply in thread.
-            onReplyInThread = { root -> onOpenThread(root, row(root), null, true) })
+            onReplyInThread = { root -> onOpenThread(root, row(root), null, true) },
+            onHighlightSeen = { seenRow ->
+                val eventId = seenRow.eventId
+                if (eventId != null) {
+                    scope.launch {
+                        // Snapshot eligible unread items BEFORE awaiting receipt delivery so later edits stay unread.
+                        val matching = activity?.items?.value.orEmpty().filter {
+                            it.unread && it.roomId == open.room.id && it.eventId == eventId &&
+                                (it.receiptEventId == null || it.id == openedActivityItemId)
+                        }
+                        val tappedEdit = matching.firstOrNull { it.id == openedActivityItemId && it.receiptEventId != null }
+                        if (tappedEdit != null && matching.size == 1) {
+                            activity?.markRead(tappedEdit.id)
+                        } else {
+                            val acked = conversation?.acknowledgeSeen(eventId, seenRow.timestamp) == true
+                            if (acked) {
+                                activity?.markReadIds(matching.mapTo(HashSet()) { it.id })
+                                if (open.threadRoot != null) onThreadRead(open.room.id, open.threadRoot, eventId)
+                            } else if (matching.isNotEmpty() && matching.all { it.kind == ActivityKind.Reaction }) {
+                                activity?.markReadIds(matching.mapTo(HashSet()) { it.id })
+                            }
+                        }
+                    }
+                }
+            })
         }
         }
         forwarding?.let { (message, content) ->
@@ -636,7 +717,10 @@ private fun LiveHome(userId: String, userAvatarUrl: String?, rooms: MatrixRooms?
     people: MatrixPeople?, feed: MatrixActivity?,
     jump: (RoomSummary, String, String?) -> Unit, onYou: () -> Unit,
     selectedSpaceId: String?, onSpace: (String?) -> Unit, onChannels: (ChannelPage) -> Unit, onInvitation: (String) -> Unit, onNewMessage: () -> Unit,
-    onPerson: (userId: String, name: String?) -> Unit, onRoomMarkedRead: (String) -> Unit, later: @Composable () -> Unit,
+    onPerson: (userId: String, name: String?) -> Unit,
+    onSnapshotRoomThreads: (String) -> Pair<Map<String, String>?, Map<String, Pair<String?, Long>>?>,
+    onRoomMarkedRead: (String, Pair<Map<String, String>?, Map<String, Pair<String?, Long>>?>?) -> Unit,
+    later: @Composable () -> Unit,
     activity: @Composable () -> Unit) {
     val state = rooms?.state?.collectAsState()?.value ?: RoomListState()
     val scope = rememberCoroutineScope()
@@ -661,20 +745,22 @@ private fun LiveHome(userId: String, userAvatarUrl: String?, rooms: MatrixRooms?
         onNewMessage = onNewMessage,
         onBrowseChannels = { onChannels(ChannelPage.Browse) }, onCreateChannel = { onChannels(ChannelPage.Create) },
         onMarkUnread = { id, unread ->
+            val snapshots = if (!unread) onSnapshotRoomThreads(id) else null
             (rooms?.setUnread(id, unread) ?: false).also {
                 if (it && !unread) {
                     PushNotifications(context).clear(id)
                     feed?.markRoomRead(id)
-                    onRoomMarkedRead(id)
+                    onRoomMarkedRead(id, snapshots)
                 }
             }
         },
         onMarkAllRead = { ids ->
+            val snapshots = ids.associateWith(onSnapshotRoomThreads)
             (rooms?.markAllRead(ids) ?: ids).also { failed ->
                 (ids - failed.toSet()).forEach { id ->
                     PushNotifications(context).clear(id)
                     feed?.markRoomRead(id)
-                    onRoomMarkedRead(id)
+                    onRoomMarkedRead(id, snapshots[id])
                 }
             }
         },
@@ -710,33 +796,44 @@ private fun LiveHome(userId: String, userAvatarUrl: String?, rooms: MatrixRooms?
 /** Collects Activity here, so a new item recomposes only its tab. An item opens at its message. */
 @Composable
 private fun LiveActivity(activity: MatrixActivity?, rooms: MatrixRooms?, threads: MatrixWorkspace?,
-    selectedSpaceId: String?, threadFeed: ThreadFeedState, jump: (RoomSummary, String, String?) -> Unit,
+    selectedSpaceId: String?, threadFeed: ThreadFeedState, onOpenActivityItem: (ai.nuanu.slatrix.core.ActivityItem, RoomSummary) -> Unit,
+    openRoomId: String?, openConversation: MatrixConversation?,
     onInvitation: (String) -> Unit, onOpenRoom: (RoomSummary) -> Unit, onThreadsShown: () -> Unit,
+    onMarkAllThreadsRead: () -> Unit,
     onThreadRooms: (List<RoomSummary>) -> Unit) {
     val all = activity?.items?.collectAsState()?.value.orEmpty()
     val roomState = rooms?.state?.collectAsState()?.value
     val known = roomState?.rooms.orEmpty()
     val invitations = roomState?.invitations.orEmpty()
+    val openUnreadThreadRoots by remember(openConversation) {
+        openConversation?.state?.map { it.unreadThreadRoots }?.distinctUntilChanged() ?: flowOf(emptySet())
+    }.collectAsState(emptySet())
     fun room(id: String) = known.firstOrNull { it.id == id }
     val inScope = remember(known, selectedSpaceId) { known.filter { WorkspaceMembership.includes(it.direct, it.spaceIds, selectedSpaceId) } }
     val mentionRooms = remember(inScope) { inScope.filter { it.mentions > 0 } }
     val items = remember(all, known, selectedSpaceId) { all.inWorkspace(known, selectedSpaceId).readWith(known) }
+    val hasUnreadThreads = remember(inScope, items, threadFeed.items, openRoomId, openUnreadThreadRoots) {
+        ThreadUnreadPolicy.hasUnreadThreads(inScope, items, threadFeed.items, openRoomId, openUnreadThreadRoots)
+    }
     LaunchedEffect(activity, rooms) {
         val client = rooms?.client ?: return@LaunchedEffect
         val act = activity ?: return@LaunchedEffect
+        val loaded = rooms.state.first { !it.loading }.rooms
+        if (loaded.isNotEmpty()) act.backfillFromServer(client, loaded)
         act.reconcileReceipts(client)
         while (true) {
             kotlinx.coroutines.delay(5_000L)
             if (act.items.value.any { it.unread }) act.reconcileReceipts(client)
         }
     }
-    ActivityScreen(items, { item -> activity?.markRead(item.id); room(item.roomId)?.let { jump(it, item.eventId, item.threadRoot) } },
+    ActivityScreen(items, { item -> room(item.roomId)?.let { onOpenActivityItem(item, it) } },
         { thread -> room(thread.roomId)?.let { threads?.open(it, thread) } },
-        invitations = invitations, mentionRooms = mentionRooms, onOpenInvitation = onInvitation, onOpenRoom = onOpenRoom) { onOpenThread, unreadOnly ->
+        invitations = invitations, mentionRooms = mentionRooms, onOpenInvitation = onInvitation, onOpenRoom = onOpenRoom,
+        hasUnreadThreads = hasUnreadThreads) { onOpenThread, unreadOnly ->
         // Asks for the feed only while the Threads filter shows, and refreshes receipts on each visit to Threads.
         LaunchedEffect(Unit) { onThreadsShown() }
         LaunchedEffect(inScope) { onThreadRooms(inScope) }
-        ThreadsFeed(threadFeed, unreadOnly, onOpenThread)
+        ThreadsFeed(threadFeed, unreadOnly, onMarkAllRead = onMarkAllThreadsRead, onOpenThread = onOpenThread)
     }
 }
 

@@ -3,6 +3,7 @@ package ai.nuanu.slatrix
 import ai.nuanu.slatrix.core.ActivityItem
 import ai.nuanu.slatrix.core.ActivityKind
 import ai.nuanu.slatrix.core.Invitation
+import ai.nuanu.slatrix.core.LatestMessage
 import ai.nuanu.slatrix.core.RoomSummary
 import ai.nuanu.slatrix.core.UnreadBadge
 import ai.nuanu.slatrix.ui.account.ActivityScreen
@@ -186,5 +187,44 @@ class ActivityScreenTest {
             }
         }
         compose.onNodeWithText("1 unread mention").assertExists()
+    }
+
+    // capability: threads.feed
+    @Test fun threadsFilterChipShowsUnreadStateWhenUnreadThreadsExist() {
+        val unread = androidx.compose.runtime.mutableStateOf(false)
+        compose.setContent {
+            SlatrixTheme {
+                ActivityScreen(emptyList(), {}, {}, hasUnreadThreads = unread.value)
+            }
+        }
+        compose.onNodeWithText("Threads").assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+        compose.runOnIdle { unread.value = true }
+        compose.waitForIdle()
+        compose.onNodeWithText("Threads").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread"))
+    }
+
+    // capability: activity.feed
+    @Test fun mentionRoomsSortNewestFirstUsingLatestRoomAndActivityTimestamps() {
+        val alphaOld = RoomSummary("!a:example.org", "alpha", false, "", UnreadBadge.Count("1"), "A", 0,
+            latest = LatestMessage("Old", 1_000L, false), mentions = 1)
+        val zebraNew = RoomSummary("!z:example.org", "zebra", false, "", UnreadBadge.Count("1"), "Z", 1,
+            latest = LatestMessage("Fresh", 5_000L, false), mentions = 1)
+        val middleFromActivity = RoomSummary("!m:example.org", "middle", false, "", UnreadBadge.Count("2"), "M", 2,
+            latest = null, mentions = 2)
+        val middleActivity = ActivityItem("!m:example.org \$e", "!m:example.org", "\$e", "middle", false,
+            "Sam", "S", 0, "Earlier ping", 3_000L, ActivityKind.Mention, null, unread = false)
+        compose.setContent {
+            SlatrixTheme {
+                ActivityScreen(
+                    items = listOf(middleActivity), onOpenItem = {}, onOpenThread = {},
+                    mentionRooms = listOf(alphaOld, middleFromActivity, zebraNew),
+                )
+            }
+        }
+        val zebraTop = compose.onNodeWithText("#zebra").fetchSemanticsNode().boundsInRoot.top
+        val middleTop = compose.onNodeWithText("#middle").fetchSemanticsNode().boundsInRoot.top
+        val alphaTop = compose.onNodeWithText("#alpha").fetchSemanticsNode().boundsInRoot.top
+        assertTrue("#zebra (5000ms) must appear above #middle (3000ms)", zebraTop < middleTop)
+        assertTrue("#middle (3000ms) must appear above #alpha (1000ms)", middleTop < alphaTop)
     }
 }

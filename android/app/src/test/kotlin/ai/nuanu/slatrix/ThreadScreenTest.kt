@@ -5,6 +5,7 @@ import ai.nuanu.slatrix.core.ConversationMessage
 import ai.nuanu.slatrix.core.ConversationState
 import ai.nuanu.slatrix.core.MessageKind
 import ai.nuanu.slatrix.core.MessageSendState
+import ai.nuanu.slatrix.core.MessageThread
 import ai.nuanu.slatrix.core.RoomSummary
 import ai.nuanu.slatrix.core.MatrixThreadFeed
 import ai.nuanu.slatrix.core.MatrixWorkspace
@@ -19,6 +20,8 @@ import android.app.Application
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.assertIsDisplayed
@@ -541,6 +544,64 @@ class ThreadScreenTest {
         }
         compose.waitForIdle()
         compose.onNodeWithText("Reply 31 arrived", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    // capability: message.thread-summary
+    @Test fun anUnreadThreadRepliesBarReportsUnreadSemanticsWithoutChangingRowHeight() {
+        val room = RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0)
+        fun rootMessage(unread: Boolean) = ConversationMessage(
+            "root", "\$root", "@sam:example.org", "Sam", "Ship on Friday?", null, 1_700_000_000_000L,
+            MessageKind.Text, MessageSendState.Sent, false, "S", 0,
+            thread = MessageThread(2, "Mira", 1_700_000_060_000L, unread = unread),
+        )
+        val state = mutableStateOf(ConversationState(listOf(rootMessage(unread = false)), loading = false, hasMore = false))
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {},
+                    onOpenReplies = { _, _ -> })
+            }
+        }
+        compose.waitForIdle()
+        val readRow = compose.onNodeWithText("2 replies")
+        readRow.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+        val readHeight = readRow.getUnclippedBoundsInRoot().let { it.bottom - it.top }
+
+        compose.runOnIdle {
+            state.value = ConversationState(listOf(rootMessage(unread = true)), loading = false, hasMore = false)
+        }
+        compose.waitForIdle()
+        val unreadRow = compose.onNodeWithText("2 replies")
+        unreadRow.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread replies"))
+        val unreadHeight = unreadRow.getUnclippedBoundsInRoot().let { it.bottom - it.top }
+        assertEquals("Unread indicator dot must not change the thread bar's height", readHeight, unreadHeight)
+    }
+
+    // capability: activity.open-item
+    @Test fun jumpingToAHighlightedMessageFiresOnHighlightSeenOnlyOnceDecryptedAndVisible() {
+        val room = RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0)
+        fun msg(kind: MessageKind, body: String) = ConversationMessage(
+            "row-target", "\$target", "@sam:example.org", "Sam", body, null, 2_000L,
+            kind, MessageSendState.Sent, false, "S", 0,
+        )
+        val state = mutableStateOf(ConversationState(
+            rows = listOf(msg(MessageKind.Encrypted, "Waiting for this message")),
+            loading = false, hasMore = false, focused = true, highlight = "\$target", jump = 1,
+        ))
+        val seen = mutableListOf<String>()
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {},
+                    onHighlightSeen = { row -> row.eventId?.let(seen::add) })
+            }
+        }
+        compose.waitForIdle()
+        assertTrue("Undecrypted highlighted message must not fire onHighlightSeen", seen.isEmpty())
+
+        compose.runOnIdle {
+            state.value = state.value.copy(rows = listOf(msg(MessageKind.Text, "Decrypted mention")))
+        }
+        compose.waitForIdle()
+        assertEquals(listOf("\$target"), seen)
     }
 }
 

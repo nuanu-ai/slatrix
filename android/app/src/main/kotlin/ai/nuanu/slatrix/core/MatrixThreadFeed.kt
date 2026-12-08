@@ -4,6 +4,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,7 +14,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.Client
+import org.matrix.rustcomponents.sdk.DateDividerMode
 import org.matrix.rustcomponents.sdk.ProfileDetails
 import org.matrix.rustcomponents.sdk.ReceiptThread
 import org.matrix.rustcomponents.sdk.ReceiptType
@@ -22,8 +26,12 @@ import org.matrix.rustcomponents.sdk.ThreadListEntriesListener
 import org.matrix.rustcomponents.sdk.ThreadListItemEvent
 import org.matrix.rustcomponents.sdk.ThreadListService
 import org.matrix.rustcomponents.sdk.ThreadListUpdate
+import org.matrix.rustcomponents.sdk.TimelineConfiguration
+import org.matrix.rustcomponents.sdk.TimelineFilter
+import org.matrix.rustcomponents.sdk.TimelineFocus
 import org.matrix.rustcomponents.sdk.TimelineItemContent
 import org.matrix.rustcomponents.sdk.UserReceipt
+import uniffi.matrix_sdk_ui.TimelineReadReceiptTracking
 
 data class ThreadFeedMessage(val senderName: String, val initials: String, val colorIndex: Int, val body: String, val timestamp: Long,
     val avatarUrl: String? = null)
@@ -40,9 +48,14 @@ data class ThreadFeedItem(
     val unread: Boolean,
     /** The root's row, for its thread to show at once; null for an event that shows none. */
     val rootRow: ConversationMessage? = null,
+    /** Immutable snapshot of the latest reply's event ID, so bulk Mark all read only acknowledges displayed replies. */
+    val latestEventId: String? = null,
 ) {
     val lastActivity: Long get() = latest?.timestamp ?: root.timestamp
 }
+
+/** One thread whose unread replies were acknowledged by [MatrixThreadFeed.markAllRead]. */
+data class MarkedThread(val roomId: String, val rootId: String, val eventId: String, val timestamp: Long)
 
 data class ThreadFeedState(val items: List<ThreadFeedItem> = emptyList(), val loading: Boolean = true)
 
@@ -57,6 +70,8 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
     /** Latest reply ID read locally before sync echoes the receipt back; clears on any newer reply. */
     private val locallyRead = ConcurrentHashMap<Pair<String, String>, String>()
     private val latestEventIds = ConcurrentHashMap<Pair<String, String>, String>()
+    /** Cached server origin timestamps for receipt target events (`roomId to eventId`). */
+    private val receiptEventTimestamps = ConcurrentHashMap<Pair<String, String>, Long>()
 
     /** Re-reads receipts for [roomId], or every room when null, since thread list updates don't fire on receipts. */
     fun refresh(roomId: String? = null) {
@@ -70,12 +85,67 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
         refresh(roomId)
     }
 
-    /** Clears unread dots for every currently listed thread in [roomId] when the room is marked read. */
-    fun markRoomRead(roomId: String) {
+    /** Snapshots the latest event ID per listed thread in [roomId] before an async room-read call begins. */
+    fun snapshotRoomThreads(roomId: String): Map<String, String> = buildMap {
         for ((key, latestId) in latestEventIds) {
-            if (key.first == roomId) locallyRead[key] = latestId
+            if (key.first == roomId) put(key.second, latestId)
+        }
+    }
+
+    /** Clears unread dots for every currently listed thread in [roomId] when the room is marked read. */
+    fun markRoomRead(roomId: String, snapshot: Map<String, String>? = null) {
+        if (snapshot != null) {
+            for ((rootId, latestId) in snapshot) locallyRead[roomId to rootId] = latestId
+        } else {
+            for ((key, latestId) in latestEventIds) {
+                if (key.first == roomId) locallyRead[key] = latestId
+            }
         }
         refresh(roomId)
+    }
+
+    /** Sends threaded read receipts for every currently unread thread and clears them locally on success. */
+    suspend fun markAllRead(): List<MarkedThread> {
+        val targets = mutableState.value.items.mapNotNull { item ->
+            if (!item.unread) return@mapNotNull null
+            val eventId = item.latestEventId ?: return@mapNotNull null
+            MarkedThread(item.roomId, item.rootId, eventId, item.lastActivity)
+        }
+        if (targets.isEmpty()) return emptyList()
+        val gate = Semaphore(4)
+        val succeeded = withContext(Dispatchers.Default) {
+            coroutineScope {
+                targets.map { target ->
+                    async {
+                        gate.withPermit {
+                            val sent = quietly {
+                                client.getRoom(target.roomId)?.use { room ->
+                                    room.timelineWithConfiguration(TimelineConfiguration(
+                                        focus = TimelineFocus.Thread(target.rootId),
+                                        filter = TimelineFilter.All,
+                                        internalIdPrefix = null,
+                                        dateDividerMode = DateDividerMode.DAILY,
+                                        trackReadReceipts = TimelineReadReceiptTracking.DISABLED,
+                                        reportUtds = false,
+                                    )).use { timeline ->
+                                        timeline.sendReadReceipt(ReceiptType.READ, target.eventId)
+                                    }
+                                    true
+                                } == true
+                            } == true
+                            target.takeIf { sent }
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }
+        val touchedRooms = HashSet<String>()
+        for (marked in succeeded) {
+            locallyRead[marked.roomId to marked.rootId] = marked.eventId
+            touchedRooms += marked.roomId
+        }
+        touchedRooms.forEach(::refresh)
+        return succeeded
     }
 
     init {
@@ -140,44 +210,73 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
     private suspend fun project(summary: RoomSummary, room: Room, list: ThreadListService): List<ThreadFeedItem> {
         val threads = list.items()
         try {
-            // An unthreaded room receipt (from Mark as read or another device) marks threads up to its target event's timestamp read too.
-            val unthreadedRead = loadReceipt(room, ReceiptThread.Unthreaded)
-            val unthreadedAt = unthreadedRead?.let { receiptTime(room, it) }
+            val attempted = HashSet<String>()
+            suspend fun resolveReceipts(thread: ReceiptThread): Pair<List<String>, List<Long>> {
+                val ids = ArrayList<String>(2)
+                val times = ArrayList<Long>(2)
+                for (type in RECEIPT_TYPES) {
+                    val receipt = loadReceipt(room, type, thread) ?: continue
+                    ids += receipt.eventId
+                    resolvedTimestamp(summary.id, room, receipt.eventId, attempted)?.let(times::add)
+                }
+                return ids to times
+            }
+            // An unthreaded room receipt (from Mark as read or another device) marks threads up to its target event's server timestamp read too.
+            val (unthreadedIds, unthreadedTimes) = resolveReceipts(ReceiptThread.Unthreaded)
             return threads.mapNotNull { thread ->
                 val latest = thread.latestEvent
-                val threadRead = loadReceipt(room, ReceiptThread.Thread(thread.rootEvent.eventId))
-                if (!thread.rootEvent.isOwn && latest?.isOwn != true && threadRead == null) return@mapNotNull null
+                val (threadIds, threadTimes) = resolveReceipts(ReceiptThread.Thread(thread.rootEvent.eventId))
+                if (!thread.rootEvent.isOwn && latest?.isOwn != true && threadIds.isEmpty()) return@mapNotNull null
                 val key = summary.id to thread.rootEvent.eventId
                 if (latest != null) latestEventIds[key] = latest.eventId
-                val readLocally = latest != null && locallyRead[key] == latest.eventId
-                val coveredByThread = latest != null && threadRead != null &&
-                    (threadRead.eventId == latest.eventId || (receiptTime(room, threadRead) ?: 0u) >= latest.timestamp)
-                val coveredByRoom = latest != null && unthreadedRead != null &&
-                    (unthreadedRead.eventId == latest.eventId || (unthreadedAt ?: 0u) >= latest.timestamp)
+                val unread = if (latest == null || latest.isOwn) false else {
+                    val latestTs = latest.timestamp.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+                    ThreadUnreadPolicy.isSummaryUnread(
+                        lastReplySenderId = latest.sender,
+                        lastReplyAt = latestTs,
+                        lastReplyEventId = latest.eventId,
+                        ownUserId = userId,
+                        receiptEventIds = (unthreadedIds + threadIds).toSet(),
+                        receiptTimestampsMs = unthreadedTimes + threadTimes,
+                        locallyReadEventId = locallyRead[key],
+                    )
+                }
                 ThreadFeedItem(summary.id, summary.name, summary.direct, thread.rootEvent.eventId, message(thread.rootEvent),
                     latest?.let(::message), thread.numReplies.toInt(),
-                    unread = latest != null && !latest.isOwn && !readLocally && !coveredByThread && !coveredByRoom,
+                    unread = unread,
                     rootRow = thread.rootEvent.run {
                         (content as? TimelineItemContent.MsgLike)?.content
                             ?.let { messageRow(eventId, eventId, sender, senderProfile, isOwn, timestamp, it) }
-                    })
+                    },
+                    latestEventId = latest?.eventId)
             }
         } finally {
             threads.forEach { it.destroy() }
         }
     }
 
-    private suspend fun loadReceipt(room: Room, thread: ReceiptThread): UserReceipt? = try {
-        room.loadUserReceipt(ReceiptType.READ, thread, userId)
+    private suspend fun loadReceipt(room: Room, type: ReceiptType, thread: ReceiptThread): UserReceipt? = try {
+        room.loadUserReceipt(type, thread, userId)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
         null
     }
 
-    /** Prefers the receipt target event's own timestamp over the client time the receipt was sent. */
-    private suspend fun receiptTime(room: Room, receipt: UserReceipt): ULong? =
-        quietly { room.loadOrFetchEvent(receipt.eventId).use { it.timestamp() } } ?: receipt.receipt.timestamp
+    /** Resolves a receipt target event's server origin timestamp; never falls back to client receipt wall-clock time. */
+    private suspend fun resolvedTimestamp(roomId: String, room: Room, eventId: String, attempted: MutableSet<String>): Long? {
+        val cacheKey = roomId to eventId
+        receiptEventTimestamps[cacheKey]?.let { return it }
+        if (!attempted.add(eventId)) return null
+        val ts = quietly { room.loadOrFetchEvent(eventId).use { it.timestamp() } }
+            ?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong() ?: return null
+        receiptEventTimestamps[cacheKey] = ts
+        return ts
+    }
+
+    private companion object {
+        val RECEIPT_TYPES = listOf(ReceiptType.READ, ReceiptType.READ_PRIVATE)
+    }
 
     private fun message(event: ThreadListItemEvent): ThreadFeedMessage {
         val profile = event.senderProfile as? ProfileDetails.Ready

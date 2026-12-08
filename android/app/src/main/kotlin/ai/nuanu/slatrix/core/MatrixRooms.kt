@@ -101,6 +101,7 @@ data class RoomSummary(
     val typing: Boolean = false,
     /** Unread mentions, which Activity's badge counts. */
     val mentions: Long = 0,
+    val muted: Boolean = false,
 )
 
 /** A room's newest event; [body] is null when there is nothing to preview, such as a membership change. */
@@ -402,15 +403,18 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
             return
         }
         spaces.remove(info.id)
+        val messages = info.numUnreadMessages.clampedLong()
         val unread = RoomUnread(
             direct = info.isDirect, muted = info.cachedUserDefinedNotificationMode == RoomNotificationMode.MUTE,
-            markedUnread = info.isMarkedUnread, messages = info.numUnreadMessages.clampedLong(),
-            notifications = info.numUnreadNotifications.clampedLong(), mentions = info.numUnreadMentions.clampedLong(),
+            markedUnread = info.isMarkedUnread, messages = messages,
+            // Non-message notifications (such as thread edits) must not bold a read channel or inflate DM counts.
+            notifications = minOf(info.numUnreadNotifications.clampedLong(), messages),
+            mentions = info.numUnreadMentions.clampedLong(),
         )
         val partner = info.heroes.singleOrNull()?.userId?.takeIf { info.isDirect }
         val summary = RoomSummary(
             id = info.id, name = name, direct = info.isDirect, topic = info.topic.orEmpty(),
-            unread = UnreadBadge.forRoom(unread), mentions = unread.mentions,
+            unread = UnreadBadge.forRoom(unread), mentions = unread.mentions, muted = unread.muted,
             initials = AvatarPlaceholder.initials(name), colorIndex = AvatarPlaceholder.colorIndex(name),
             spaceIds = ancestors(info.id),
             latest = followed[info.id]?.let { latest(it.room) },

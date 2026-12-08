@@ -2,6 +2,7 @@ package ai.nuanu.slatrix.core
 
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
@@ -50,7 +51,9 @@ import org.matrix.rustcomponents.sdk.MsgLikeContent
 import org.matrix.rustcomponents.sdk.MsgLikeKind
 import org.matrix.rustcomponents.sdk.ProfileDetails
 import org.matrix.rustcomponents.sdk.QueueWedgeError
+import org.matrix.rustcomponents.sdk.ReceiptThread
 import org.matrix.rustcomponents.sdk.ReceiptType
+import org.matrix.rustcomponents.sdk.UserReceipt
 import org.matrix.rustcomponents.sdk.RefusedChange
 import org.matrix.rustcomponents.sdk.RefusedChangeKind
 import org.matrix.rustcomponents.sdk.SendTarget
@@ -152,7 +155,15 @@ data class ReplyPreview(val eventId: String, val state: State, val senderName: S
 data class ThreadOrigin(val rootId: String, val preview: String)
 
 /** Slack's "N replies" line under a thread's root. */
-data class MessageThread(val replies: Int, val lastReplier: String?, val lastReplyAt: Long?, val lastReplierAvatarUrl: String? = null)
+data class MessageThread(
+    val replies: Int,
+    val lastReplier: String?,
+    val lastReplyAt: Long?,
+    val lastReplierAvatarUrl: String? = null,
+    val lastReplySenderId: String? = null,
+    val lastReplyEventId: String? = null,
+    val unread: Boolean = false,
+)
 
 data class ConversationState(
     val rows: List<ConversationRow> = emptyList(),
@@ -193,6 +204,8 @@ data class ConversationState(
     val seekingTarget: Boolean = false,
     /** True while showing only cached or root-preview rows before the timeline's first live batch arrives. */
     val preview: Boolean = false,
+    /** Roots of threads in this open channel whose latest reply from someone else is unread. */
+    val unreadThreadRoots: Set<String> = emptySet(),
 )
 
 /** Whether [message] joins [previous] under one avatar and name; the rule's cases are in spec/message-grouping.json. */
@@ -235,6 +248,7 @@ internal fun opening(root: ConversationMessage?, error: String? = null, openedWi
         replies = ThreadRepliesLine.count(false, emptyList(), root?.thread?.replies, openedWith), preview = rows.isNotEmpty())
 }
 private const val NOTICE_MILLIS = 4_000L
+private val RECEIPT_TYPES = listOf(ReceiptType.READ, ReceiptType.READ_PRIVATE)
 /** Requests in a row for one reply's parent before its quote says it is unavailable. */
 private const val QUOTE_ATTEMPTS = 2
 
@@ -326,12 +340,24 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * none at all. A thread's own line never reads it.
      */
     @Volatile private var serverThreads = emptyMap<String, MessageThread>()
+    private var unreadThreadRoots: Set<String> = emptySet()
+    private val threadUnreadGeneration = AtomicLong()
+    private var threadScanJob: Job? = null
+    private var lastScannedThreads: Map<String, ThreadCandidate>? = null
+    private val localReadThreads = ConcurrentHashMap<String, Pair<String?, Long>>()
+    private val receiptEventTimestamps = ConcurrentHashMap<String, Long>()
+
+    private data class ThreadCandidate(val senderId: String, val lastReplyAt: Long, val lastReplyEventId: String?)
 
     private sealed interface Update {
         data class Batch(val source: Source, val diff: List<TimelineDiff>) : Update
         class CaughtUp(val done: CompletableDeferred<Unit>) : Update
         /** A request for the parent of [replyId] ended, the [attempt]th in a row. */
         class Asked(val source: Source, val replyId: String, val attempt: Int) : Update
+        data class ThreadUnread(val generation: Long, val roots: Set<String>) : Update
+        data class LocalThreadRead(val rootId: String, val eventId: String?, val atMs: Long?) : Update
+        data class LocalRoomThreadsRead(val snapshot: Map<String, Pair<String?, Long>>?) : Update
+        data object RefreshThreadUnread : Update
     }
 
     private inner class Source(val timeline: Timeline, val focused: Boolean) {
@@ -387,6 +413,69 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 if (update is Update.CaughtUp) { update.done.complete(Unit); continue }
                 if (update is Update.Asked) {
                     if (update.source === shown || update.source === pending) update.source.asked(update.replyId, update.attempt)
+                    continue
+                }
+                if (update is Update.ThreadUnread) {
+                    if (update.generation == threadUnreadGeneration.get() && update.roots != unreadThreadRoots) {
+                        unreadThreadRoots = update.roots
+                        shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                    }
+                    continue
+                }
+                if (update is Update.LocalThreadRead) {
+                    val wasScanning = threadScanJob?.isActive == true
+                    val currentThread = (mutableState.value.rows.firstOrNull { (it as? ConversationMessage)?.eventId == update.rootId }
+                        as? ConversationMessage)?.shownThread
+                    val coversLatest = update.eventId == null || currentThread == null ||
+                        update.eventId == currentThread.lastReplyEventId ||
+                        (update.atMs != null && currentThread.lastReplyAt != null && update.atMs > currentThread.lastReplyAt)
+                    if (coversLatest) {
+                        threadUnreadGeneration.incrementAndGet()
+                        threadScanJob?.cancel()
+                        threadScanJob = null
+                        val resolvedAt = update.atMs ?: currentThread?.lastReplyAt ?: 0L
+                        localReadThreads[update.rootId] = update.eventId to resolvedAt
+                        if (wasScanning) lastScannedThreads = null
+                        if (update.rootId in unreadThreadRoots) {
+                            unreadThreadRoots = unreadThreadRoots - update.rootId
+                            shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                        } else if (wasScanning) {
+                            shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                        }
+                    }
+                    continue
+                }
+                if (update is Update.LocalRoomThreadsRead) {
+                    val wasScanning = threadScanJob?.isActive == true
+                    val entries = update.snapshot ?: snapshotThreads()
+                    val coveredRoots = HashSet<String>()
+                    for ((rootId, pair) in entries) {
+                        localReadThreads[rootId] = pair
+                        val currentThread = (mutableState.value.rows.firstOrNull { (it as? ConversationMessage)?.eventId == rootId }
+                            as? ConversationMessage)?.shownThread
+                        val coversLatest = pair.first == null || currentThread == null ||
+                            pair.first == currentThread.lastReplyEventId ||
+                            (currentThread.lastReplyAt != null && pair.second > currentThread.lastReplyAt)
+                        if (coversLatest) coveredRoots += rootId
+                    }
+                    if (coveredRoots.isNotEmpty() || wasScanning) {
+                        threadUnreadGeneration.incrementAndGet()
+                        threadScanJob?.cancel()
+                        threadScanJob = null
+                        if (wasScanning) lastScannedThreads = null
+                        val nextUnread = unreadThreadRoots - coveredRoots
+                        if (nextUnread != unreadThreadRoots || wasScanning) {
+                            unreadThreadRoots = nextUnread
+                            shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+                        }
+                    }
+                    continue
+                }
+                if (update is Update.RefreshThreadUnread) {
+                    if (threadRoot == null && view == ConversationView.Timeline) {
+                        lastScannedThreads = null
+                        scheduleThreadUnreadScan(extractThreadCandidates(mutableState.value.rows), force = true)
+                    }
                     continue
                 }
                 val (source, batch) = update as Update.Batch
@@ -467,7 +556,11 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         focused = source.focused, highlight = foundHighlight, firstUnread = unread,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
                         seekingTarget = stillSeeking,
+                        unreadThreadRoots = unreadThreadRoots,
                     ).counted()
+                }
+                if (threadRoot == null && view == ConversationView.Timeline) {
+                    scheduleThreadUnreadScan(extractThreadCandidates(nextRows), force = false)
                 }
                 if (threadRoot != null && view == ConversationView.Timeline && !initialThreadPaged && mutableState.value.hasMore) {
                     if (seekTarget != null) {
@@ -1140,6 +1233,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             state.copy(rows = updatedRows, highlight = null, startsAtUnread = false, seekingTarget = false).counted()
         }
         if (needsReset) operations.launch { readLock.withLock { heldUnread = false; lastRead = null } }
+        if (threadRoot == null && view == ConversationView.Timeline) updates.trySend(Update.RefreshThreadUnread)
         operations.launch {
             val direct = quietly { room.isDirect() } ?: return@launch
             if (direct != lastSdkDirect || direct != isDirect) {
@@ -1186,11 +1280,114 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         return try { task.await() } finally { task.cancel() }
     }
 
+    /**
+     * Sends a forward-only targeted `ReceiptType.READ` for a visible, decrypted message (e.g. jumped to from Activity,
+     * including focused or mid-scroll timelines). Returns true if already covered on the server or sent successfully,
+     * and false if blocked by guards, undecrypted state, edit-mention, unknown existing receipt order, or network error.
+     */
+    suspend fun acknowledgeSeen(eventId: String, timestampMs: Long? = null, isEditMention: Boolean = false): Boolean {
+        if (!lifetime.isActive || isEditMention) return false
+        if (threadRoot != null && eventId == threadRoot) return false
+        val task = operations.async {
+            readLock.withLock {
+                try {
+                    val timeline = timeline()
+                    caughtUp()
+                    if (!lifetime.isActive || heldUnread) return@withLock false
+                    val rows = mutableState.value.rows
+                    val row = rows.firstOrNull { (it as? ConversationMessage)?.eventId == eventId } as? ConversationMessage
+                        ?: return@withLock false
+                    // Skip own messages: the SDK redirects public receipts on own events to the preceding remote event,
+                    // which could be an undecrypted message or the thread root.
+                    if (row.own || row.senderId == ownUserId) return@withLock false
+                    if (row.sendState != MessageSendState.Sent || row.kind == MessageKind.Encrypted) return@withLock false
+                    val itemMs = timestampMs ?: row.timestamp
+                    when (decideTargetedReceipt(eventId, itemMs, rows)) {
+                        TargetedReceiptDecision.AlreadyCovered -> true
+                        TargetedReceiptDecision.UnknownOrder -> false
+                        TargetedReceiptDecision.Send -> {
+                            currentCoroutineContext().ensureActive()
+                            if (!lifetime.isActive || heldUnread) return@withLock false
+                            val refreshed = mutableState.value.rows.firstOrNull { (it as? ConversationMessage)?.eventId == eventId }
+                                as? ConversationMessage ?: return@withLock false
+                            if (refreshed.own || refreshed.senderId == ownUserId ||
+                                refreshed.sendState != MessageSendState.Sent || refreshed.kind == MessageKind.Encrypted
+                            ) {
+                                return@withLock false
+                            }
+                            timeline.sendReadReceipt(ReceiptType.READ, eventId)
+                            true
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+        return try { task.await() } finally { task.cancel() }
+    }
+
+    private enum class TargetedReceiptDecision { Send, AlreadyCovered, UnknownOrder }
+
+    private suspend fun decideTargetedReceipt(eventId: String, itemMs: Long, rows: List<ConversationRow>): TargetedReceiptDecision {
+        val me = ownUserId
+        val indexByEventId = HashMap<String, Int>()
+        var order = 0
+        for (row in rows) {
+            val id = (row as? ConversationMessage)?.eventId ?: continue
+            indexByEventId[id] = order++
+        }
+        val targetIndex = indexByEventId[eventId]
+        val scopes = if (threadRoot != null) {
+            listOf(ReceiptThread.Unthreaded, ReceiptThread.Thread(threadRoot))
+        } else {
+            listOf(ReceiptThread.Unthreaded, ReceiptThread.Main)
+        }
+        val attempted = HashSet<String>()
+        var hadUnknownOrder = false
+        for (scope in scopes) {
+            for (type in RECEIPT_TYPES) {
+                val receipt = try {
+                    room.loadUserReceipt(type, scope, me)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Distinguish a lookup failure from an absent receipt so we fail closed instead of moving backwards.
+                    hadUnknownOrder = true
+                    continue
+                } ?: continue
+                if (receipt.eventId == eventId) return TargetedReceiptDecision.AlreadyCovered
+                val receiptIndex = indexByEventId[receipt.eventId]
+                if (targetIndex != null && receiptIndex != null) {
+                    if (receiptIndex >= targetIndex) return TargetedReceiptDecision.AlreadyCovered
+                    continue
+                }
+                val ts = resolvedReceiptTimestamp(receipt.eventId, attempted)
+                if (ts == null) {
+                    hadUnknownOrder = true
+                    continue
+                }
+                if (ts >= itemMs) return TargetedReceiptDecision.AlreadyCovered
+            }
+        }
+        return if (hadUnknownOrder) TargetedReceiptDecision.UnknownOrder else TargetedReceiptDecision.Send
+    }
+
     /** A timeline opened at an older message isn't the newest, and an undecrypted message isn't readable yet. */
     private fun isLatestRemote(eventId: String): Boolean {
         if (!lifetime.isActive || shown?.focused == true) return false
-        val newest = mutableState.value.rows.asReversed().firstOrNull { (it as? ConversationMessage)?.eventId != null } as? ConversationMessage
-        return newest?.eventId == eventId && newest.kind != MessageKind.Encrypted
+        val rows = mutableState.value.rows
+        val newest = rows.asReversed().firstOrNull { (it as? ConversationMessage)?.eventId != null } as? ConversationMessage
+        if (newest?.eventId != eventId || newest.kind == MessageKind.Encrypted) return false
+        val rootId = threadRoot ?: return true
+        // Without a decrypted remote reply from someone else, Matrix's thread markAsRead targets the root and returns 400.
+        return rows.any {
+            it is ConversationMessage && it.eventId != null && it.eventId != rootId &&
+                !it.own && it.senderId != ownUserId &&
+                it.sendState == MessageSendState.Sent && it.kind != MessageKind.Encrypted
+        }
     }
 
     /** True only when an existing message gained a reaction from someone else or a non-own edit. */
@@ -1220,6 +1417,112 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         return false
     }
 
+    /** Snapshots each visible thread root's latest reply metadata before an async mark-room-read starts. */
+    fun snapshotThreads(): Map<String, Pair<String?, Long>> = buildMap {
+        for (row in mutableState.value.rows) {
+            val message = row as? ConversationMessage ?: continue
+            val rootId = message.eventId ?: continue
+            val thread = message.shownThread ?: continue
+            val at = thread.lastReplyAt ?: continue
+            put(rootId, thread.lastReplyEventId to at)
+        }
+    }
+
+    /** Clears [rootId]'s unread indicator in this channel immediately after the thread is marked read. */
+    fun markLocalThreadRead(rootId: String, eventId: String? = null, atMs: Long? = null) {
+        if (!lifetime.isActive || threadRoot != null) return
+        updates.trySend(Update.LocalThreadRead(rootId, eventId, atMs))
+    }
+
+    /** Clears unread indicators for snapshotted threads in this channel when the room is marked read. */
+    fun markAllLocalThreadsRead(snapshot: Map<String, Pair<String?, Long>>? = null) {
+        if (!lifetime.isActive || threadRoot != null) return
+        updates.trySend(Update.LocalRoomThreadsRead(snapshot))
+    }
+
+    /** Re-checks server read receipts for this channel's thread summaries (e.g. after cross-device reads). */
+    fun refreshThreadUnread() {
+        if (!lifetime.isActive || threadRoot != null || view != ConversationView.Timeline) return
+        updates.trySend(Update.RefreshThreadUnread)
+    }
+
+    private fun extractThreadCandidates(rows: List<ConversationRow>): Map<String, ThreadCandidate> = buildMap {
+        for (row in rows) {
+            val message = row as? ConversationMessage ?: continue
+            val rootId = message.eventId ?: continue
+            val thread = message.shownThread ?: continue
+            val at = thread.lastReplyAt ?: continue
+            val sender = thread.lastReplySenderId ?: continue
+            put(rootId, ThreadCandidate(sender, at, thread.lastReplyEventId))
+        }
+    }
+
+    private fun scheduleThreadUnreadScan(candidates: Map<String, ThreadCandidate>, force: Boolean) {
+        if (!force && candidates == lastScannedThreads) return
+        lastScannedThreads = candidates
+        val relevant = candidates.filterValues { it.senderId != ownUserId }
+        if (relevant.isEmpty()) {
+            threadUnreadGeneration.incrementAndGet()
+            threadScanJob?.cancel()
+            threadScanJob = null
+            if (unreadThreadRoots.isNotEmpty()) {
+                unreadThreadRoots = emptySet()
+                shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+            }
+            return
+        }
+        val gen = threadUnreadGeneration.incrementAndGet()
+        threadScanJob?.cancel()
+        threadScanJob = operations.launch(work) {
+            val unread = computeUnreadThreadRoots(relevant)
+            currentCoroutineContext().ensureActive()
+            updates.trySend(Update.ThreadUnread(gen, unread))
+        }
+    }
+
+    private suspend fun computeUnreadThreadRoots(candidates: Map<String, ThreadCandidate>): Set<String> {
+        val me = ownUserId
+        val attempted = HashSet<String>()
+        suspend fun loadReceipts(thread: ReceiptThread): Pair<List<String>, List<Long>> {
+            val ids = ArrayList<String>(2)
+            val times = ArrayList<Long>(2)
+            for (type in RECEIPT_TYPES) {
+                val receipt = quietly { room.loadUserReceipt(type, thread, me) } ?: continue
+                ids += receipt.eventId
+                resolvedReceiptTimestamp(receipt.eventId, attempted)?.let(times::add)
+            }
+            return ids to times
+        }
+        val (unthreadedIds, unthreadedTimes) = loadReceipts(ReceiptThread.Unthreaded)
+        val unread = HashSet<String>()
+        for ((rootId, candidate) in candidates) {
+            currentCoroutineContext().ensureActive()
+            val local = localReadThreads[rootId]
+            if (!ThreadUnreadPolicy.isSummaryUnread(
+                    candidate.senderId, candidate.lastReplyAt, candidate.lastReplyEventId, me,
+                    unthreadedIds.toSet(), unthreadedTimes, local?.first, local?.second,
+                )
+            ) continue
+            val (threadIds, threadTimes) = loadReceipts(ReceiptThread.Thread(rootId))
+            if (ThreadUnreadPolicy.isSummaryUnread(
+                    candidate.senderId, candidate.lastReplyAt, candidate.lastReplyEventId, me,
+                    (unthreadedIds + threadIds).toSet(), unthreadedTimes + threadTimes, local?.first, local?.second,
+                )
+            ) unread += rootId
+        }
+        return unread
+    }
+
+    /** Resolves a receipt target event's server origin timestamp; never falls back to client receipt wall-clock time. */
+    private suspend fun resolvedReceiptTimestamp(eventId: String, attempted: MutableSet<String>): Long? {
+        receiptEventTimestamps[eventId]?.let { return it }
+        if (!attempted.add(eventId)) return null
+        val ts = quietly { room.loadOrFetchEvent(eventId).use { it.timestamp() } }
+            ?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong() ?: return null
+        receiptEventTimestamps[eventId] = ts
+        return ts
+    }
+
     suspend fun close() { lifetime.cancelAndJoin() }
 
     private fun Source.apply(diff: TimelineDiff) = items.applyDiff(diff) { row(it) }
@@ -1232,9 +1535,14 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             serverThreads = try {
                 items.associate { thread ->
                     val latest = thread.latestEvent
-                    thread.rootEvent.eventId to MessageThread(thread.numReplies.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt(),
-                        latest?.let { it.senderProfile.nameOf(it.sender) }, latest?.timestamp?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong(),
-                        (latest?.senderProfile as? ProfileDetails.Ready)?.avatarUrl)
+                    thread.rootEvent.eventId to MessageThread(
+                        replies = thread.numReplies.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt(),
+                        lastReplier = latest?.let { it.senderProfile.nameOf(it.sender) },
+                        lastReplyAt = latest?.timestamp?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong(),
+                        lastReplierAvatarUrl = (latest?.senderProfile as? ProfileDetails.Ready)?.avatarUrl,
+                        lastReplySenderId = latest?.sender,
+                        lastReplyEventId = latest?.eventId,
+                    )
                 }
             } finally {
                 items.forEach { it.destroy() }
@@ -1278,13 +1586,17 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             divider = null
             val grouped = previous?.let { groupsUnder(it, row) } == true
             val seen = !readers[row.id].isNullOrEmpty()
-            val listed = row.eventId?.let(serverThreads::get)
+            val rootId = row.eventId
+            val threadUnread = rootId != null && rootId in unreadThreadRoots
+            val listed = rootId?.let(serverThreads::get)?.let { if (it.unread == threadUnread) it else it.copy(unread = threadUnread) }
+            val ownThread = row.thread?.let { if (it.unread == threadUnread) it else it.copy(unread = threadUnread) }
             // A quote never stays blank: one the SDK stopped loading says it is unavailable, as on the Mac.
             val quote = row.replyTo?.takeIf { it.state == ReplyPreview.State.Loading && row.eventId in unanswered }
                 ?.copy(state = ReplyPreview.State.Unavailable) ?: row.replyTo
             // Stored back, so an unchanged row stays the same object in the next batch.
-            val current = if (row.grouped == grouped && row.seen == seen && row.listedThread == listed && row.replyTo == quote) row
-                else row.copy(grouped = grouped, seen = seen, listedThread = listed, replyTo = quote).also { items[index] = it }
+            val current = if (row.grouped == grouped && row.seen == seen && row.thread == ownThread &&
+                row.listedThread == listed && row.replyTo == quote) row
+                else row.copy(grouped = grouped, seen = seen, thread = ownThread, listedThread = listed, replyTo = quote).also { items[index] = it }
             rows.add(current)
             previous = current
         }
@@ -1416,8 +1728,14 @@ internal fun messageRow(id: String, eventId: String?, sender: String, profile: P
         edited = (content.kind as? MsgLikeKind.Message)?.content?.isEdited == true,
         thread = content.threadSummary?.let { summary ->
             val latest = summary.latestEvent() as? EmbeddedEventDetails.Ready
-            MessageThread(summary.numReplies().int, latest?.let { it.senderProfile.nameOf(it.sender) }, latest?.timestamp?.long,
-                (latest?.senderProfile as? ProfileDetails.Ready)?.avatarUrl)
+            MessageThread(
+                replies = summary.numReplies().int,
+                lastReplier = latest?.let { it.senderProfile.nameOf(it.sender) },
+                lastReplyAt = latest?.timestamp?.long,
+                lastReplierAvatarUrl = (latest?.senderProfile as? ProfileDetails.Ready)?.avatarUrl,
+                lastReplySenderId = latest?.sender,
+                lastReplyEventId = (latest?.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId,
+            )
         },
         attachment = shown.attachment?.let { if (own) it.copy(own = true) else it },
         avatarUrl = (profile as? ProfileDetails.Ready)?.avatarUrl)
