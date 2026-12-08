@@ -2078,7 +2078,8 @@ struct RootView: View {
         sidebarDrawer = drawer
     }
     private func selectRoom(
-        _ id: String, record: Bool, eventID: String? = nil, thread: ChatMessage? = nil, openedWith: Int? = nil,
+        _ id: String, record: Bool, eventID: String? = nil, thread: ChatMessage? = nil,
+        threadRootHint: String? = nil, openedWith: Int? = nil,
         keepPendingNotification: Bool = false, restoringReply: MessageReplyTarget? = nil
     ) {
         sidebarDrawer = false
@@ -2214,9 +2215,22 @@ struct RootView: View {
                     }
                 }
                 // A jump to a thread reply opens its thread beside the conversation, as Slack does.
-                let replyRoot = replyRootID.flatMap { root in
+                let resolvedRootID = replyRootID ?? threadRootHint
+                var replyRoot = resolvedRootID.flatMap { root in
                     matrix.messages.first { !$0.isSystem && $0.eventID == root }
                 }
+                if replyRoot == nil, thread == nil, let rootID = resolvedRootID {
+                    replyRoot = try? await ThreadRootResolver.resolve(
+                        roomID: id, rootID: rootID, candidates: matrix.messages,
+                        load: { try await matrix.messagePreview(roomID: $0, eventID: $1) },
+                        validate: {
+                            guard navigationGeneration == generation, composerIdentity == identity,
+                                matrix.selectedRoomID == id
+                            else { throw CancellationError() }
+                        })
+                }
+                guard navigationGeneration == generation, composerIdentity == identity, matrix.selectedRoomID == id
+                else { return }
                 if let targetThread = thread ?? replyRoot ?? leftThread {
                     if !(shownThread && threadReadyID == targetThread.eventID) {
                         await loadThread(
@@ -2553,7 +2567,7 @@ struct RootView: View {
             return
         }
         if let eventID = item.eventID {
-            selectRoom(item.roomID, record: true, eventID: eventID)
+            selectRoom(item.roomID, record: true, eventID: eventID, threadRootHint: item.threadRootID)
         } else {
             selectRoom(item.roomID)
         }
@@ -3438,8 +3452,11 @@ private struct ReadTracking: View {
                     timelines: [.init(matrix.messages), .init(matrix.threadMessages)]), initial: true
             ) {
                 let seen = inputs.seen(matrix)
-                matrix.activity.markSeen { item in
+                let newlySeen = matrix.activity.markSeen { item in
                     item.eventID.flatMap { seen($0, item.roomID, item.threadRootID, item.kind == .reaction) } == true
+                }
+                if !newlySeen.isEmpty && !inputs.readHold.blocks(context) {
+                    matrix.acknowledgeSeenActivity(newlySeen)
                 }
             }
     }

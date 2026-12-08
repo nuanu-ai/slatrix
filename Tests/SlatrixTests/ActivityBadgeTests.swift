@@ -290,4 +290,57 @@ struct ActivityBadgeTests {
             [coveredItem, threadItem, mentionItem], roomsByID: roomsByID, filter: .threads, unreadOnly: true)
         #expect(threadOnly.map(\.id) == ["thread-1"])
     }
+
+    // capability: activity.open-item
+    @Test(
+        "Seeing an Activity mention or thread reply sends a targeted receipt forward without moving older receipts back"
+    )
+    func acknowledgeSeenActivitySendsForwardReceiptsOnly() async throws {
+        let room = FakeOpenRoom("!act:example.org", cached: [])
+        room.eventTimestamps = ["$older-read": 1_000, "$newer-read": 9_000]
+        room.receipts = [
+            .main: UserReceipt(eventId: "$older-read", receipt: Receipt(timestamp: 1_000)),
+            .thread(threadRootEventId: "$root"): UserReceipt(
+                eventId: "$older-read", receipt: Receipt(timestamp: 1_000)),
+        ]
+        let mainTimeline = ActionTimeline()
+        let threadTimeline = ActionTimeline()
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        matrix.rooms = [ChatRoom(id: "!act:example.org", name: "Act", unread: 2, unreadMessages: 2, mentions: 1)]
+        matrix.selectedRoomID = "!act:example.org"
+        matrix.configureThreadReadForChecks(
+            client: FakeClient(rooms: [room]), main: mainTimeline, thread: threadTimeline, rootID: "$root",
+            sessionID: matrix.notificationSessionID, selectionID: matrix.timelineSelectionID,
+            threadID: UUID(), ready: true)
+
+        let mention = ActivityItem(
+            id: "m1", roomID: "!act:example.org", eventID: "$mention-5", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "@me",
+            timestamp: Date(timeIntervalSince1970: 5), hasMention: true, threadRootID: nil, kind: .message)
+        let threadReply = ActivityItem(
+            id: "t1", roomID: "!act:example.org", eventID: "$reply-6", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Reply",
+            timestamp: Date(timeIntervalSince1970: 6), hasMention: false, threadRootID: "$root", kind: .message)
+        let rootSelf = ActivityItem(
+            id: "r0", roomID: "!act:example.org", eventID: "$root", roomName: "Act",
+            senderID: "@alice:example.org", senderName: "Alice", body: "Root",
+            timestamp: Date(timeIntervalSince1970: 7), hasMention: false, threadRootID: "$root", kind: .message)
+
+        await matrix.acknowledgeSeenActivity([mention, threadReply, rootSelf]).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
+        #expect(threadTimeline.writes.all == ["read:$reply-6"])
+
+        // Once a newer receipt already covers these items, acknowledging them again must not move receipts backwards.
+        room.receipts = [
+            .main: UserReceipt(eventId: "$newer-read", receipt: Receipt(timestamp: 9_000)),
+            .thread(threadRootEventId: "$root"): UserReceipt(
+                eventId: "$newer-read", receipt: Receipt(timestamp: 9_000)),
+        ]
+        await matrix.acknowledgeSeenActivity([mention, threadReply]).value
+        #expect(mainTimeline.writes.all == ["read:$mention-5"])
+        #expect(threadTimeline.writes.all == ["read:$reply-6"])
+    }
 }

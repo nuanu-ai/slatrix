@@ -386,9 +386,15 @@ struct ServerNotificationEntry: Equatable, Sendable {
         if kept.count != items.count { items = kept }
     }
 
-    /// Opens the items whose message the reader has seen.
-    func markSeen(_ isSeen: (ActivityItem) -> Bool) {
-        for index in items.indices where !items[index].opened && isSeen(items[index]) { items[index].opened = true }
+    /// Opens the items whose message the reader has seen, returning those that just transitioned from unopened.
+    @discardableResult
+    func markSeen(_ isSeen: (ActivityItem) -> Bool) -> [ActivityItem] {
+        var openedNow: [ActivityItem] = []
+        for index in items.indices where !items[index].opened && isSeen(items[index]) {
+            items[index].opened = true
+            openedNow.append(items[index])
+        }
+        return openedNow
     }
 
     @discardableResult
