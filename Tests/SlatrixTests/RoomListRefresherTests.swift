@@ -305,4 +305,36 @@ extension RoomListRefresherTests {
         refresher.attach(FakeClient(rooms: []))
         #expect(!refresher.loaded)
     }
+
+    // capability: home.unread-badges
+    @Test("Non-message notifications such as thread edits never bold a read channel or inflate a DM badge")
+    func nonMessageNotificationsNeverBoldReadChannel() async {
+        var channelInfo = roomInfo(id: "!edits:example.org", name: "Immunity AI")
+        channelInfo.numUnreadMessages = 0
+        channelInfo.numUnreadNotifications = 2
+        channelInfo.numUnreadMentions = 0
+
+        var dmInfo = roomInfo(id: "!dm:example.org", name: "Alex", isDirect: true)
+        dmInfo.numUnreadMessages = 1
+        dmInfo.numUnreadNotifications = 4
+        dmInfo.numUnreadMentions = 0
+
+        var mentionEditInfo = roomInfo(id: "!mention:example.org", name: "Design")
+        mentionEditInfo.numUnreadMessages = 0
+        mentionEditInfo.numUnreadNotifications = 1
+        mentionEditInfo.numUnreadMentions = 1
+
+        let refresher = RoomListRefresher()
+        refresher.attach(FakeClient(rooms: [FakeRoom(channelInfo), FakeRoom(dmInfo), FakeRoom(mentionEditInfo)]))
+        refresher.request()
+        #expect(await eventually { refresher.rooms.count == 3 })
+
+        let byID = Dictionary(uniqueKeysWithValues: refresher.rooms.map { ($0.id, $0) })
+        let channel = byID["!edits:example.org"]!
+        let dm = byID["!dm:example.org"]!
+        let mentionEdit = byID["!mention:example.org"]!
+        #expect(channel.unread == 0 && UnreadBadge(channel) == .none)
+        #expect(dm.unread == 1 && UnreadBadge(dm) == .count("1"))
+        #expect(mentionEdit.mentions == 1 && UnreadBadge(mentionEdit) == .count("1"))
+    }
 }

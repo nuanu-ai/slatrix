@@ -2544,7 +2544,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             if anchor == nil { jump = nil }
             jumping = nil
             selection = live.token
-            if rooms.first(where: { $0.id == id })?.isMarkedUnread == true || locallyMarkedUnreadRooms.contains(id) {
+            let currentRoom = rooms.first(where: { $0.id == id })
+            if currentRoom?.hasUnread == true || (currentRoom?.mentions ?? 0) > 0
+                || locallyMarkedUnreadRooms.contains(id)
+            {
                 lastAutomaticReceipt = nil
                 unreadAckToken += 1
             }
