@@ -1273,13 +1273,13 @@ struct TimelineHostedTests {
     }
 
     enum Addition: CaseIterable {
-        case reaction, reactionBelowParagraph, moreLines
+        case reaction, reactionBelowParagraph, moreLines, extendParagraph
     }
 
     @Test("The text in view stays put as a reaction or more lines appear below it", arguments: Addition.allCases)
     func changesBelowProseKeepItStill(addition: Addition) async throws {
         var messages = Self.messages(0..<40)
-        if addition == .reactionBelowParagraph {
+        if addition == .reactionBelowParagraph || addition == .extendParagraph {
             messages[25].body = String(repeating: "Still reading the paragraph. ", count: 40)
         }
         if addition == .reaction {
@@ -1300,10 +1300,11 @@ struct TimelineHostedTests {
             case .reaction: original.minY - 1
             case .moreLines: original.minY + 1
             case .reactionBelowParagraph: original.maxY - 200
+            case .extendParagraph: original.maxY - 50
             }
         harness.scroll(toTop: top - Self.insets.top)
         let before = try #require(harness.top(of: messages[25].body))
-        if addition == .moreLines {
+        if addition == .moreLines || addition == .extendParagraph {
             harness.service.messages[25].body += String(repeating: "\nNew line", count: 8)
         } else {
             harness.service.messages[25].reactions = [
@@ -1326,26 +1327,37 @@ struct TimelineHostedTests {
         #expect(abs(try #require(harness.top(of: messages[25].body)) - before) < 0.5)
     }
 
+    enum FirstMessage: CaseIterable {
+        case short, paragraph, spoiler
+    }
+
     // capability: conversation.grouping
     @Test(
-        "An older page grouping the first message keeps its text and the next messages still", arguments: [-1, 10],
-        [false, true])
-    func regroupingOnPrependKeepsTextStill(clipped: Int, tall: Bool) async throws {
+        "Grouping the first message with an older page keeps its text still", arguments: [-1, 10],
+        FirstMessage.allCases)
+    func regroupingOnPrependKeepsTextStill(clipped: Int, kind: FirstMessage) async throws {
         let noon = try #require(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()))
         var current = Self.messages(0..<40)
         var older = Self.messages(-30..<0, prefix: "Older")
         for i in current.indices { current[i].timestamp = noon.addingTimeInterval(Double(i) * 400) }
         for i in older.indices { older[i].timestamp = noon.addingTimeInterval(Double(i - older.count) * 400) }
-        if tall { current[0].body += String(repeating: "\nA line of text", count: 12) }
+        if kind != .short { current[0].body = String(repeating: "A line of text. ", count: 50) + "End." }
+        if kind == .spoiler {
+            current[0].formattedBody = "<span data-mx-spoiler>\(current[0].body)</span>"
+        }
         let first = current[0]
         older[29].senderID = first.senderID
         older[29].senderName = first.senderName
         older[29].timestamp = first.timestamp.addingTimeInterval(-299)
+        _ = NSApplication.shared
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
         let harness = Harness(messages: current, height: 580)
+        harness.window.orderFrontRegardless()
         defer { harness.close() }
         harness.timeline.gate.arm()
         harness.timeline.onPage = {
-            if tall {
+            if kind != .short {
                 current[0].reactions = [
                     MessageReaction(key: "👍", count: 1, mine: false, senders: ["@other:example.org"])
                 ]
@@ -1360,9 +1372,24 @@ struct TimelineHostedTests {
                 harness.layout()
                 return harness.timeline.gate.isWaiting && harness.rowFrame(showing: first.eventID) != nil
             })
+        if kind == .spoiler {
+            let cell = try #require(harness.cell(showing: first.eventID))
+            let hidden = try #require(harness.rowFrame(showing: first.eventID))
+            try #require(
+                await eventually {
+                    accessible("Reveal message spoilers", in: cell.content).contains {
+                        $0.accessibilityPerformPress?() == true
+                    }
+                })
+            try #require(
+                await eventually {
+                    harness.layout()
+                    return harness.rowFrame(showing: first.eventID).map { $0.height > hidden.height } ?? false
+                })
+        }
         let original = try #require(harness.rowFrame(showing: first.eventID))
         harness.scroll(toTop: original.minY - Self.insets.top + CGFloat(clipped))
-        let reading = current[0...(tall ? 0 : 2)].map(\.body)
+        let reading = current[0...(kind == .short ? 2 : 0)].map(\.body)
         let before = try reading.map { try #require(harness.top(of: $0)) }
         try #require(before.allSatisfy { $0 < harness.headerBottom && $0 > harness.composerTop })
 

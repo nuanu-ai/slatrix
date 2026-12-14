@@ -863,14 +863,15 @@ struct TimelineTable: NSViewRepresentable {
                 let tail = min(before.height, height) + offset
                 let nearTop = offset < 0 && (next.first.map { $0.offset < viewportHeight / 2 } ?? false)
                 let changed = before.entry.message != entry.message
-                let rewrapped = !changed || (offset < -line && before.entry.message.body != entry.message.body)
-                let limit = rewrapped ? 3 * line : line + metrics.sp4
+                // An edit can leave the lines on screen intact. Prefer those lines unless only the
+                // last one remains and most of the row has gone past the header.
+                let limit = changed ? min(-offset, line + metrics.sp4) : 3 * line
                 if nearTop && tail <= limit {
                     held = .anchored(rowID: id, offset: offset + before.height - height, next: next)
                 } else if regrouped {
                     // A reaction can arrive in the same update. Only the sender above the text moves it.
-                    let previous = changed ? heightWithPreviousGrouping(id, entry, before.entry) : before.height
-                    held = .anchored(rowID: id, offset: offset + previous - height, next: next)
+                    let shift = changed ? groupingShift(id, entry, before.entry) : before.height - height
+                    held = .anchored(rowID: id, offset: offset + shift, next: next)
                 }
             }
         }
@@ -881,7 +882,7 @@ struct TimelineTable: NSViewRepresentable {
         afterScroll()
     }
 
-    private func heightWithPreviousGrouping(
+    private func groupingShift(
         _ id: String, _ current: TimelineMessageEntry, _ previous: TimelineMessageEntry
     ) -> CGFloat {
         var message = current
@@ -890,7 +891,11 @@ struct TimelineTable: NSViewRepresentable {
         let entry = TimelineEntry(id: id, kind: .message(message))
         let cell = TimelineCell(identifier: Self.cellID(for: entry))
         show(entry, in: cell)
-        return ceil(cell.height(width: width))
+        // Compare the two layouts in the same cell. A fresh cell can have a spoiler hidden that
+        // the reader has revealed in the live one.
+        let previousHeight = ceil(cell.height(width: width))
+        show(TimelineEntry(id: id, kind: .message(current)), in: cell)
+        return previousHeight - ceil(cell.height(width: width))
     }
 
     /// The policy holds the reader's row, or the newest message they follow, still through every change; this counts
