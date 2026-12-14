@@ -71,6 +71,7 @@ struct TimelineMessageEntry: Hashable {
     /// Session-level action eligibility, read by resting rows without observing messages or action context.
     var canAct = false
     var metrics = Metrics()
+    var displayScale: CGFloat = 1
     var appearance: AppearanceStore?
     var openURL = OpenURLAction { _ in .systemAction }
     var onThread: (ChatMessage) -> Void = { _ in }
@@ -206,6 +207,7 @@ struct TimelineTable: NSViewRepresentable {
     }
     private struct Settings: Hashable {
         var zoom: CGFloat
+        var displayScale: CGFloat
         var density: MessageDensity
         var showAvatars: Bool
     }
@@ -361,7 +363,7 @@ struct TimelineTable: NSViewRepresentable {
     private func apply(_ entries: [TimelineEntry]) {
         guard width > 0, let configuration, configuration.barInsets?.measured != false else { return }
         let settings = Settings(
-            zoom: configuration.context.metrics.zoom,
+            zoom: configuration.context.metrics.zoom, displayScale: configuration.context.displayScale,
             density: configuration.context.appearance?.density ?? .comfortable,
             showAvatars: configuration.context.appearance?.showAvatars ?? true)
         let settingsChanged = settings != self.settings
@@ -1759,19 +1761,22 @@ struct TimelineRow: View, Equatable {
     static let space = "TimelineRow"
     let entry: TimelineEntry
     let hovered: Bool
-    /// Zoom, held here rather than read from the shared context, so a change to it redraws the row.
+    /// Copy both values so changing zoom or moving the window to another display redraws the row.
     let metrics: Metrics
+    let displayScale: CGFloat
     let context: TimelineRowContext
 
     init(entry: TimelineEntry, hovered: Bool, context: TimelineRowContext) {
         self.entry = entry
         self.hovered = hovered
         metrics = context.metrics
+        displayScale = context.displayScale
         self.context = context
     }
 
     static func == (a: Self, b: Self) -> Bool {
-        a.entry == b.entry && a.hovered == b.hovered && a.metrics == b.metrics && a.context === b.context
+        a.entry == b.entry && a.hovered == b.hovered && a.metrics == b.metrics && a.displayScale == b.displayScale
+            && a.context === b.context
     }
 
     var body: some View {
@@ -1788,6 +1793,8 @@ struct TimelineRow: View, Equatable {
                     }
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
+                // A cell measured before it enters the window would round text to a different pixel grid.
+                .environment(\.displayScale, displayScale)
                 .environment(\.metrics, metrics).environmentObject(appearance)
                 .environment(\.openURL, context.openURL)
                 .environment(

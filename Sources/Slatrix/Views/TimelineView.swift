@@ -3,6 +3,7 @@ import SwiftUI
 
 struct TimelineView: View {
     @Environment(\.metrics) private var m
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.openURL) private var openURL
     @Environment(\.timelineBarInsets) private var barInsets
     @Environment(\.composerAccessoryHeight) private var accessoryHeight
@@ -449,6 +450,7 @@ struct TimelineView: View {
             !matrix.isPreview && room.membership == "join" && matrix.user != nil && matrix.isAuthenticated
             && (!thread || matrix.hasThreadTimeline(for: threadRootID))
         context.metrics = m
+        context.displayScale = displayScale
         context.appearance = appearance
         context.openURL = openURL
         context.onThread = onThread
