@@ -755,18 +755,19 @@ struct MessageRow: View {
     private var compactRail: CGFloat { compactGutter + compactGap }
     private var layout: some View {
         let gutter = m(ConversationGrid.gap(thread: isThread))
-        return VStack(alignment: .leading, spacing: m.sp2) {
-            // Above the avatar and the name, so both start on the name's line as in every other row; the pin stands in
-            // the avatar's column, as in Slack.
-            if isPinned {
-                HStack(spacing: compact ? compactGap : gutter) {
-                    Image(systemName: "pin.fill")
-                        .frame(width: compact ? compactGutter : m.avatar, alignment: .trailing)
-                    Text("Pinned")
-                }.font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
+        return content(gutter: gutter)
+            .overlay(alignment: .topLeading) {
+                // The gap stays clear of avatars, timestamps and text without adding a line when pins arrive.
+                if isPinned {
+                    Image(systemName: "pin.fill").resizable().scaledToFit()
+                        .frame(width: compact ? compactGap : gutter, height: m.lineHeight(.subheadline))
+                        .foregroundStyle(colors.textSecondary)
+                        .help("Pinned").accessibilityLabel("Pinned")
+                        .padding(.leading, compact ? compactGutter : m.avatar)
+                        .padding(.top, m.sp2)
+                }
             }
-            content(gutter: gutter)
-        }.padding(.horizontal, m.conversationInset(thread: isThread))
+            .padding(.horizontal, m.conversationInset(thread: isThread))
             .padding(.top, Self.topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment))
             .padding(.bottom, compact ? m.sp2 : grouped ? m.sp4 : m.sp2)
     }
@@ -852,10 +853,12 @@ struct MessageRow: View {
                                 actions.openProfile?()
                             } label: {
                                 Text(message.senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
-                                    .foregroundStyle(colors.textPrimary)
-                            }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help("View profile")
+                                    .foregroundStyle(colors.textPrimary).lineLimit(1)
+                            }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor()
+                                .help("View \(message.senderName)’s profile").accessibilityLabel(message.senderName)
                             Text(time).font(m.font(.subheadline)).monospacedDigit()
                                 .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
+                                .lineLimit(1).layoutPriority(1)
                             if let seen, !pendingSend {
                                 ReadTicks(read: seen.read).help(seen.tooltip ?? "")
                             }
