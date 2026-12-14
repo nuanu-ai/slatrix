@@ -176,6 +176,13 @@ struct TimelineHostedTests {
                 return entry.message.eventID == eventID
             }
         }
+        func rowFrame(showing eventID: String) -> NSRect? {
+            guard let table = scrollView?.documentView as? NSTableView, let cell = cell(showing: eventID) else {
+                return nil
+            }
+            let row = table.row(for: cell)
+            return row < 0 ? nil : table.rect(ofRow: row)
+        }
         var showsWelcome: Bool {
             layout()
             return Self.views(in: hosting).contains { view in
@@ -1204,6 +1211,200 @@ struct TimelineHostedTests {
         #expect(abs(try #require(harness.top(of: "Message 31")) - before) < 0.5)
     }
 
+    enum Reflow: CaseIterable {
+        case reaction, reactionBeforeDay, edit, replies, memberNames
+    }
+
+    // capability: conversation.history
+    @Test("A message changing height at the header keeps the next messages' text still", arguments: Reflow.allCases)
+    func resizedRowKeepsTextStill(change: Reflow) async throws {
+        let memberID = "@someone-with-a-long-name:a-homeserver-with-a-long-name.example.org"
+        var messages = Self.messages(0..<60)
+        if change == .reactionBeforeDay {
+            for i in 41..<messages.count { messages[i].timestamp.addTimeInterval(86_400) }
+        }
+        if change == .memberNames {
+            messages[40].formattedBody = Array(
+                repeating: "<a href=\"https://matrix.to/#/\(memberID)\">\(memberID)</a>", count: 5
+            ).joined(separator: " ")
+        }
+        let id = messages[40].eventID
+        let harness = Harness(messages: messages, width: 420, height: 720)
+        defer { harness.close() }
+        await settle(harness)
+        try #require(
+            await eventually {
+                harness.scroll(toTop: harness.clip.bounds.minY - 150)
+                return harness.rowFrame(showing: id) != nil
+            })
+        let original = try #require(harness.rowFrame(showing: id))
+        let top =
+            switch change {
+            case .reaction, .reactionBeforeDay: original.maxY - 1
+            case .edit, .replies: original.maxY - 24
+            case .memberNames: original.minY + 10
+            }
+        harness.scroll(toTop: top - Self.insets.top)
+        let reading = messages[41...42].map(\.body)
+        let before = try reading.map { try #require(harness.top(of: $0)) }
+        try #require(before.allSatisfy { $0 < harness.headerBottom && $0 > harness.composerTop })
+
+        switch change {
+        case .reaction, .reactionBeforeDay:
+            harness.service.messages[40].reactions = [
+                MessageReaction(key: "👍", count: 1, mine: false, senders: ["@other:example.org"])
+            ]
+        case .edit:
+            harness.service.messages[40].body = String(repeating: "More text.\n", count: 8)
+        case .replies:
+            harness.service.messages[40].replyCount = 1
+        case .memberNames:
+            harness.service.members = [ChatUser(id: memberID, name: "Sam")]
+        }
+        try #require(
+            await eventually {
+                harness.layout()
+                return harness.rowFrame(showing: id).map { $0.height != original.height } ?? false
+            })
+        for (body, top) in zip(reading, before) {
+            let after = try #require(harness.top(of: body))
+            #expect(abs(after - top) < 0.5, "\(body) moved \(after - top) points")
+        }
+    }
+
+    enum Addition: CaseIterable {
+        case reaction, reactionBelowParagraph, moreLines, extendParagraph
+    }
+
+    @Test("The text in view stays put as a reaction or more lines appear below it", arguments: Addition.allCases)
+    func changesBelowProseKeepItStill(addition: Addition) async throws {
+        var messages = Self.messages(0..<40)
+        if addition == .reactionBelowParagraph || addition == .extendParagraph {
+            messages[25].body = String(repeating: "Still reading the paragraph. ", count: 40)
+        }
+        if addition == .reaction {
+            for i in 25..<messages.count { messages[i].timestamp.addTimeInterval(86_400) }
+        }
+        let harness = Harness(messages: messages, width: 420, height: 800)
+        defer { harness.close() }
+        await settle(harness)
+        let id = messages[25].eventID
+        try #require(
+            await eventually {
+                harness.scroll(toTop: harness.clip.bounds.minY - 150)
+                return harness.rowFrame(showing: id) != nil
+            })
+        let original = try #require(harness.rowFrame(showing: id))
+        let top =
+            switch addition {
+            case .reaction: original.minY - 1
+            case .moreLines: original.minY + 1
+            case .reactionBelowParagraph: original.maxY - 200
+            case .extendParagraph: original.maxY - 50
+            }
+        harness.scroll(toTop: top - Self.insets.top)
+        let before = try #require(harness.top(of: messages[25].body))
+        if addition == .moreLines || addition == .extendParagraph {
+            harness.service.messages[25].body += String(repeating: "\nNew line", count: 8)
+        } else {
+            harness.service.messages[25].reactions = [
+                MessageReaction(key: "👍", count: 1, mine: false, senders: ["@other:example.org"])
+            ]
+        }
+        try #require(
+            await eventually {
+                harness.layout()
+                return harness.rowFrame(showing: id).map { $0.height > original.height } ?? false
+            })
+        let body = harness.service.messages[25].body
+        #expect(abs(try #require(harness.top(of: body)) - before) < 0.5)
+        harness.service.messages[25] = messages[25]
+        try #require(
+            await eventually {
+                harness.layout()
+                return harness.rowFrame(showing: id)?.height == original.height
+            })
+        #expect(abs(try #require(harness.top(of: messages[25].body)) - before) < 0.5)
+    }
+
+    enum FirstMessage: CaseIterable {
+        case short, paragraph, spoiler
+    }
+
+    // capability: conversation.grouping
+    @Test(
+        "Grouping the first message with an older page keeps its text still", arguments: [-1, 10],
+        FirstMessage.allCases)
+    func regroupingOnPrependKeepsTextStill(clipped: Int, kind: FirstMessage) async throws {
+        let noon = try #require(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()))
+        var current = Self.messages(0..<40)
+        var older = Self.messages(-30..<0, prefix: "Older")
+        for i in current.indices { current[i].timestamp = noon.addingTimeInterval(Double(i) * 400) }
+        for i in older.indices { older[i].timestamp = noon.addingTimeInterval(Double(i - older.count) * 400) }
+        if kind != .short { current[0].body = String(repeating: "A line of text. ", count: 50) + "End." }
+        if kind == .spoiler {
+            current[0].formattedBody = "<span data-mx-spoiler>\(current[0].body)</span>"
+        }
+        let first = current[0]
+        older[29].senderID = first.senderID
+        older[29].senderName = first.senderName
+        older[29].timestamp = first.timestamp.addingTimeInterval(-299)
+        _ = NSApplication.shared
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = Harness(messages: current, height: 580)
+        harness.window.orderFrontRegardless()
+        defer { harness.close() }
+        harness.timeline.gate.arm()
+        harness.timeline.onPage = {
+            if kind != .short {
+                current[0].reactions = [
+                    MessageReaction(key: "👍", count: 1, mine: false, senders: ["@other:example.org"])
+                ]
+            }
+            harness.service.messages = older + current
+            return false
+        }
+        await settle(harness)
+        harness.scroll(toTop: 30)
+        try #require(
+            await eventually {
+                harness.layout()
+                return harness.timeline.gate.isWaiting && harness.rowFrame(showing: first.eventID) != nil
+            })
+        if kind == .spoiler {
+            let cell = try #require(harness.cell(showing: first.eventID))
+            let hidden = try #require(harness.rowFrame(showing: first.eventID))
+            try #require(
+                await eventually {
+                    accessible("Reveal message spoilers", in: cell.content).contains {
+                        $0.accessibilityPerformPress?() == true
+                    }
+                })
+            try #require(
+                await eventually {
+                    harness.layout()
+                    return harness.rowFrame(showing: first.eventID).map { $0.height > hidden.height } ?? false
+                })
+        }
+        let original = try #require(harness.rowFrame(showing: first.eventID))
+        harness.scroll(toTop: original.minY - Self.insets.top + CGFloat(clipped))
+        let reading = current[0...(kind == .short ? 2 : 0)].map(\.body)
+        let before = try reading.map { try #require(harness.top(of: $0)) }
+        try #require(before.allSatisfy { $0 < harness.headerBottom && $0 > harness.composerTop })
+
+        harness.timeline.gate.release()
+        try #require(
+            await eventually {
+                harness.layout()
+                return harness.rowFrame(showing: first.eventID).map { $0.height != original.height } ?? false
+            })
+        for (body, top) in zip(reading, before) {
+            let after = try #require(harness.top(of: body))
+            #expect(abs(after - top) < 0.5, "\(body) moved \(after - top) points")
+        }
+    }
+
     @Test("When the message you were reading goes as older history arrives, the next one you saw stays where it was")
     func removedRowKeepsNextStill() async throws {
         let current = Self.messages(0..<40)
@@ -1240,6 +1441,29 @@ struct TimelineHostedTests {
                 return harness.rowCount > rows && harness.cell(showing: gone.eventID) == nil
             })
         #expect(abs(try #require(harness.top(of: next.body)) - before) < 0.5)
+    }
+
+    @Test("A reaction below the reading anchor logs how far the following messages moved")
+    func logsReflow() async throws {
+        let messages = Self.messages(0..<40)
+        let harness = Harness(messages: messages, height: 700)
+        defer { harness.close() }
+        await settle(harness)
+        harness.scroll(toTop: harness.clip.bounds.minY - 200)
+        let reading = messages[30]
+        let before = try #require(harness.top(of: reading.body))
+        let mark = performanceMark()
+        harness.service.messages[29].reactions = [
+            MessageReaction(key: "👍", count: 1, mine: false, senders: ["@other:example.org"])
+        ]
+        try #require(
+            await eventually {
+                harness.layout()
+                return harness.top(of: reading.body).map { $0 < before } == true
+            })
+        let delta = Int((try #require(harness.top(of: reading.body)) - before).rounded())
+        let event = await firstPerformanceMessage(after: mark) { $0.hasPrefix("event=timeline.reflow ") }
+        #expect(event == "event=timeline.reflow pt=\(-delta)")
     }
 
     @Test("A row the reader is looking at that the table cannot hold still is logged as a jump")

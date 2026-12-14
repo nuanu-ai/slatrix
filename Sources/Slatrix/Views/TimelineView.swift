@@ -3,6 +3,7 @@ import SwiftUI
 
 struct TimelineView: View {
     @Environment(\.metrics) private var m
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.openURL) private var openURL
     @Environment(\.timelineBarInsets) private var barInsets
     @Environment(\.composerAccessoryHeight) private var accessoryHeight
@@ -449,6 +450,7 @@ struct TimelineView: View {
             !matrix.isPreview && room.membership == "join" && matrix.user != nil && matrix.isAuthenticated
             && (!thread || matrix.hasThreadTimeline(for: threadRootID))
         context.metrics = m
+        context.displayScale = displayScale
         context.appearance = appearance
         context.openURL = openURL
         context.onThread = onThread
@@ -755,26 +757,28 @@ struct MessageRow: View {
     private var compactRail: CGFloat { compactGutter + compactGap }
     private var layout: some View {
         let gutter = m(ConversationGrid.gap(thread: isThread))
-        return VStack(alignment: .leading, spacing: m.sp2) {
-            // Above the avatar and the name, so both start on the name's line as in every other row; the pin stands in
-            // the avatar's column, as in Slack.
-            if isPinned {
-                HStack(spacing: compact ? compactGap : gutter) {
-                    Image(systemName: "pin.fill")
-                        .frame(width: compact ? compactGutter : m.avatar, alignment: .trailing)
-                    Text("Pinned")
-                }.font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
-            }
-            content(gutter: gutter)
-        }.padding(.horizontal, m.conversationInset(thread: isThread))
+        return content(gutter: gutter)
+            .padding(.horizontal, m.conversationInset(thread: isThread))
             .padding(.top, Self.topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment))
-            .padding(.bottom, compact ? m.sp2 : grouped ? m.sp4 : m.sp2)
+            // Grouping can change as history arrives. Keep the text the same distance from the next row.
+            .padding(.bottom, m.sp2)
+    }
+    @ViewBuilder private func pin(gutter: CGFloat, gap: CGFloat) -> some View {
+        // The gap stays clear of avatars, timestamps and text without adding a line when pins arrive.
+        if isPinned {
+            Image(systemName: "pin.fill").resizable().scaledToFit()
+                .frame(width: gap, height: m.lineHeight(.subheadline))
+                .foregroundStyle(colors.textSecondary)
+                .help("Pinned").accessibilityLabel("Pinned")
+                .padding(.leading, gutter)
+                .padding(.top, m.sp2)
+        }
     }
     /// The space above a row's first line, which the hover toolbar may hang into.
     static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
         if compact { return grouped ? 0 : m.sp2 }
         if !grouped { return m.sp12 }
-        return followsAttachment ? m(10) : m(3)
+        return followsAttachment ? m.sp12 : m(5)
     }
     @ViewBuilder private func content(gutter: CGFloat) -> some View {
         if compact {
@@ -794,6 +798,7 @@ struct MessageRow: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.trailing, isThread ? m(4) : 0)
                 }
+                .overlay(alignment: .topLeading) { pin(gutter: compactGutter, gap: compactGap) }
                 .overlay(alignment: .topLeading) {
                     if isSaved || effectiveWaitStatus != nil {
                         HStack(spacing: m.sp2) {
@@ -852,10 +857,12 @@ struct MessageRow: View {
                                 actions.openProfile?()
                             } label: {
                                 Text(message.senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
-                                    .foregroundStyle(colors.textPrimary)
-                            }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help("View profile")
+                                    .foregroundStyle(colors.textPrimary).lineLimit(1)
+                            }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor()
+                                .help("View \(message.senderName)’s profile").accessibilityLabel(message.senderName)
                             Text(time).font(m.font(.subheadline)).monospacedDigit()
                                 .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
+                                .lineLimit(1).layoutPriority(1)
                             if let seen, !pendingSend {
                                 ReadTicks(read: seen.read).help(seen.tooltip ?? "")
                             }
@@ -873,6 +880,7 @@ struct MessageRow: View {
                     if !message.isRedacted { messageExtras }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            .overlay(alignment: .topLeading) { pin(gutter: m.avatar, gap: gutter) }
         }
     }
     @ViewBuilder private var compactBody: some View {

@@ -71,6 +71,7 @@ struct TimelineMessageEntry: Hashable {
     /// Session-level action eligibility, read by resting rows without observing messages or action context.
     var canAct = false
     var metrics = Metrics()
+    var displayScale: CGFloat = 1
     var appearance: AppearanceStore?
     var openURL = OpenURLAction { _ in .systemAction }
     var onThread: (ChatMessage) -> Void = { _ in }
@@ -206,6 +207,7 @@ struct TimelineTable: NSViewRepresentable {
     }
     private struct Settings: Hashable {
         var zoom: CGFloat
+        var displayScale: CGFloat
         var density: MessageDensity
         var showAvatars: Bool
     }
@@ -361,7 +363,7 @@ struct TimelineTable: NSViewRepresentable {
     private func apply(_ entries: [TimelineEntry]) {
         guard width > 0, let configuration, configuration.barInsets?.measured != false else { return }
         let settings = Settings(
-            zoom: configuration.context.metrics.zoom,
+            zoom: configuration.context.metrics.zoom, displayScale: configuration.context.displayScale,
             density: configuration.context.appearance?.density ?? .comfortable,
             showAvatars: configuration.context.appearance?.showAvatars ?? true)
         let settingsChanged = settings != self.settings
@@ -415,7 +417,7 @@ struct TimelineTable: NSViewRepresentable {
             } else {
                 nil
             }
-        preservingPosition(keeping: keeping) {
+        preservingPosition(keeping: keeping, contentChange: !settingsChanged) {
             if !difference.isEmpty {
                 NSAnimationContext.beginGrouping()
                 NSAnimationContext.current.duration = 0
@@ -711,9 +713,11 @@ struct TimelineTable: NSViewRepresentable {
             // the row it showed last.
             let height = max(1, ceil(cell.height(width: width)))
             guard height != measured else { return }
-            known[id] = height
-            knownWidth[id] = width
-            preservingPosition { self.noteHeights([row]) }
+            preservingPosition(contentChange: true) {
+                self.known[id] = height
+                self.knownWidth[id] = self.width
+                self.noteHeights([row])
+            }
         }
     }
 
@@ -832,28 +836,91 @@ struct TimelineTable: NSViewRepresentable {
 
     /// Applies a change to rows or heights and puts the viewport back where the policy says, before display: where
     /// it is now, or `kept` when the viewport has already moved.
-    private func preservingPosition(keeping kept: Policy.Position? = nil, _ change: () -> Void) {
-        let position = opened ? kept ?? position() : nil
+    private func preservingPosition(
+        keeping kept: Policy.Position? = nil, contentChange: Bool = false, _ change: () -> Void
+    ) {
+        var held = opened ? kept ?? position() : nil
+        let before: (height: CGFloat, entry: TimelineMessageEntry)?
+        if contentChange, case .anchored(let id, _, _) = held, knownWidth[id] == width,
+            let height = known[id], let row = index[id], case .message(let entry) = rows[row].kind
+        {
+            before = (height, entry)
+        } else {
+            before = nil
+        }
         applying = true
         change()
         updateSpacer()
-        if let position { scroll(to: position) }
-        settle(keeping: position)
+        if let before, case .anchored(let id, let offset, let next) = held,
+            let row = index[id], case .message(let entry) = rows[row].kind, let metrics = configuration?.context.metrics
+        {
+            measureAnchor(id)
+            let regrouped =
+                before.entry.grouped != entry.grouped
+                || before.entry.followsAttachment != entry.followsAttachment
+            if let height = known[id], height != before.height || regrouped {
+                // If just the tail of the message remains, keep the next message still across day dividers too.
+                // A reaction below a readable paragraph must not scroll that paragraph away.
+                let line = metrics.lineHeight(.reading)
+                let tail = min(before.height, height) + offset
+                let nearTop = offset < 0 && (next.first.map { $0.offset < viewportHeight / 2 } ?? false)
+                let changed = before.entry.message != entry.message
+                // An edit can leave the lines on screen intact. Prefer those lines unless only the
+                // last one remains and most of the row has gone past the header.
+                let limit = changed ? min(-offset, line + metrics.sp4) : 3 * line
+                if nearTop && tail <= limit {
+                    held = .anchored(rowID: id, offset: offset + before.height - height, next: next)
+                } else if regrouped {
+                    // A reaction can arrive in the same update. Only the sender above the text moves it.
+                    let shift = changed ? groupingShift(id, entry, before.entry) : before.height - height
+                    held = .anchored(rowID: id, offset: offset + shift, next: next)
+                }
+            }
+        }
+        if let held { scroll(to: held) }
+        settle(keeping: held)
         applying = false
-        noteJump(from: position)
+        noteJump(from: held, checkReflow: contentChange)
         afterScroll()
+    }
+
+    private func groupingShift(
+        _ id: String, _ current: TimelineMessageEntry, _ previous: TimelineMessageEntry
+    ) -> CGFloat {
+        var message = current
+        message.grouped = previous.grouped
+        message.followsAttachment = previous.followsAttachment
+        let entry = TimelineEntry(id: id, kind: .message(message))
+        let cell = TimelineCell(identifier: Self.cellID(for: entry))
+        show(entry, in: cell)
+        // Compare the two layouts in the same cell. A fresh cell can have a spoiler hidden that
+        // the reader has revealed in the live one.
+        let previousHeight = ceil(cell.height(width: width))
+        show(TimelineEntry(id: id, kind: .message(current)), in: cell)
+        return previousHeight - ceil(cell.height(width: width))
     }
 
     /// The policy holds the reader's row, or the newest message they follow, still through every change; this counts
     /// each time it did not.
-    private func noteJump(from position: Policy.Position?) {
-        guard let position, let moved = Policy.jump(from: position, to: viewport, frame: frame) else { return }
-        Performance.event(
-            .timelineJump,
-            [
-                "px": Int(moved.rounded()), "bottom": position == .bottom ? 1 : 0,
-                "live": configuration?.live == false ? 0 : 1,
-            ])
+    private func noteJump(from position: Policy.Position?, checkReflow: Bool = false) {
+        guard let position else { return }
+        let viewport = viewport
+        if let moved = Policy.jump(from: position, to: viewport, frame: frame) {
+            Performance.event(
+                .timelineJump,
+                [
+                    "px": Int(moved.rounded()), "bottom": position == .bottom ? 1 : 0,
+                    "live": configuration?.live == false ? 0 : 1,
+                ])
+        } else if checkReflow, case .anchored(_, _, let next) = position {
+            // A reaction can move the messages below it even when the first one held still.
+            var largest: CGFloat = 0
+            for anchor in next {
+                guard let row = frame(anchor.rowID) else { continue }
+                largest = max(largest, abs(row.top - viewport.top - anchor.offset))
+            }
+            if largest >= 1 { Performance.event(.timelineReflow, ["pt": Int(largest.rounded())]) }
+        }
     }
 
     /// A thread pane holding only its root opens at the top so a tall root is never cut off.
@@ -969,13 +1036,15 @@ struct TimelineTable: NSViewRepresentable {
         loading = nil
     }
 
+    /// The next settle may never see the original anchor after it changes height.
+    private func measureAnchor(_ id: String) {
+        guard known[id] == nil || knownWidth[id] != width, let row = index[id] else { return }
+        prepare(row)
+        noteHeights([row])
+    }
+
     private func scroll(to position: Policy.Position) {
-        // A row the reader has mostly scrolled past is off screen to the settle that follows, so an estimate of its
-        // height would move everything after it.
-        if case .anchored(let id, _, _) = position, known[id] == nil || knownWidth[id] != width, let row = index[id] {
-            prepare(row)
-            noteHeights([row])
-        }
+        if case .anchored(let id, _, _) = position { measureAnchor(id) }
         table.tile()
         let viewport = viewport
         guard
@@ -1692,19 +1761,22 @@ struct TimelineRow: View, Equatable {
     static let space = "TimelineRow"
     let entry: TimelineEntry
     let hovered: Bool
-    /// Zoom, held here rather than read from the shared context, so a change to it redraws the row.
+    /// Copy both values so changing zoom or moving the window to another display redraws the row.
     let metrics: Metrics
+    let displayScale: CGFloat
     let context: TimelineRowContext
 
     init(entry: TimelineEntry, hovered: Bool, context: TimelineRowContext) {
         self.entry = entry
         self.hovered = hovered
         metrics = context.metrics
+        displayScale = context.displayScale
         self.context = context
     }
 
     static func == (a: Self, b: Self) -> Bool {
-        a.entry == b.entry && a.hovered == b.hovered && a.metrics == b.metrics && a.context === b.context
+        a.entry == b.entry && a.hovered == b.hovered && a.metrics == b.metrics && a.displayScale == b.displayScale
+            && a.context === b.context
     }
 
     var body: some View {
@@ -1721,6 +1793,8 @@ struct TimelineRow: View, Equatable {
                     }
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
+                // A cell measured before it enters the window would round text to a different pixel grid.
+                .environment(\.displayScale, displayScale)
                 .environment(\.metrics, metrics).environmentObject(appearance)
                 .environment(\.openURL, context.openURL)
                 .environment(
