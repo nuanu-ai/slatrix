@@ -415,7 +415,7 @@ struct TimelineTable: NSViewRepresentable {
             } else {
                 nil
             }
-        preservingPosition(keeping: keeping) {
+        preservingPosition(keeping: keeping, contentChange: !settingsChanged) {
             if !difference.isEmpty {
                 NSAnimationContext.beginGrouping()
                 NSAnimationContext.current.duration = 0
@@ -711,9 +711,11 @@ struct TimelineTable: NSViewRepresentable {
             // the row it showed last.
             let height = max(1, ceil(cell.height(width: width)))
             guard height != measured else { return }
-            known[id] = height
-            knownWidth[id] = width
-            preservingPosition { self.noteHeights([row]) }
+            preservingPosition(contentChange: true) {
+                self.known[id] = height
+                self.knownWidth[id] = self.width
+                self.noteHeights([row])
+            }
         }
     }
 
@@ -830,30 +832,64 @@ struct TimelineTable: NSViewRepresentable {
             visibleRows: visibleRows(excluding: excluded).prefix(standIns ? .max : 1).compactMap { frame(rows[$0].id) })
     }
 
+    /// When the first row changes height, keep the unchanged message just below it if the reader was already near it.
+    private func adjacentAnchor(to position: Policy.Position?) -> (
+        id: String, height: CGFloat, neighbor: TimelineEntry, position: Policy.Position
+    )? {
+        guard case .anchored(let id, let offset, let next) = position, offset <= 0,
+            let neighbor = next.first, neighbor.offset < viewportHeight / 2,
+            let row = index[id], index[neighbor.rowID] == row + 1, let height = known[id], knownWidth[id] == width
+        else { return nil }
+        return (
+            id, height, rows[row + 1],
+            .anchored(rowID: neighbor.rowID, offset: neighbor.offset, next: Array(next.dropFirst()))
+        )
+    }
+
     /// Applies a change to rows or heights and puts the viewport back where the policy says, before display: where
     /// it is now, or `kept` when the viewport has already moved.
-    private func preservingPosition(keeping kept: Policy.Position? = nil, _ change: () -> Void) {
-        let position = opened ? kept ?? position() : nil
+    private func preservingPosition(
+        keeping kept: Policy.Position? = nil, contentChange: Bool = false, _ change: () -> Void
+    ) {
+        var held = opened ? kept ?? position() : nil
+        let adjacent = contentChange ? adjacentAnchor(to: held) : nil
         applying = true
         change()
         updateSpacer()
-        if let position { scroll(to: position) }
-        settle(keeping: position)
+        if let adjacent, let row = index[adjacent.id], index[adjacent.neighbor.id] == row + 1,
+            rows[row + 1] == adjacent.neighbor
+        {
+            measureAnchor(adjacent.id)
+            if known[adjacent.id] != adjacent.height { held = adjacent.position }
+        }
+        if let held { scroll(to: held) }
+        settle(keeping: held)
         applying = false
-        noteJump(from: position)
+        noteJump(from: held, checkReflow: contentChange)
         afterScroll()
     }
 
     /// The policy holds the reader's row, or the newest message they follow, still through every change; this counts
     /// each time it did not.
-    private func noteJump(from position: Policy.Position?) {
-        guard let position, let moved = Policy.jump(from: position, to: viewport, frame: frame) else { return }
-        Performance.event(
-            .timelineJump,
-            [
-                "px": Int(moved.rounded()), "bottom": position == .bottom ? 1 : 0,
-                "live": configuration?.live == false ? 0 : 1,
-            ])
+    private func noteJump(from position: Policy.Position?, checkReflow: Bool = false) {
+        guard let position else { return }
+        let viewport = viewport
+        if let moved = Policy.jump(from: position, to: viewport, frame: frame) {
+            Performance.event(
+                .timelineJump,
+                [
+                    "px": Int(moved.rounded()), "bottom": position == .bottom ? 1 : 0,
+                    "live": configuration?.live == false ? 0 : 1,
+                ])
+        } else if checkReflow, case .anchored(_, _, let next) = position {
+            // A reaction can move the messages below it even when the first one held still.
+            var largest: CGFloat = 0
+            for anchor in next {
+                guard let row = frame(anchor.rowID) else { continue }
+                largest = max(largest, abs(row.top - viewport.top - anchor.offset))
+            }
+            if largest >= 1 { Performance.event(.timelineReflow, ["pt": Int(largest.rounded())]) }
+        }
     }
 
     /// A thread pane holding only its root opens at the top so a tall root is never cut off.
@@ -969,13 +1005,15 @@ struct TimelineTable: NSViewRepresentable {
         loading = nil
     }
 
+    /// The next settle may never see the original anchor after it changes height.
+    private func measureAnchor(_ id: String) {
+        guard known[id] == nil || knownWidth[id] != width, let row = index[id] else { return }
+        prepare(row)
+        noteHeights([row])
+    }
+
     private func scroll(to position: Policy.Position) {
-        // A row the reader has mostly scrolled past is off screen to the settle that follows, so an estimate of its
-        // height would move everything after it.
-        if case .anchored(let id, _, _) = position, known[id] == nil || knownWidth[id] != width, let row = index[id] {
-            prepare(row)
-            noteHeights([row])
-        }
+        if case .anchored(let id, _, _) = position { measureAnchor(id) }
         table.tile()
         let viewport = viewport
         guard

@@ -16,6 +16,7 @@ lines=$(/usr/bin/log show --last "$duration" --style compact \
             print (name ~ /\.loading$/ ? "loading" : "interval"), name, field("ms")
         }
         / interval=room\.open / { print "opened", field("measured") }
+        / event=timeline\.reflow / { print "reflow", field("pt") }
         / event=/ { print "event", field("event"), field("px"), field("misfit"), field("bottom"), field("opening"), field("past") }
         / hang ms=/ { print "hang", field("during"), field("ms"), field("seen") }
     ')
@@ -52,6 +53,9 @@ only opened | sort -k2,2n | awk '
 only "event timeline.jump" | awk '
     { n++; px = $3 < 0 ? -$3 : $3; if (px > max) max = px }
     END { printf "Rows that moved under the reader: %d%s\n", n, n ? sprintf(" (largest %d px)", max) : "" }'
+only reflow | awk '
+    { n++; if ($2 > max) max = $2 }
+    END { if (n) printf "Updates that moved messages below a steady reading position: %d (largest %d pt)\n", n, max }'
 only "event timeline.fit" | awk '
     { n++; if ($4 > 0) { rows++; px = $3 < 0 ? -$3 : $3; if (px > max) max = px } }
     $5 > 2 && $6 == 0 { away++ }

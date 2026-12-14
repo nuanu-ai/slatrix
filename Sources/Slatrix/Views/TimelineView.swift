@@ -769,13 +769,14 @@ struct MessageRow: View {
             }
             .padding(.horizontal, m.conversationInset(thread: isThread))
             .padding(.top, Self.topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment))
-            .padding(.bottom, compact ? m.sp2 : grouped ? m.sp4 : m.sp2)
+            // Grouping can change as history arrives. Keep the text the same distance from the next row.
+            .padding(.bottom, m.sp2)
     }
     /// The space above a row's first line, which the hover toolbar may hang into.
     static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
         if compact { return grouped ? 0 : m.sp2 }
         if !grouped { return m.sp12 }
-        return followsAttachment ? m(10) : m(3)
+        return followsAttachment ? m.sp12 : m(5)
     }
     @ViewBuilder private func content(gutter: CGFloat) -> some View {
         if compact {
