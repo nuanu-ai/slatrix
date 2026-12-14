@@ -92,11 +92,9 @@ File names in `FileCard`, `FileRow`, and staged composer tiles stay visually sub
 
 Conversation and thread timelines span the full width of their pane, matching Slack desktop. Horizontal insets are `20 pt` for conversations and `16 pt` for threads (`ConversationGrid.inset(thread:)`), with avatar-to-text gaps of `12 pt` and `8 pt`. Collection feeds (Activity, Threads, Later, Drafts, Search) cap content at `920 pt` (`ConversationGrid.collectionWidth`) so wide monitors stay scannable.
 
-Vertical spacing in comfortable density reflects real message boundaries:
+In comfortable density, every message has `2 pt` below it. The space above is `5 pt` within a group and `12 pt` after an attachment or when the sender changes. Keeping the bottom inset constant lets the sender header disappear without moving the text when older messages join the group.
 
-- `12 pt` top inset above a new sender.
-- `3 pt` top inset between grouped text messages from the same sender.
-- `10 pt` top inset above a grouped message that immediately follows an attachment (file card or inline media), giving follow-up text clear separation from the attachment and clean room for the hover toolbar.
+The pin sits in the gap before the text. Sender headers stay on one line, with the full name in the tooltip and available to VoiceOver.
 
 Hovered message rows paint a full-bleed opaque `colors.rowHover` band edge to edge across the pane, avoiding inset rounded boxes around nested cards and thread bars.
 

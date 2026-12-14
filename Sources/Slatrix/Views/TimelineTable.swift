@@ -832,41 +832,65 @@ struct TimelineTable: NSViewRepresentable {
             visibleRows: visibleRows(excluding: excluded).prefix(standIns ? .max : 1).compactMap { frame(rows[$0].id) })
     }
 
-    /// When the first row changes height, keep the unchanged message just below it if the reader was already near it.
-    private func adjacentAnchor(to position: Policy.Position?) -> (
-        id: String, height: CGFloat, neighbor: TimelineEntry, position: Policy.Position
-    )? {
-        guard case .anchored(let id, let offset, let next) = position, offset <= 0,
-            let neighbor = next.first, neighbor.offset < viewportHeight / 2,
-            let row = index[id], index[neighbor.rowID] == row + 1, let height = known[id], knownWidth[id] == width
-        else { return nil }
-        return (
-            id, height, rows[row + 1],
-            .anchored(rowID: neighbor.rowID, offset: neighbor.offset, next: Array(next.dropFirst()))
-        )
-    }
-
     /// Applies a change to rows or heights and puts the viewport back where the policy says, before display: where
     /// it is now, or `kept` when the viewport has already moved.
     private func preservingPosition(
         keeping kept: Policy.Position? = nil, contentChange: Bool = false, _ change: () -> Void
     ) {
         var held = opened ? kept ?? position() : nil
-        let adjacent = contentChange ? adjacentAnchor(to: held) : nil
+        let before: (height: CGFloat, entry: TimelineMessageEntry)?
+        if contentChange, case .anchored(let id, _, _) = held, knownWidth[id] == width,
+            let height = known[id], let row = index[id], case .message(let entry) = rows[row].kind
+        {
+            before = (height, entry)
+        } else {
+            before = nil
+        }
         applying = true
         change()
         updateSpacer()
-        if let adjacent, let row = index[adjacent.id], index[adjacent.neighbor.id] == row + 1,
-            rows[row + 1] == adjacent.neighbor
+        if let before, case .anchored(let id, let offset, let next) = held,
+            let row = index[id], case .message(let entry) = rows[row].kind, let metrics = configuration?.context.metrics
         {
-            measureAnchor(adjacent.id)
-            if known[adjacent.id] != adjacent.height { held = adjacent.position }
+            measureAnchor(id)
+            let regrouped =
+                before.entry.grouped != entry.grouped
+                || before.entry.followsAttachment != entry.followsAttachment
+            if let height = known[id], height != before.height || regrouped {
+                // If just the tail of the message remains, keep the next message still across day dividers too.
+                // A reaction below a readable paragraph must not scroll that paragraph away.
+                let line = metrics.lineHeight(.reading)
+                let tail = min(before.height, height) + offset
+                let nearTop = offset < 0 && (next.first.map { $0.offset < viewportHeight / 2 } ?? false)
+                let changed = before.entry.message != entry.message
+                let rewrapped = !changed || (offset < -line && before.entry.message.body != entry.message.body)
+                let limit = rewrapped ? 3 * line : line + metrics.sp4
+                if nearTop && tail <= limit {
+                    held = .anchored(rowID: id, offset: offset + before.height - height, next: next)
+                } else if regrouped {
+                    // A reaction can arrive in the same update. Only the sender above the text moves it.
+                    let previous = changed ? heightWithPreviousGrouping(id, entry, before.entry) : before.height
+                    held = .anchored(rowID: id, offset: offset + previous - height, next: next)
+                }
+            }
         }
         if let held { scroll(to: held) }
         settle(keeping: held)
         applying = false
         noteJump(from: held, checkReflow: contentChange)
         afterScroll()
+    }
+
+    private func heightWithPreviousGrouping(
+        _ id: String, _ current: TimelineMessageEntry, _ previous: TimelineMessageEntry
+    ) -> CGFloat {
+        var message = current
+        message.grouped = previous.grouped
+        message.followsAttachment = previous.followsAttachment
+        let entry = TimelineEntry(id: id, kind: .message(message))
+        let cell = TimelineCell(identifier: Self.cellID(for: entry))
+        show(entry, in: cell)
+        return ceil(cell.height(width: width))
     }
 
     /// The policy holds the reader's row, or the newest message they follow, still through every change; this counts

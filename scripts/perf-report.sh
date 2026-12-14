@@ -16,7 +16,7 @@ lines=$(/usr/bin/log show --last "$duration" --style compact \
             print (name ~ /\.loading$/ ? "loading" : "interval"), name, field("ms")
         }
         / interval=room\.open / { print "opened", field("measured") }
-        / event=timeline\.reflow / { print "reflow", field("pt") }
+        / event=timeline\.reflow / { print "reflow", field("pt"); next }
         / event=/ { print "event", field("event"), field("px"), field("misfit"), field("bottom"), field("opening"), field("past") }
         / hang ms=/ { print "hang", field("during"), field("ms"), field("seen") }
     ')

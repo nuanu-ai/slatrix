@@ -1212,7 +1212,7 @@ struct TimelineHostedTests {
     }
 
     enum Reflow: CaseIterable {
-        case reaction, edit, replies, memberNames
+        case reaction, reactionBeforeDay, edit, replies, memberNames
     }
 
     // capability: conversation.history
@@ -1220,6 +1220,9 @@ struct TimelineHostedTests {
     func resizedRowKeepsTextStill(change: Reflow) async throws {
         let memberID = "@someone-with-a-long-name:a-homeserver-with-a-long-name.example.org"
         var messages = Self.messages(0..<60)
+        if change == .reactionBeforeDay {
+            for i in 41..<messages.count { messages[i].timestamp.addTimeInterval(86_400) }
+        }
         if change == .memberNames {
             messages[40].formattedBody = Array(
                 repeating: "<a href=\"https://matrix.to/#/\(memberID)\">\(memberID)</a>", count: 5
@@ -1237,7 +1240,7 @@ struct TimelineHostedTests {
         let original = try #require(harness.rowFrame(showing: id))
         let top =
             switch change {
-            case .reaction: original.maxY - 1
+            case .reaction, .reactionBeforeDay: original.maxY - 1
             case .edit, .replies: original.maxY - 24
             case .memberNames: original.minY + 10
             }
@@ -1247,7 +1250,7 @@ struct TimelineHostedTests {
         try #require(before.allSatisfy { $0 < harness.headerBottom && $0 > harness.composerTop })
 
         switch change {
-        case .reaction:
+        case .reaction, .reactionBeforeDay:
             harness.service.messages[40].reactions = [
                 MessageReaction(key: "👍", count: 1, mine: false, senders: ["@other:example.org"])
             ]
@@ -1269,19 +1272,84 @@ struct TimelineHostedTests {
         }
     }
 
+    enum Addition: CaseIterable {
+        case reaction, reactionBelowParagraph, moreLines
+    }
+
+    @Test("The text in view stays put as a reaction or more lines appear below it", arguments: Addition.allCases)
+    func changesBelowProseKeepItStill(addition: Addition) async throws {
+        var messages = Self.messages(0..<40)
+        if addition == .reactionBelowParagraph {
+            messages[25].body = String(repeating: "Still reading the paragraph. ", count: 40)
+        }
+        if addition == .reaction {
+            for i in 25..<messages.count { messages[i].timestamp.addTimeInterval(86_400) }
+        }
+        let harness = Harness(messages: messages, width: 420, height: 800)
+        defer { harness.close() }
+        await settle(harness)
+        let id = messages[25].eventID
+        try #require(
+            await eventually {
+                harness.scroll(toTop: harness.clip.bounds.minY - 150)
+                return harness.rowFrame(showing: id) != nil
+            })
+        let original = try #require(harness.rowFrame(showing: id))
+        let top =
+            switch addition {
+            case .reaction: original.minY - 1
+            case .moreLines: original.minY + 1
+            case .reactionBelowParagraph: original.maxY - 200
+            }
+        harness.scroll(toTop: top - Self.insets.top)
+        let before = try #require(harness.top(of: messages[25].body))
+        if addition == .moreLines {
+            harness.service.messages[25].body += String(repeating: "\nNew line", count: 8)
+        } else {
+            harness.service.messages[25].reactions = [
+                MessageReaction(key: "👍", count: 1, mine: false, senders: ["@other:example.org"])
+            ]
+        }
+        try #require(
+            await eventually {
+                harness.layout()
+                return harness.rowFrame(showing: id).map { $0.height > original.height } ?? false
+            })
+        let body = harness.service.messages[25].body
+        #expect(abs(try #require(harness.top(of: body)) - before) < 0.5)
+        harness.service.messages[25] = messages[25]
+        try #require(
+            await eventually {
+                harness.layout()
+                return harness.rowFrame(showing: id)?.height == original.height
+            })
+        #expect(abs(try #require(harness.top(of: messages[25].body)) - before) < 0.5)
+    }
+
     // capability: conversation.grouping
-    @Test("An older page grouping the first message keeps its text and the next messages still")
-    func regroupingOnPrependKeepsTextStill() async throws {
-        let current = Self.messages(0..<40)
+    @Test(
+        "An older page grouping the first message keeps its text and the next messages still", arguments: [-1, 10],
+        [false, true])
+    func regroupingOnPrependKeepsTextStill(clipped: Int, tall: Bool) async throws {
+        let noon = try #require(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()))
+        var current = Self.messages(0..<40)
         var older = Self.messages(-30..<0, prefix: "Older")
+        for i in current.indices { current[i].timestamp = noon.addingTimeInterval(Double(i) * 400) }
+        for i in older.indices { older[i].timestamp = noon.addingTimeInterval(Double(i - older.count) * 400) }
+        if tall { current[0].body += String(repeating: "\nA line of text", count: 12) }
         let first = current[0]
         older[29].senderID = first.senderID
         older[29].senderName = first.senderName
         older[29].timestamp = first.timestamp.addingTimeInterval(-299)
-        let harness = Harness(messages: current)
+        let harness = Harness(messages: current, height: 580)
         defer { harness.close() }
         harness.timeline.gate.arm()
         harness.timeline.onPage = {
+            if tall {
+                current[0].reactions = [
+                    MessageReaction(key: "👍", count: 1, mine: false, senders: ["@other:example.org"])
+                ]
+            }
             harness.service.messages = older + current
             return false
         }
@@ -1293,8 +1361,8 @@ struct TimelineHostedTests {
                 return harness.timeline.gate.isWaiting && harness.rowFrame(showing: first.eventID) != nil
             })
         let original = try #require(harness.rowFrame(showing: first.eventID))
-        harness.scroll(toTop: original.minY - Self.insets.top + 10)
-        let reading = current[0...2].map(\.body)
+        harness.scroll(toTop: original.minY - Self.insets.top + CGFloat(clipped))
+        let reading = current[0...(tall ? 0 : 2)].map(\.body)
         let before = try reading.map { try #require(harness.top(of: $0)) }
         try #require(before.allSatisfy { $0 < harness.headerBottom && $0 > harness.composerTop })
 
@@ -1302,7 +1370,7 @@ struct TimelineHostedTests {
         try #require(
             await eventually {
                 harness.layout()
-                return harness.rowFrame(showing: first.eventID).map { $0.height < original.height } ?? false
+                return harness.rowFrame(showing: first.eventID).map { $0.height != original.height } ?? false
             })
         for (body, top) in zip(reading, before) {
             let after = try #require(harness.top(of: body))

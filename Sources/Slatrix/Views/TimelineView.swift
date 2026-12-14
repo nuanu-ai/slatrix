@@ -756,21 +756,21 @@ struct MessageRow: View {
     private var layout: some View {
         let gutter = m(ConversationGrid.gap(thread: isThread))
         return content(gutter: gutter)
-            .overlay(alignment: .topLeading) {
-                // The gap stays clear of avatars, timestamps and text without adding a line when pins arrive.
-                if isPinned {
-                    Image(systemName: "pin.fill").resizable().scaledToFit()
-                        .frame(width: compact ? compactGap : gutter, height: m.lineHeight(.subheadline))
-                        .foregroundStyle(colors.textSecondary)
-                        .help("Pinned").accessibilityLabel("Pinned")
-                        .padding(.leading, compact ? compactGutter : m.avatar)
-                        .padding(.top, m.sp2)
-                }
-            }
             .padding(.horizontal, m.conversationInset(thread: isThread))
             .padding(.top, Self.topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment))
             // Grouping can change as history arrives. Keep the text the same distance from the next row.
             .padding(.bottom, m.sp2)
+    }
+    @ViewBuilder private func pin(gutter: CGFloat, gap: CGFloat) -> some View {
+        // The gap stays clear of avatars, timestamps and text without adding a line when pins arrive.
+        if isPinned {
+            Image(systemName: "pin.fill").resizable().scaledToFit()
+                .frame(width: gap, height: m.lineHeight(.subheadline))
+                .foregroundStyle(colors.textSecondary)
+                .help("Pinned").accessibilityLabel("Pinned")
+                .padding(.leading, gutter)
+                .padding(.top, m.sp2)
+        }
     }
     /// The space above a row's first line, which the hover toolbar may hang into.
     static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
@@ -796,6 +796,7 @@ struct MessageRow: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.trailing, isThread ? m(4) : 0)
                 }
+                .overlay(alignment: .topLeading) { pin(gutter: compactGutter, gap: compactGap) }
                 .overlay(alignment: .topLeading) {
                     if isSaved || effectiveWaitStatus != nil {
                         HStack(spacing: m.sp2) {
@@ -877,6 +878,7 @@ struct MessageRow: View {
                     if !message.isRedacted { messageExtras }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            .overlay(alignment: .topLeading) { pin(gutter: m.avatar, gap: gutter) }
         }
     }
     @ViewBuilder private var compactBody: some View {
