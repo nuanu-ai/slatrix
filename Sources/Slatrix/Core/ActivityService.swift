@@ -571,10 +571,15 @@ struct ServerNotificationEntry: Equatable, Sendable {
         items.sort { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp }
         if items.count > Self.maximumItems {
             // A recovered mention can be older than the whole feed. Keep it until the reader can see it.
-            let discard = items.lastIndex {
-                $0.opened || (!$0.hasMention && $0.threadRootID == nil && $0.kind != .invite)
+            if let oldest = items.last, oldest.hasMention, !oldest.opened,
+                let discard = items.lastIndex(where: {
+                    $0.opened || (!$0.hasMention && $0.threadRootID == nil && $0.kind != .invite)
+                })
+            {
+                items.remove(at: discard)
+            } else {
+                items.removeLast()
             }
-            items.remove(at: discard ?? items.count - 1)
         }
         return true
     }

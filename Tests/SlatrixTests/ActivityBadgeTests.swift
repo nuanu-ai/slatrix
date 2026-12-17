@@ -358,6 +358,34 @@ struct ActivityBadgeTests {
         #expect(UnreadBadge.combined(matrix.rooms) == .none)
     }
 
+    // capability: activity.badge
+    @Test("A newer thread mention arriving before the room list refreshes still counts")
+    func mentionAfterLocalRead() async throws {
+        let room = FakeOpenRoom("!room-0", cached: [])
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        let stale = ChatRoom(id: room.id(), name: "Act", mentions: 1)
+        matrix.rooms = [stale]
+        let mention = Self.reply(0, mention: true)
+        matrix.activity.record(mention)
+        await matrix.markActivityThreadItemRead(mention)
+        #expect(matrix.rooms.first?.mentions == 0)
+        await matrix.ingestServerNotifications([
+            ServerNotificationEntry(
+                eventID: "$new", roomID: room.id(), senderID: "@alice:example.org",
+                eventType: "m.room.message", timestampMs: 2000, read: false, hasHighlight: true,
+                body: "Second mention", threadRootID: "$another")
+        ])
+        matrix.rooms = [stale]
+        #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == 1)
+        #expect(
+            ActivityFeedPolicy.filteredItems(
+                matrix.activity.items, roomsByID: [room.id(): matrix.rooms[0]], filter: .mentions, unreadOnly: true
+            ).map(\.eventID) == ["$new"])
+    }
+
     // capability: activity.open-item
     @Test(
         "Seeing an Activity mention or thread reply sends a targeted receipt forward without moving older receipts back"

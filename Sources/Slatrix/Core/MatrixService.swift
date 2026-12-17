@@ -1132,7 +1132,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     private struct RoomAcknowledgement {
         let snapshot: RoomUnreadSnapshot
         /// A targeted read leaves other mentions and all conversation messages alone.
-        let remainingMentions: Int?
+        let wholeRoom: Bool
+        let through: Date
+        var remainingMentions: Int
     }
     @ObservationIgnored private var acknowledgedRooms: [String: RoomAcknowledgement] = [:]
     var rooms: [ChatRoom] {
@@ -1147,11 +1149,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                         read.snapshot == RoomUnreadSnapshot(room)
                     else { continue }
                     retained[room.id] = read
-                    if let remaining = read.remainingMentions {
-                        next[index].mentions = remaining
-                    } else {
-                        next[index].clearUnread()
-                    }
+                    if read.wholeRoom { next[index].clearUnread() }
+                    next[index].mentions = read.remainingMentions
                 }
                 acknowledgedRooms = retained
             }
@@ -1370,10 +1369,26 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         let unseen = activity.items.count { $0.roomID == roomID && $0.hasMention && !$0.opened }
         let remaining = max(unseen, room.mentions - mentions)
         guard remaining < room.mentions else { return opened }
+        let previous = acknowledgedRooms[roomID]
         acknowledgedRooms[roomID] = RoomAcknowledgement(
-            snapshot: acknowledgedRooms[roomID]?.snapshot ?? RoomUnreadSnapshot(room), remainingMentions: remaining)
+            snapshot: previous?.snapshot ?? RoomUnreadSnapshot(room), wholeRoom: previous?.wholeRoom ?? false,
+            through: max(previous?.through ?? .distantPast, opened.map(\.timestamp).max() ?? .distantPast),
+            remainingMentions: remaining)
         displayedRooms[index].mentions = remaining
         return opened
+    }
+
+    /// A push can beat the room list, even when one new mention replaces one just read.
+    private func noticeNewMention(_ item: ActivityItem) {
+        guard item.hasMention, !item.opened, var read = acknowledgedRooms[item.roomID],
+            item.timestamp >= read.through, read.remainingMentions < read.snapshot.mentions,
+            let index = rooms.firstIndex(where: { $0.id == item.roomID })
+        else { return }
+        let unseen = activity.items.count { $0.roomID == item.roomID && $0.hasMention && !$0.opened }
+        guard unseen > read.remainingMentions else { return }
+        read.remainingMentions = min(unseen, read.snapshot.mentions)
+        acknowledgedRooms[item.roomID] = read
+        displayedRooms[index].mentions = read.remainingMentions
     }
 
     private func withdrawReadRooms(from previous: [ChatRoom], to current: [ChatRoom]) {
@@ -2083,6 +2098,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     guard self.sessionGeneration == generation,
                         let item = self.activity.receive(notification, roomID: roomID, ownUserID: id, names: names)
                     else { return }
+                    self.noticeNewMention(item)
                     if !mentionedIDs.isEmpty, item.kind != .invite, !item.opened {
                         self.reconcileActivityReceipts(roomIDs: [roomID])
                     }
@@ -5533,6 +5549,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         lastAutomaticReceipt = nil
         lastThreadReceipt = nil
         let snapshot = rooms.first { $0.id == roomID }.map(RoomUnreadSnapshot.init)
+        let latestActivity = activity.items.first { $0.roomID == roomID }?.timestamp
         var markedRead = false
         do {
             try await readDelivery.perform(roomID: roomID) { [weak self] in
@@ -5574,7 +5591,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                         RoomUnreadSnapshot(self.rooms[index]) == snapshot
                     {
                         self.acknowledgedRooms[roomID] = RoomAcknowledgement(
-                            snapshot: self.acknowledgedRooms[roomID]?.snapshot ?? snapshot, remainingMentions: nil)
+                            snapshot: self.acknowledgedRooms[roomID]?.snapshot ?? snapshot, wholeRoom: true,
+                            through: max(snapshot.latest ?? .distantPast, latestActivity ?? .distantPast),
+                            remainingMentions: 0)
                         self.displayedRooms[index].clearUnread()
                     }
                     self.threadFeed.markRoomRead(roomID: roomID, snapshot: threadSnapshot)
@@ -6959,7 +6978,10 @@ extension MatrixService {
         let beforeKeys = threadParticipationKeys()
         for var item in hydrated {
             item.allowsNativeNotification = false
-            if activity.recordBackfilled(item), !item.opened { reconcileRooms.insert(item.roomID) }
+            if activity.recordBackfilled(item), !item.opened {
+                noticeNewMention(item)
+                reconcileRooms.insert(item.roomID)
+            }
         }
         let afterKeys = threadParticipationKeys()
         if afterKeys != beforeKeys {
