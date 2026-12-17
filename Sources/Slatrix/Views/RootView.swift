@@ -1699,7 +1699,7 @@ struct RootView: View {
         case .activity:
             ActivityFeedView(
                 matrix: matrix, activity: matrix.activity, workspaceID: $workspaceID, onOpenMessage: openActivity,
-                onOpenRoom: selectRoom,
+                onOpenRoom: selectRoom, onOpenMention: openActivityMention,
                 onMarkRoomRead: { markReadState($0, unread: false) },
                 onMarkItemRead: { item in
                     guard item.kind != .invite else { return }
@@ -2562,6 +2562,20 @@ struct RootView: View {
             selectRoom(destination.roomID, record: true, eventID: destination.eventID)
         }
         navigationNotice = destination.warning
+    }
+    private func openActivityMention(_ id: String) async {
+        let navigation = navigationGeneration
+        let session = matrix.notificationSessionID
+        let item = await matrix.unreadMention(in: id)
+        guard !Task.isCancelled, route == .activity, navigation == navigationGeneration,
+            session == matrix.notificationSessionID,
+            matrix.rooms.contains(where: { $0.id == id && $0.membership == "join" && $0.mentions > 0 })
+        else { return }
+        if let item {
+            openActivity(item)
+        } else {
+            navigationNotice = "Couldn’t find that mention."
+        }
     }
     private func openActivity(_ item: ActivityItem) {
         if item.kind == .invite {

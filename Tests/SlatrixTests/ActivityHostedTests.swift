@@ -160,8 +160,10 @@ struct ActivityHostedTests {
     }
 
     // capability: activity.open-item
-    @Test("A lone mention missing from recent Activity opens its reply from the server highlights")
-    func recoverMissingMention() async throws {
+    @Test(
+        "A lone mention missing from recent Activity opens its reply even with a full feed or room-level read",
+        arguments: [true, false])
+    func recoverMissingMention(fullFeed: Bool) async throws {
         let root = FakeTimelineItem(textEvent("$root", body: "Root"))
         let room = FakeOpenRoom("!activity:example.org", cached: [root])
         room.threadRoots = ["$target": "$root"]
@@ -173,10 +175,15 @@ struct ActivityHostedTests {
                     "event_id": "$target", "type": "m.room.message", "sender": "@alice:example.org",
                     "origin_server_ts": 1000, "content": ["body": "Target", "msgtype": "m.text"],
                 ]
-            ])
+            ], highlightsRead: !fullFeed)
         let (matrix, hosting, window) = host(
             room, item: item("$other", body: "Unrelated", root: "$other-root"), mentions: 1, key: true,
             homeserver: server.url)
+        if fullFeed {
+            for index in 1..<ActivityService.maximumItems {
+                matrix.activity.record(item("$recent\(index)", body: "Recent", root: nil))
+            }
+        }
         VoiceOver.listen()
         defer {
             VoiceOver.done()

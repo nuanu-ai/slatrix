@@ -1161,6 +1161,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             withdrawReadRooms(from: previous, to: next)
         }
     }
+    /// Local reads update the display directly. Only synced room changes can acknowledge other Activity items.
     private var displayedRooms: [ChatRoom] = [] {
         didSet { updateSelectedRoom() }
     }
@@ -5572,7 +5573,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     if let snapshot, let index = self.rooms.firstIndex(where: { $0.id == roomID }),
                         RoomUnreadSnapshot(self.rooms[index]) == snapshot
                     {
-                        self.acknowledgedRooms[roomID] = RoomAcknowledgement(snapshot: snapshot, remainingMentions: nil)
+                        self.acknowledgedRooms[roomID] = RoomAcknowledgement(
+                            snapshot: self.acknowledgedRooms[roomID]?.snapshot ?? snapshot, remainingMentions: nil)
                         self.displayedRooms[index].clearUnread()
                     }
                     self.threadFeed.markRoomRead(roomID: roomID, snapshot: threadSnapshot)
@@ -6979,7 +6981,7 @@ extension MatrixService {
             session == sessionGeneration, !Task.isCancelled,
             rooms.contains(where: { $0.id == roomID && $0.membership == "join" && $0.mentions > 0 })
         else { return nil }
-        await ingestServerNotifications(entries.filter { $0.roomID == roomID && $0.hasHighlight && !$0.read })
+        await ingestServerNotifications(entries.filter { $0.roomID == roomID && $0.hasHighlight })
         guard session == sessionGeneration, !Task.isCancelled else { return nil }
         await reconcileActivityReceipts(roomIDs: [roomID]).value
         return session == sessionGeneration ? known() : nil

@@ -325,12 +325,37 @@ struct ActivityBadgeTests {
         try await matrix.setMarkedUnread(room.id(), value: false)
         #expect(UnreadBadge.combined(matrix.rooms) == .none)
         stale.favorite = true
+        stale.fullyReadEventID = "$marker"
         matrix.rooms = [stale]
         #expect(ActivityBadge.count(rooms: matrix.rooms, items: []) == 0)
         #expect(matrix.rooms.first?.favorite == true)
         stale.latest?.timestamp = Date(timeIntervalSince1970: 2)
         matrix.rooms = [stale]
         #expect(UnreadBadge.dock(matrix.rooms, notifications: true) == 1)
+    }
+
+    // capability: activity.badge
+    @Test("Reading a thread then the room covers the original summary only after the room write succeeds")
+    func threadThenRoomRead() async throws {
+        let room = FakeOpenRoom("!room-0", cached: [])
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        let stale = ChatRoom(id: room.id(), name: "Act", unreadMessages: 3, mentions: 2)
+        matrix.rooms = [stale]
+        let mention = Self.reply(0, mention: true)
+        matrix.activity.record(mention)
+        await matrix.markActivityThreadItemRead(mention)
+        #expect(matrix.rooms.first?.mentions == 1)
+        #expect(matrix.rooms.first?.unreadMessages == 3)
+        room.unreadFlagError = URLError(.notConnectedToInternet)
+        await #expect(throws: URLError.self) { try await matrix.setMarkedUnread(room.id(), value: false) }
+        #expect(UnreadBadge.combined(matrix.rooms) == .count("1"))
+        room.unreadFlagError = nil
+        try await matrix.setMarkedUnread(room.id(), value: false)
+        matrix.rooms = [stale]
+        #expect(UnreadBadge.combined(matrix.rooms) == .none)
     }
 
     // capability: activity.open-item

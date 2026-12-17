@@ -7,13 +7,14 @@ struct ActivityFeedView: View {
     @Binding var workspaceID: String?
     var onOpenMessage: (ActivityItem) -> Void
     var onOpenRoom: (String) -> Void
+    var onOpenMention: (String) async -> Void
     var onMarkRoomRead: (ChatRoom) -> Void = { _ in }
     var onMarkItemRead: (ActivityItem) -> Void = { _ in }
     var onMarkAllRead: () -> Void = {}
     @EnvironmentObject private var appearance: AppearanceStore
     @State private var filter = ActivityFeedFilter.all
     @State private var unreadOnly = false
-    @State private var findingMention: String?
+    @State private var findingMentionRoomID: String?
     private var colors: AppColors { appearance.colors }
     private var scoped: (rooms: [ChatRoom], items: [ActivityItem]) {
         ActivityBadge.scoped(rooms: matrix.rooms, items: activity.items, workspaceID: workspaceID)
@@ -45,9 +46,12 @@ struct ActivityFeedView: View {
                     selection: $filter)
                 Spacer()
                 if hasMarkableUnread {
-                    Button("Mark all as read", action: onMarkAllRead)
-                        .buttonStyle(.textLink)
-                        .font(m.font(.subheadline, .medium))
+                    Button("Mark all as read") {
+                        findingMentionRoomID = nil
+                        onMarkAllRead()
+                    }
+                    .buttonStyle(.textLink)
+                    .font(m.font(.subheadline, .medium))
                 }
                 Toggle(isOn: $unreadOnly) { Text("Unreads").font(m.font(.body)) }
                     .toggleStyle(.switch)
@@ -72,10 +76,10 @@ struct ActivityFeedView: View {
                             ForEach(summaryRooms) { room in
                                 Button {
                                     guard room.membership == "join", room.mentions > 0 else {
-                                        findingMention = nil
+                                        findingMentionRoomID = nil
                                         return onOpenRoom(room.id)
                                     }
-                                    findingMention = room.id
+                                    findingMentionRoomID = room.id
                                 } label: {
                                     summaryRow(room).modifier(FeedRowHover())
                                 }.buttonStyle(.row)
@@ -92,7 +96,7 @@ struct ActivityFeedView: View {
                             ForEach(items) { item in
                                 let unread = ActivityBadge.isUnread(item, room: roomsByID[item.roomID])
                                 Button {
-                                    findingMention = nil
+                                    findingMentionRoomID = nil
                                     onOpenMessage(item)
                                 } label: {
                                     activityRow(item, unread: unread).modifier(FeedRowHover())
@@ -111,20 +115,12 @@ struct ActivityFeedView: View {
                 }
             }
         }.background(colors.canvas)
-            .onChange(of: workspaceID) { findingMention = nil }
-            .task(id: findingMention) {
-                guard let id = findingMention else { return }
-                let session = matrix.notificationSessionID
-                let item = await matrix.unreadMention(in: id)
-                guard !Task.isCancelled, findingMention == id, session == matrix.notificationSessionID else { return }
-                findingMention = nil
-                guard matrix.rooms.contains(where: { $0.id == id && $0.membership == "join" && $0.mentions > 0 })
-                else { return }
-                if let item {
-                    onOpenMessage(item)
-                } else {
-                    matrix.errorMessage = "Couldn’t find that mention."
-                }
+            .onChange(of: workspaceID) { findingMentionRoomID = nil }
+            .onChange(of: filter) { findingMentionRoomID = nil }
+            .task(id: findingMentionRoomID) {
+                guard let id = findingMentionRoomID else { return }
+                await onOpenMention(id)
+                if !Task.isCancelled { findingMentionRoomID = nil }
             }
     }
 
@@ -163,7 +159,7 @@ struct ActivityFeedView: View {
             Spacer()
             if room.membership == "invite" {
                 Text("View invitation").font(m.font(.subheadline)).foregroundStyle(colors.accent)
-            } else if findingMention == room.id {
+            } else if findingMentionRoomID == room.id {
                 DelayedProgress().frame(width: m.sp8, height: m.sp8).accessibilityLabel("Finding mention")
             } else {
                 Circle().fill(colors.accent).frame(width: m.sp8, height: m.sp8).accessibilityLabel(

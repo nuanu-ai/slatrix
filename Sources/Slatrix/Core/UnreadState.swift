@@ -6,7 +6,6 @@ struct RoomUnreadSnapshot: Equatable {
     let unread, messages, mentions: Int
     let marked: Bool
     let latest: Date?
-    let fullyRead: String?
 
     init(_ room: ChatRoom) {
         unread = room.unread
@@ -14,7 +13,6 @@ struct RoomUnreadSnapshot: Equatable {
         mentions = room.mentions
         marked = room.isMarkedUnread
         latest = room.latest?.timestamp
-        fullyRead = room.fullyReadEventID
     }
 }
 
