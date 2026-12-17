@@ -311,6 +311,28 @@ struct ActivityBadgeTests {
         #expect(threadOnly.map(\.id) == ["thread-1"])
     }
 
+    // capability: activity.badge
+    @Test("Mark as read clears a mention-only badge through stale refreshes, but a later mention counts")
+    func readMentionOnlyRoom() async throws {
+        let room = FakeOpenRoom("!act:example.org", cached: [])
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        var stale = ChatRoom(id: room.id(), name: "Act", mentions: 1)
+        stale.latest = LatestMessage(body: "Hi", timestamp: Date(timeIntervalSince1970: 1), isOwn: false)
+        matrix.rooms = [stale]
+        try await matrix.setMarkedUnread(room.id(), value: false)
+        #expect(UnreadBadge.combined(matrix.rooms) == .none)
+        stale.favorite = true
+        matrix.rooms = [stale]
+        #expect(ActivityBadge.count(rooms: matrix.rooms, items: []) == 0)
+        #expect(matrix.rooms.first?.favorite == true)
+        stale.latest?.timestamp = Date(timeIntervalSince1970: 2)
+        matrix.rooms = [stale]
+        #expect(UnreadBadge.dock(matrix.rooms, notifications: true) == 1)
+    }
+
     // capability: activity.open-item
     @Test(
         "Seeing an Activity mention or thread reply sends a targeted receipt forward without moving older receipts back"

@@ -1,6 +1,32 @@
 import Foundation
 import MatrixRustSDK
 
+/// Ignore a stale room summary only while it still describes the messages we acknowledged.
+struct RoomUnreadSnapshot: Equatable {
+    let unread, messages, mentions: Int
+    let marked: Bool
+    let latest: Date?
+    let fullyRead: String?
+
+    init(_ room: ChatRoom) {
+        unread = room.unread
+        messages = room.unreadMessages
+        mentions = room.mentions
+        marked = room.isMarkedUnread
+        latest = room.latest?.timestamp
+        fullyRead = room.fullyReadEventID
+    }
+}
+
+extension ChatRoom {
+    mutating func clearUnread() {
+        unread = 0
+        unreadMessages = 0
+        mentions = 0
+        isMarkedUnread = false
+    }
+}
+
 enum UnreadNavigation {
     // Counts decide whether to offer an existing anchor, never where unread
     // messages start. Explicit history/thread navigation always wins.

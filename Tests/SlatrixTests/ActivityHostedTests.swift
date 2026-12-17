@@ -189,8 +189,6 @@ struct ActivityHostedTests {
                 room.markedReceipts.all == [.read, .fullyRead] && room.unreadFlags.all == [false]
                     && matrix.activity.items.allSatisfy { $0.opened }
             })
-        // Once the server sync clears room.mentions, Activity's badge reaches zero.
-        matrix.rooms[0].mentions = 0
         #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == 0)
     }
 }

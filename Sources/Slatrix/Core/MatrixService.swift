@@ -1129,10 +1129,30 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         authOperation == nil && !sessionCleanupPending && connectionStopTask == nil
     }
     var errorMessage: String?
-    var rooms: [ChatRoom] = [] {
+    @ObservationIgnored private var acknowledgedRooms: [String: RoomUnreadSnapshot] = [:]
+    var rooms: [ChatRoom] {
+        get { displayedRooms }
+        set {
+            var next = newValue
+            if !acknowledgedRooms.isEmpty {
+                var retained: [String: RoomUnreadSnapshot] = [:]
+                for index in next.indices {
+                    let room = next[index]
+                    guard room.membership == "join", let snapshot = acknowledgedRooms[room.id],
+                        snapshot == RoomUnreadSnapshot(room)
+                    else { continue }
+                    retained[room.id] = snapshot
+                    next[index].clearUnread()
+                }
+                acknowledgedRooms = retained
+            }
+            if displayedRooms != next { displayedRooms = next }
+        }
+    }
+    private var displayedRooms: [ChatRoom] = [] {
         didSet {
             updateSelectedRoom()
-            withdrawReadRooms(from: oldValue, to: rooms)
+            withdrawReadRooms(from: oldValue, to: displayedRooms)
         }
     }
     var workspaces: [Workspace] = []
@@ -1317,10 +1337,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         if let id = room?.id, room?.membership == "join", selectedRoom?.id == id, selectedRoom?.membership == "invite" {
             Task { await selectRoom(id) }
         }
-        room?.unread = 0
-        room?.unreadMessages = 0
-        room?.isMarkedUnread = false
-        room?.mentions = 0
+        room?.clearUnread()
         room?.fullyReadEventID = nil
         room?.latest = nil
         if room != selectedRoom { selectedRoom = room }
@@ -1722,10 +1739,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         let refresher = RoomListRefresher()
         refresher.onChange = { [weak self, weak refresher] in
             guard let self, let refresher else { return }
-            if self.rooms != refresher.rooms { self.rooms = refresher.rooms }
+            self.rooms = refresher.rooms
             if self.workspaces != refresher.workspaces { self.workspaces = refresher.workspaces }
             if self.roomsLoaded != refresher.loaded { self.roomsLoaded = refresher.loaded }
-            self.threadFeed.updateRooms(refresher.rooms)
+            self.threadFeed.updateRooms(self.rooms)
             if self.roomsLoaded, !self.backfilledInitialRooms {
                 self.backfilledInitialRooms = true
                 self.backfillActivityNotifications(force: true)
@@ -2219,6 +2236,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         isMarkingAllThreadsRead = false
         queuedMarkAllThreadsPlans = []
         participatedThreadKeys = []
+        acknowledgedRooms = [:]
         locallyMarkedUnreadRooms = []
         activity.clear()
         roomSubscriptions.attach(nil)
@@ -5485,6 +5503,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         lastAutomaticReceipt = nil
         lastThreadReceipt = nil
+        let snapshot = rooms.first { $0.id == roomID }.map(RoomUnreadSnapshot.init)
         var markedRead = false
         do {
             try await readDelivery.perform(roomID: roomID) { [weak self] in
@@ -5518,9 +5537,16 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     self.pendingActivityReceipts.removeValue(forKey: key)
                 }
                 if value {
+                    self.acknowledgedRooms[roomID] = nil
                     self.locallyMarkedUnreadRooms.insert(roomID)
                 } else {
                     self.locallyMarkedUnreadRooms.remove(roomID)
+                    if let snapshot, let index = self.rooms.firstIndex(where: { $0.id == roomID }),
+                        RoomUnreadSnapshot(self.rooms[index]) == snapshot
+                    {
+                        self.acknowledgedRooms[roomID] = snapshot
+                        self.displayedRooms[index].clearUnread()
+                    }
                     self.threadFeed.markRoomRead(roomID: roomID, snapshot: threadSnapshot)
                     self.markLocalThreadRootsRead(
                         roomID: roomID, roots: visibleThreadCutoffs, clearVisibleRoots: true)
