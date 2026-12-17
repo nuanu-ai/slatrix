@@ -1129,11 +1129,40 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         authOperation == nil && !sessionCleanupPending && connectionStopTask == nil
     }
     var errorMessage: String?
-    var rooms: [ChatRoom] = [] {
-        didSet {
-            updateSelectedRoom()
-            withdrawReadRooms(from: oldValue, to: rooms)
+    private struct RoomAcknowledgement {
+        let snapshot: RoomUnreadSnapshot
+        /// A targeted read leaves other mentions and all conversation messages alone.
+        let wholeRoom: Bool
+        let through: Date
+        var remainingMentions: Int
+    }
+    @ObservationIgnored private var acknowledgedRooms: [String: RoomAcknowledgement] = [:]
+    var rooms: [ChatRoom] {
+        get { displayedRooms }
+        set {
+            var next = newValue
+            if !acknowledgedRooms.isEmpty {
+                var retained: [String: RoomAcknowledgement] = [:]
+                for index in next.indices {
+                    let room = next[index]
+                    guard room.membership == "join", let read = acknowledgedRooms[room.id],
+                        read.snapshot == RoomUnreadSnapshot(room)
+                    else { continue }
+                    retained[room.id] = read
+                    if read.wholeRoom { next[index].clearUnread() }
+                    next[index].mentions = read.remainingMentions
+                }
+                acknowledgedRooms = retained
+            }
+            guard displayedRooms != next else { return }
+            let previous = displayedRooms
+            displayedRooms = next
+            withdrawReadRooms(from: previous, to: next)
         }
+    }
+    /// Local reads update the display directly. Only synced room changes can acknowledge other Activity items.
+    private var displayedRooms: [ChatRoom] = [] {
+        didSet { updateSelectedRoom() }
     }
     var workspaces: [Workspace] = []
     /// False until the first read of the room list after signing in, so an empty list is not shown as no rooms.
@@ -1317,10 +1346,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         if let id = room?.id, room?.membership == "join", selectedRoom?.id == id, selectedRoom?.membership == "invite" {
             Task { await selectRoom(id) }
         }
-        room?.unread = 0
-        room?.unreadMessages = 0
-        room?.isMarkedUnread = false
-        room?.mentions = 0
+        room?.clearUnread()
         room?.fullyReadEventID = nil
         room?.latest = nil
         if room != selectedRoom { selectedRoom = room }
@@ -1330,6 +1356,44 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             showTimeline(observer.snapshot, roomID: id, force: true)
         }
     }
+    /// Only newly seen mentions count against the current summary. Old opened rows can predate it.
+    @discardableResult
+    func markActivitySeen(_ seen: (ActivityItem) -> Bool) -> [ActivityItem] {
+        let opened = activity.markSeen(seen)
+        guard let roomID = opened.first?.roomID else { return opened }
+        let mentions = opened.count { $0.roomID == roomID && $0.hasMention }
+        guard mentions > 0, let index = rooms.firstIndex(where: { $0.id == roomID && $0.mentions > 0 }) else {
+            return opened
+        }
+        let room = rooms[index]
+        let unseen = activity.items.count { $0.roomID == roomID && $0.hasMention && !$0.opened }
+        let remaining = max(unseen, room.mentions - mentions)
+        guard remaining < room.mentions else { return opened }
+        let previous = acknowledgedRooms[roomID]
+        acknowledgedRooms[roomID] = RoomAcknowledgement(
+            snapshot: previous?.snapshot ?? RoomUnreadSnapshot(room), wholeRoom: previous?.wholeRoom ?? false,
+            through: max(previous?.through ?? .distantPast, opened.map(\.timestamp).max() ?? .distantPast),
+            remainingMentions: remaining)
+        displayedRooms[index].mentions = remaining
+        return opened
+    }
+
+    /// Notifications can arrive on either side of a room write. Only uncovered mentions can restore a badge.
+    private func reconcileLocalMentions(in roomID: String) {
+        guard var read = acknowledgedRooms[roomID] else { return }
+        let unseen = activity.items.count {
+            $0.roomID == roomID && $0.hasMention && !$0.opened
+                && (read.wholeRoom ? $0.timestamp > read.through : $0.timestamp >= read.through)
+        }
+        let count = min(read.snapshot.mentions, max(read.wholeRoom ? 0 : read.remainingMentions, unseen))
+        guard count != read.remainingMentions, let index = rooms.firstIndex(where: { $0.id == roomID }) else {
+            return
+        }
+        read.remainingMentions = count
+        acknowledgedRooms[roomID] = read
+        displayedRooms[index].mentions = count
+    }
+
     private func withdrawReadRooms(from previous: [ChatRoom], to current: [ChatRoom]) {
         guard client != nil, connectionStopTask == nil, !previous.isEmpty else { return }
         let currentByID = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1722,10 +1786,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         let refresher = RoomListRefresher()
         refresher.onChange = { [weak self, weak refresher] in
             guard let self, let refresher else { return }
-            if self.rooms != refresher.rooms { self.rooms = refresher.rooms }
+            self.rooms = refresher.rooms
             if self.workspaces != refresher.workspaces { self.workspaces = refresher.workspaces }
             if self.roomsLoaded != refresher.loaded { self.roomsLoaded = refresher.loaded }
-            self.threadFeed.updateRooms(refresher.rooms)
+            self.threadFeed.updateRooms(self.rooms)
             if self.roomsLoaded, !self.backfilledInitialRooms {
                 self.backfilledInitialRooms = true
                 self.backfillActivityNotifications(force: true)
@@ -2037,6 +2101,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     guard self.sessionGeneration == generation,
                         let item = self.activity.receive(notification, roomID: roomID, ownUserID: id, names: names)
                     else { return }
+                    if item.hasMention { self.reconcileLocalMentions(in: roomID) }
                     if !mentionedIDs.isEmpty, item.kind != .invite, !item.opened {
                         self.reconcileActivityReceipts(roomIDs: [roomID])
                     }
@@ -2219,6 +2284,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         isMarkingAllThreadsRead = false
         queuedMarkAllThreadsPlans = []
         participatedThreadKeys = []
+        acknowledgedRooms = [:]
         locallyMarkedUnreadRooms = []
         activity.clear()
         roomSubscriptions.attach(nil)
@@ -4693,7 +4759,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 roomID: target.roomID, rootID: target.rootID, eventID: target.eventID,
                 acknowledgedAt: serverReceiptCovered ? target.cutoff : nil,
                 deferPublish: deferBatchRefresh)
-            let openedItems = self.activity.markSeen { item in
+            let openedItems = self.markActivitySeen { item in
                 guard item.roomID == target.roomID, item.threadRootID == target.rootID else { return false }
                 let effectiveID = item.receiptEventID ?? item.eventID
                 if let effectiveID {
@@ -5007,7 +5073,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     marked = true
                     let acknowledgedAt = self.threadMessages.last(where: { $0.eventID == target.eventID })?.timestamp
                     let loadedEvents = Set(self.threadMessages.map(\.eventID))
-                    self.activity.markSeen { item in
+                    self.markActivitySeen { item in
                         guard item.roomID == target.identity.roomID, item.threadRootID == target.identity.rootID else {
                             return false
                         }
@@ -5485,6 +5551,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         lastAutomaticReceipt = nil
         lastThreadReceipt = nil
+        let snapshot = rooms.first { $0.id == roomID }.map(RoomUnreadSnapshot.init)
+        let latestActivity = activity.items.first { $0.roomID == roomID }?.timestamp
         var markedRead = false
         do {
             try await readDelivery.perform(roomID: roomID) { [weak self] in
@@ -5518,9 +5586,20 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     self.pendingActivityReceipts.removeValue(forKey: key)
                 }
                 if value {
+                    self.acknowledgedRooms[roomID] = nil
                     self.locallyMarkedUnreadRooms.insert(roomID)
                 } else {
                     self.locallyMarkedUnreadRooms.remove(roomID)
+                    if let snapshot, let index = self.rooms.firstIndex(where: { $0.id == roomID }),
+                        RoomUnreadSnapshot(self.rooms[index]) == snapshot
+                    {
+                        self.acknowledgedRooms[roomID] = RoomAcknowledgement(
+                            snapshot: self.acknowledgedRooms[roomID]?.snapshot ?? snapshot, wholeRoom: true,
+                            through: max(snapshot.latest ?? .distantPast, latestActivity ?? .distantPast),
+                            remainingMentions: 0)
+                        self.displayedRooms[index].clearUnread()
+                        self.reconcileLocalMentions(in: roomID)
+                    }
                     self.threadFeed.markRoomRead(roomID: roomID, snapshot: threadSnapshot)
                     self.markLocalThreadRootsRead(
                         roomID: roomID, roots: visibleThreadCutoffs, clearVisibleRoots: true)
@@ -6595,6 +6674,7 @@ extension MatrixService {
                         Task { await notifications.withdraw(withdrawKeys) }
                     }
                 }
+                for roomID in byRoom.keys { self.reconcileLocalMentions(in: roomID) }
             }
         }
         activityReceiptTask = task
@@ -6910,11 +6990,27 @@ extension MatrixService {
             threadFeed.updateNotifiedThreads(afterKeys)
             refreshUnreadThreads()
         }
-        if !reconcileRooms.isEmpty { reconcileActivityReceipts(roomIDs: reconcileRooms) }
+        if !reconcileRooms.isEmpty { await reconcileActivityReceipts(roomIDs: reconcileRooms).value }
+    }
+
+    /// Busy rooms can push a mention out of the general notification pages before Activity opens.
+    func unreadMention(in roomID: String) async -> ActivityItem? {
+        func known() -> ActivityItem? {
+            activity.items.first { $0.roomID == roomID && $0.hasMention && !$0.opened && $0.eventID != nil }
+        }
+        if let item = known() { return item }
+        let session = sessionGeneration
+        guard let client, !isPreview,
+            let entries = await Self.fetchServerNotifications(client: client, knownIDs: [], highlightsOnly: true),
+            session == sessionGeneration, !Task.isCancelled,
+            rooms.contains(where: { $0.id == roomID && $0.membership == "join" && $0.mentions > 0 })
+        else { return nil }
+        await ingestServerNotifications(entries.filter { $0.roomID == roomID && $0.hasHighlight })
+        return session == sessionGeneration && !Task.isCancelled ? known() : nil
     }
 
     private nonisolated static func fetchServerNotifications(
-        client: Client, knownIDs: Set<String>
+        client: Client, knownIDs: Set<String>, highlightsOnly: Bool = false
     ) async -> [ServerNotificationEntry]? {
         guard let session = try? client.session(), var baseURL = URL(string: session.homeserverUrl) else { return nil }
         baseURL.append(path: "_matrix/client/v3/notifications")
@@ -6926,6 +7022,7 @@ extension MatrixService {
             guard !Task.isCancelled else { return nil }
             guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
             var query = [URLQueryItem(name: "limit", value: "50")]
+            if highlightsOnly { query.append(URLQueryItem(name: "only", value: "highlight")) }
             if let nextToken { query.append(URLQueryItem(name: "from", value: nextToken)) }
             components.queryItems = query
             guard let targetURL = components.url else { return nil }

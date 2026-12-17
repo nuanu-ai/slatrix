@@ -311,6 +311,116 @@ struct ActivityBadgeTests {
         #expect(threadOnly.map(\.id) == ["thread-1"])
     }
 
+    // capability: activity.badge
+    @Test("Mark as read clears a mention-only badge through stale refreshes, but a later mention counts")
+    func readMentionOnlyRoom() async throws {
+        let room = FakeOpenRoom("!act:example.org", cached: [])
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        var stale = ChatRoom(id: room.id(), name: "Act", mentions: 1)
+        stale.latest = LatestMessage(body: "Hi", timestamp: Date(timeIntervalSince1970: 1), isOwn: false)
+        matrix.rooms = [stale]
+        try await matrix.setMarkedUnread(room.id(), value: false)
+        #expect(UnreadBadge.combined(matrix.rooms) == .none)
+        stale.favorite = true
+        stale.fullyReadEventID = "$marker"
+        matrix.rooms = [stale]
+        #expect(ActivityBadge.count(rooms: matrix.rooms, items: []) == 0)
+        #expect(matrix.rooms.first?.favorite == true)
+        stale.latest?.timestamp = Date(timeIntervalSince1970: 2)
+        matrix.rooms = [stale]
+        #expect(UnreadBadge.dock(matrix.rooms, notifications: true) == 1)
+    }
+
+    // capability: activity.badge
+    @Test("Reading a thread then the room covers the original summary only after the room write succeeds")
+    func threadThenRoomRead() async throws {
+        let room = FakeOpenRoom("!room-0", cached: [])
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        let stale = ChatRoom(id: room.id(), name: "Act", unreadMessages: 3, mentions: 2)
+        matrix.rooms = [stale]
+        let mention = Self.reply(0, mention: true)
+        matrix.activity.record(mention)
+        await matrix.markActivityThreadItemRead(mention)
+        #expect(matrix.rooms.first?.mentions == 1)
+        #expect(matrix.rooms.first?.unreadMessages == 3)
+        room.unreadFlagError = URLError(.notConnectedToInternet)
+        await #expect(throws: URLError.self) { try await matrix.setMarkedUnread(room.id(), value: false) }
+        #expect(UnreadBadge.combined(matrix.rooms) == .count("1"))
+        room.unreadFlagError = nil
+        try await matrix.setMarkedUnread(room.id(), value: false)
+        matrix.rooms = [stale]
+        #expect(UnreadBadge.combined(matrix.rooms) == .none)
+    }
+
+    // capability: activity.badge
+    @Test("A newer thread mention arriving before the room list refreshes still counts")
+    func mentionAfterLocalRead() async throws {
+        let room = FakeOpenRoom("!room-0", cached: [])
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        let stale = ChatRoom(id: room.id(), name: "Act", mentions: 1)
+        matrix.rooms = [stale]
+        let mention = Self.reply(0, mention: true)
+        matrix.activity.record(mention)
+        await matrix.markActivityThreadItemRead(mention)
+        #expect(matrix.rooms.first?.mentions == 0)
+        await matrix.ingestServerNotifications([
+            ServerNotificationEntry(
+                eventID: "$new", roomID: room.id(), senderID: "@alice:example.org",
+                eventType: "m.room.message", timestampMs: 2000, read: false, hasHighlight: true,
+                body: "Second mention", threadRootID: "$another")
+        ])
+        matrix.rooms = [stale]
+        #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == 1)
+        #expect(
+            ActivityFeedPolicy.filteredItems(
+                matrix.activity.items, roomsByID: [room.id(): matrix.rooms[0]], filter: .mentions, unreadOnly: true
+            ).map(\.eventID) == ["$new"])
+    }
+
+    // capability: activity.badge
+    @Test("A late notification counts only if the room read missed it", arguments: [true, false])
+    func notificationRacingRoomRead(newer: Bool) async throws {
+        let room = FakeOpenRoom("!act:example.org", cached: [])
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        let stale = ChatRoom(
+            id: room.id(), name: "Act", mentions: 1,
+            latest: LatestMessage(body: "Hi", timestamp: Date(timeIntervalSince1970: 1), isOwn: false))
+        matrix.rooms = [stale]
+        room.unreadFlagGate.arm()
+        defer { room.unreadFlagGate.release() }
+        let write = Task { try await matrix.setMarkedUnread(room.id(), value: false) }
+        try #require(await eventually { room.unreadFlagGate.isWaiting })
+        if !newer {
+            room.unreadFlagGate.release()
+            try await write.value
+            room.receipts = [.unthreaded: UserReceipt(eventId: "$late", receipt: Receipt(timestamp: 1_000))]
+        }
+        await matrix.ingestServerNotifications([
+            ServerNotificationEntry(
+                eventID: "$late", roomID: room.id(), senderID: "@alice:example.org",
+                eventType: "m.room.message", timestampMs: newer ? 2_000 : 1_000, read: false, hasHighlight: true,
+                body: "Late notification", threadRootID: "$thread")
+        ])
+        await matrix.reconcileActivityReceipts().value
+        room.unreadFlagGate.release()
+        try await write.value
+        matrix.rooms = [stale]
+        #expect(matrix.activity.items.first?.opened == !newer)
+        #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == (newer ? 1 : 0))
+    }
+
     // capability: activity.open-item
     @Test(
         "Seeing an Activity mention or thread reply sends a targeted receipt forward without moving older receipts back"

@@ -228,7 +228,13 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     override func sendSingleReceipt(receiptType: ReceiptType, thread: ReceiptThread, eventId: String) async throws {
         sentSingleReceipts.append((receiptType, thread, eventId))
     }
-    override func setUnreadFlag(newValue: Bool) async throws { unreadFlags.append(newValue) }
+    let unreadFlagGate = Gate()
+    var unreadFlagError: Error?
+    override func setUnreadFlag(newValue: Bool) async throws {
+        await unreadFlagGate.wait()
+        if let unreadFlagError { throw unreadFlagError }
+        unreadFlags.append(newValue)
+    }
     override func timelineWithConfiguration(configuration: TimelineConfiguration) async throws -> Timeline {
         focuses.append(configuration.focus)
         await buildGate.wait()
