@@ -16,14 +16,18 @@ struct ActivityHostedTests {
     init() throws { local = try TemporaryDirectory() }
 
     /// The whole window on `room`, with Activity holding `item`; `key` when the reader can read it.
-    private func host(_ room: FakeOpenRoom, item: ActivityItem, mentions: Int = 0, key: Bool) -> (
-        matrix: MatrixService, hosting: NSHostingView<AnyView>, window: NSWindow
-    ) {
+    private func host(_ room: FakeOpenRoom, item: ActivityItem, mentions: Int = 0, key: Bool, homeserver: String? = nil)
+        -> (
+            matrix: MatrixService, hosting: NSHostingView<AnyView>, window: NSWindow
+        )
+    {
         _ = NSApplication.shared
         UserDefaults.standard.removeObject(forKey: "room.@me:example.org")
         let matrix = MatrixService.scratch()
+        let client = FakeClient(rooms: [room])
+        client.homeserver = homeserver
         matrix.configureRoomOpenForChecks(
-            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            client: client, roomList: FakeRoomListService(),
             user: ChatUser(id: "@me:example.org", name: "Me"))
         matrix.status = .ready
         let vaultKey: @Sendable (String) async throws -> Data = { _ in Data(repeating: 0x5a, count: 32) }
@@ -130,6 +134,64 @@ struct ActivityHostedTests {
             await eventually {
                 matrix.activity.items.allSatisfy { !ActivityBadge.isUnread($0, room: matrix.rooms.first) }
             })
+    }
+
+    // capability: activity.open-item
+    @Test("An unread summary opens the known thread mention and leaves a missing mention unread")
+    func openUnreadSummary() async throws {
+        let root = FakeTimelineItem(textEvent("$root", body: "Root"))
+        let room = FakeOpenRoom("!activity:example.org", cached: [root])
+        room.threadRoots = ["$target": "$root"]
+        room.threadItems = [root, FakeTimelineItem(textEvent("$target", body: "Target"))]
+        let (matrix, hosting, window) = host(
+            room, item: item("$target", body: "Target", mention: true, root: "$root"), mentions: 2, key: true)
+        VoiceOver.listen()
+        defer {
+            VoiceOver.done()
+            window.contentView = nil
+            window.close()
+        }
+        await click("2 mentions", in: hosting)
+        #expect(
+            await eventually {
+                matrix.threadReadIdentity?.rootID == "$root" && matrix.activity.items.first?.opened == true
+            })
+        #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == 1)
+    }
+
+    // capability: activity.open-item
+    @Test("A lone mention missing from recent Activity opens its reply from the server highlights")
+    func recoverMissingMention() async throws {
+        let root = FakeTimelineItem(textEvent("$root", body: "Root"))
+        let room = FakeOpenRoom("!activity:example.org", cached: [root])
+        room.threadRoots = ["$target": "$root"]
+        room.threadItems = [root, FakeTimelineItem(textEvent("$target", body: "Target"))]
+        let server = try await FakeHomeserver(
+            room: room.id(),
+            messages: [
+                [
+                    "event_id": "$target", "type": "m.room.message", "sender": "@alice:example.org",
+                    "origin_server_ts": 1000, "content": ["body": "Target", "msgtype": "m.text"],
+                ]
+            ])
+        let (matrix, hosting, window) = host(
+            room, item: item("$other", body: "Unrelated", root: "$other-root"), mentions: 1, key: true,
+            homeserver: server.url)
+        VoiceOver.listen()
+        defer {
+            VoiceOver.done()
+            window.contentView = nil
+            window.close()
+            withExtendedLifetime(server) {}
+        }
+        await click("1 mention", in: hosting)
+        #expect(
+            await eventually {
+                matrix.threadReadIdentity?.rootID == "$root"
+                    && matrix.activity.items.contains { $0.eventID == "$target" && $0.opened }
+            })
+        #expect(matrix.rooms.first?.mentions == 0)
+        #expect(matrix.activity.items.first { $0.eventID == "$other" }?.opened == false)
     }
 
     // capability: activity.open-item

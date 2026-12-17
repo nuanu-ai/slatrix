@@ -124,6 +124,15 @@ final class FakeHomeserver: @unchecked Sendable {
             if rejectsToken { return (401, ["errcode": "M_UNKNOWN_TOKEN", "error": "Revoked"]) }
         }
         if rejectsToken { return (401, ["errcode": "M_UNKNOWN_TOKEN", "error": "Revoked"]) }
+        if path == "/_matrix/client/v3/notifications" {
+            let entries: [[String: Any]] =
+                target.contains("only=highlight")
+                ? messages.map {
+                    ["room_id": room, "event": $0, "read": false, "actions": [["set_tweak": "highlight"]]]
+                }
+                : []
+            return (200, ["notifications": entries])
+        }
         // GET /_matrix/client/v3/profile/{user}[/{field}], which the app reads once signed in.
         if method == "GET", segments.count >= 5, segments[3] == "profile" { return (200, ["displayname": "Me"]) }
         // POST /_matrix/client/v3/rooms/{room}/join

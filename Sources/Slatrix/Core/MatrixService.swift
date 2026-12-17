@@ -1129,31 +1129,40 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         authOperation == nil && !sessionCleanupPending && connectionStopTask == nil
     }
     var errorMessage: String?
-    @ObservationIgnored private var acknowledgedRooms: [String: RoomUnreadSnapshot] = [:]
+    private struct RoomAcknowledgement {
+        let snapshot: RoomUnreadSnapshot
+        /// A targeted read leaves other mentions and all conversation messages alone.
+        let remainingMentions: Int?
+    }
+    @ObservationIgnored private var acknowledgedRooms: [String: RoomAcknowledgement] = [:]
     var rooms: [ChatRoom] {
         get { displayedRooms }
         set {
             var next = newValue
             if !acknowledgedRooms.isEmpty {
-                var retained: [String: RoomUnreadSnapshot] = [:]
+                var retained: [String: RoomAcknowledgement] = [:]
                 for index in next.indices {
                     let room = next[index]
-                    guard room.membership == "join", let snapshot = acknowledgedRooms[room.id],
-                        snapshot == RoomUnreadSnapshot(room)
+                    guard room.membership == "join", let read = acknowledgedRooms[room.id],
+                        read.snapshot == RoomUnreadSnapshot(room)
                     else { continue }
-                    retained[room.id] = snapshot
-                    next[index].clearUnread()
+                    retained[room.id] = read
+                    if let remaining = read.remainingMentions {
+                        next[index].mentions = remaining
+                    } else {
+                        next[index].clearUnread()
+                    }
                 }
                 acknowledgedRooms = retained
             }
-            if displayedRooms != next { displayedRooms = next }
+            guard displayedRooms != next else { return }
+            let previous = displayedRooms
+            displayedRooms = next
+            withdrawReadRooms(from: previous, to: next)
         }
     }
     private var displayedRooms: [ChatRoom] = [] {
-        didSet {
-            updateSelectedRoom()
-            withdrawReadRooms(from: oldValue, to: displayedRooms)
-        }
+        didSet { updateSelectedRoom() }
     }
     var workspaces: [Workspace] = []
     /// False until the first read of the room list after signing in, so an empty list is not shown as no rooms.
@@ -1347,6 +1356,25 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             showTimeline(observer.snapshot, roomID: id, force: true)
         }
     }
+    /// Only newly seen mentions count against the current summary. Old opened rows can predate it.
+    @discardableResult
+    func markActivitySeen(_ seen: (ActivityItem) -> Bool) -> [ActivityItem] {
+        let opened = activity.markSeen(seen)
+        guard let roomID = opened.first?.roomID else { return opened }
+        let mentions = opened.count { $0.roomID == roomID && $0.hasMention }
+        guard mentions > 0, let index = rooms.firstIndex(where: { $0.id == roomID && $0.mentions > 0 }) else {
+            return opened
+        }
+        let room = rooms[index]
+        let unseen = activity.items.count { $0.roomID == roomID && $0.hasMention && !$0.opened }
+        let remaining = max(unseen, room.mentions - mentions)
+        guard remaining < room.mentions else { return opened }
+        acknowledgedRooms[roomID] = RoomAcknowledgement(
+            snapshot: acknowledgedRooms[roomID]?.snapshot ?? RoomUnreadSnapshot(room), remainingMentions: remaining)
+        displayedRooms[index].mentions = remaining
+        return opened
+    }
+
     private func withdrawReadRooms(from previous: [ChatRoom], to current: [ChatRoom]) {
         guard client != nil, connectionStopTask == nil, !previous.isEmpty else { return }
         let currentByID = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -4711,7 +4739,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 roomID: target.roomID, rootID: target.rootID, eventID: target.eventID,
                 acknowledgedAt: serverReceiptCovered ? target.cutoff : nil,
                 deferPublish: deferBatchRefresh)
-            let openedItems = self.activity.markSeen { item in
+            let openedItems = self.markActivitySeen { item in
                 guard item.roomID == target.roomID, item.threadRootID == target.rootID else { return false }
                 let effectiveID = item.receiptEventID ?? item.eventID
                 if let effectiveID {
@@ -5025,7 +5053,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     marked = true
                     let acknowledgedAt = self.threadMessages.last(where: { $0.eventID == target.eventID })?.timestamp
                     let loadedEvents = Set(self.threadMessages.map(\.eventID))
-                    self.activity.markSeen { item in
+                    self.markActivitySeen { item in
                         guard item.roomID == target.identity.roomID, item.threadRootID == target.identity.rootID else {
                             return false
                         }
@@ -5544,7 +5572,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     if let snapshot, let index = self.rooms.firstIndex(where: { $0.id == roomID }),
                         RoomUnreadSnapshot(self.rooms[index]) == snapshot
                     {
-                        self.acknowledgedRooms[roomID] = snapshot
+                        self.acknowledgedRooms[roomID] = RoomAcknowledgement(snapshot: snapshot, remainingMentions: nil)
                         self.displayedRooms[index].clearUnread()
                     }
                     self.threadFeed.markRoomRead(roomID: roomID, snapshot: threadSnapshot)
@@ -6939,8 +6967,26 @@ extension MatrixService {
         if !reconcileRooms.isEmpty { reconcileActivityReceipts(roomIDs: reconcileRooms) }
     }
 
+    /// Busy rooms can push a mention out of the general notification pages before Activity opens.
+    func unreadMention(in roomID: String) async -> ActivityItem? {
+        func known() -> ActivityItem? {
+            activity.items.first { $0.roomID == roomID && $0.hasMention && !$0.opened && $0.eventID != nil }
+        }
+        if let item = known() { return item }
+        let session = sessionGeneration
+        guard let client, !isPreview,
+            let entries = await Self.fetchServerNotifications(client: client, knownIDs: [], highlightsOnly: true),
+            session == sessionGeneration, !Task.isCancelled,
+            rooms.contains(where: { $0.id == roomID && $0.membership == "join" && $0.mentions > 0 })
+        else { return nil }
+        await ingestServerNotifications(entries.filter { $0.roomID == roomID && $0.hasHighlight && !$0.read })
+        guard session == sessionGeneration, !Task.isCancelled else { return nil }
+        await reconcileActivityReceipts(roomIDs: [roomID]).value
+        return session == sessionGeneration ? known() : nil
+    }
+
     private nonisolated static func fetchServerNotifications(
-        client: Client, knownIDs: Set<String>
+        client: Client, knownIDs: Set<String>, highlightsOnly: Bool = false
     ) async -> [ServerNotificationEntry]? {
         guard let session = try? client.session(), var baseURL = URL(string: session.homeserverUrl) else { return nil }
         baseURL.append(path: "_matrix/client/v3/notifications")
@@ -6952,6 +6998,7 @@ extension MatrixService {
             guard !Task.isCancelled else { return nil }
             guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
             var query = [URLQueryItem(name: "limit", value: "50")]
+            if highlightsOnly { query.append(URLQueryItem(name: "only", value: "highlight")) }
             if let nextToken { query.append(URLQueryItem(name: "from", value: nextToken)) }
             components.queryItems = query
             guard let targetURL = components.url else { return nil }

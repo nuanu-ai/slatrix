@@ -3475,7 +3475,7 @@ private struct ReadTracking: View {
                     timelines: [.init(matrix.messages), .init(matrix.threadMessages)]), initial: true
             ) {
                 let seen = inputs.seen(matrix)
-                let newlySeen = matrix.activity.markSeen { item in
+                let newlySeen = matrix.markActivitySeen { item in
                     item.eventID.flatMap { seen($0, item.roomID, item.threadRootID, item.kind == .reaction) } == true
                 }
                 if !newlySeen.isEmpty { acknowledgeActivity(newlySeen) }
