@@ -1378,17 +1378,20 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         return opened
     }
 
-    /// A push can beat the room list, even when one new mention replaces one just read.
-    private func noticeNewMention(_ item: ActivityItem) {
-        guard item.hasMention, !item.opened, var read = acknowledgedRooms[item.roomID],
-            item.timestamp >= read.through, read.remainingMentions < read.snapshot.mentions,
-            let index = rooms.firstIndex(where: { $0.id == item.roomID })
-        else { return }
-        let unseen = activity.items.count { $0.roomID == item.roomID && $0.hasMention && !$0.opened }
-        guard unseen > read.remainingMentions else { return }
-        read.remainingMentions = min(unseen, read.snapshot.mentions)
-        acknowledgedRooms[item.roomID] = read
-        displayedRooms[index].mentions = read.remainingMentions
+    /// Notifications can arrive on either side of a room write. Only uncovered mentions can restore a badge.
+    private func reconcileLocalMentions(in roomID: String) {
+        guard var read = acknowledgedRooms[roomID] else { return }
+        let unseen = activity.items.count {
+            $0.roomID == roomID && $0.hasMention && !$0.opened
+                && (read.wholeRoom ? $0.timestamp > read.through : $0.timestamp >= read.through)
+        }
+        let count = min(read.snapshot.mentions, max(read.wholeRoom ? 0 : read.remainingMentions, unseen))
+        guard count != read.remainingMentions, let index = rooms.firstIndex(where: { $0.id == roomID }) else {
+            return
+        }
+        read.remainingMentions = count
+        acknowledgedRooms[roomID] = read
+        displayedRooms[index].mentions = count
     }
 
     private func withdrawReadRooms(from previous: [ChatRoom], to current: [ChatRoom]) {
@@ -2098,7 +2101,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     guard self.sessionGeneration == generation,
                         let item = self.activity.receive(notification, roomID: roomID, ownUserID: id, names: names)
                     else { return }
-                    self.noticeNewMention(item)
+                    if item.hasMention { self.reconcileLocalMentions(in: roomID) }
                     if !mentionedIDs.isEmpty, item.kind != .invite, !item.opened {
                         self.reconcileActivityReceipts(roomIDs: [roomID])
                     }
@@ -5595,6 +5598,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                             through: max(snapshot.latest ?? .distantPast, latestActivity ?? .distantPast),
                             remainingMentions: 0)
                         self.displayedRooms[index].clearUnread()
+                        self.reconcileLocalMentions(in: roomID)
                     }
                     self.threadFeed.markRoomRead(roomID: roomID, snapshot: threadSnapshot)
                     self.markLocalThreadRootsRead(
@@ -6670,6 +6674,7 @@ extension MatrixService {
                         Task { await notifications.withdraw(withdrawKeys) }
                     }
                 }
+                for roomID in byRoom.keys { self.reconcileLocalMentions(in: roomID) }
             }
         }
         activityReceiptTask = task
@@ -6978,17 +6983,14 @@ extension MatrixService {
         let beforeKeys = threadParticipationKeys()
         for var item in hydrated {
             item.allowsNativeNotification = false
-            if activity.recordBackfilled(item), !item.opened {
-                noticeNewMention(item)
-                reconcileRooms.insert(item.roomID)
-            }
+            if activity.recordBackfilled(item), !item.opened { reconcileRooms.insert(item.roomID) }
         }
         let afterKeys = threadParticipationKeys()
         if afterKeys != beforeKeys {
             threadFeed.updateNotifiedThreads(afterKeys)
             refreshUnreadThreads()
         }
-        if !reconcileRooms.isEmpty { reconcileActivityReceipts(roomIDs: reconcileRooms) }
+        if !reconcileRooms.isEmpty { await reconcileActivityReceipts(roomIDs: reconcileRooms).value }
     }
 
     /// Busy rooms can push a mention out of the general notification pages before Activity opens.
@@ -7004,9 +7006,7 @@ extension MatrixService {
             rooms.contains(where: { $0.id == roomID && $0.membership == "join" && $0.mentions > 0 })
         else { return nil }
         await ingestServerNotifications(entries.filter { $0.roomID == roomID && $0.hasHighlight })
-        guard session == sessionGeneration, !Task.isCancelled else { return nil }
-        await reconcileActivityReceipts(roomIDs: [roomID]).value
-        return session == sessionGeneration ? known() : nil
+        return session == sessionGeneration && !Task.isCancelled ? known() : nil
     }
 
     private nonisolated static func fetchServerNotifications(

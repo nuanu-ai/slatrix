@@ -228,8 +228,10 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     override func sendSingleReceipt(receiptType: ReceiptType, thread: ReceiptThread, eventId: String) async throws {
         sentSingleReceipts.append((receiptType, thread, eventId))
     }
+    let unreadFlagGate = Gate()
     var unreadFlagError: Error?
     override func setUnreadFlag(newValue: Bool) async throws {
+        await unreadFlagGate.wait()
         if let unreadFlagError { throw unreadFlagError }
         unreadFlags.append(newValue)
     }

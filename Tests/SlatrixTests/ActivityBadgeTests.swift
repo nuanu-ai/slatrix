@@ -386,6 +386,41 @@ struct ActivityBadgeTests {
             ).map(\.eventID) == ["$new"])
     }
 
+    // capability: activity.badge
+    @Test("A late notification counts only if the room read missed it", arguments: [true, false])
+    func notificationRacingRoomRead(newer: Bool) async throws {
+        let room = FakeOpenRoom("!act:example.org", cached: [])
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        let stale = ChatRoom(
+            id: room.id(), name: "Act", mentions: 1,
+            latest: LatestMessage(body: "Hi", timestamp: Date(timeIntervalSince1970: 1), isOwn: false))
+        matrix.rooms = [stale]
+        room.unreadFlagGate.arm()
+        defer { room.unreadFlagGate.release() }
+        let write = Task { try await matrix.setMarkedUnread(room.id(), value: false) }
+        try #require(await eventually { room.unreadFlagGate.isWaiting })
+        if !newer {
+            room.unreadFlagGate.release()
+            try await write.value
+            room.receipts = [.unthreaded: UserReceipt(eventId: "$late", receipt: Receipt(timestamp: 1_000))]
+        }
+        await matrix.ingestServerNotifications([
+            ServerNotificationEntry(
+                eventID: "$late", roomID: room.id(), senderID: "@alice:example.org",
+                eventType: "m.room.message", timestampMs: newer ? 2_000 : 1_000, read: false, hasHighlight: true,
+                body: "Late notification", threadRootID: "$thread")
+        ])
+        await matrix.reconcileActivityReceipts().value
+        room.unreadFlagGate.release()
+        try await write.value
+        matrix.rooms = [stale]
+        #expect(matrix.activity.items.first?.opened == !newer)
+        #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == (newer ? 1 : 0))
+    }
+
     // capability: activity.open-item
     @Test(
         "Seeing an Activity mention or thread reply sends a targeted receipt forward without moving older receipts back"
