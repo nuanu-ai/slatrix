@@ -10,6 +10,28 @@ private func fields(_ messages: [AgentMessage]) -> [(String, String, String)] {
 
 @MainActor
 struct AgentRoomTests {
+    @Test("History distinguishes reaching the start of an empty channel from exhausting a page budget")
+    func truncatedHistory() async throws {
+        let room = FakeOpenRoom("!dev:example.org", cached: [])
+        await #expect(throws: (any Error).self) { try await AgentRoom.read(room, limit: 3) }
+    }
+
+    @Test("Losing the response after the send starts never suggests an automatic retry")
+    func lostAcknowledgment() async {
+        final class LostReply: Room, @unchecked Sendable {
+            override func sendRaw(eventType: String, content: String) async throws -> String {
+                throw URLError(.timedOut)
+            }
+        }
+        let room = LostReply(noHandle: .init())
+        do {
+            _ = try await AgentRoom.send("once", to: room)
+            Issue.record("The message was never confirmed")
+        } catch {
+            #expect(error.localizedDescription.contains("Delivery unknown"))
+        }
+    }
+
     // capability: agents.cli
     @Test("send posts a plain text m.room.message through the real SDK and returns its server event ID")
     func sendPlainTextLoopback() async throws {

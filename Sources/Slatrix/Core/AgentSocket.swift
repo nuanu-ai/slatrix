@@ -108,7 +108,7 @@ final class AgentSocket {
             reply = try JSONDecoder().decode(Reply.self, from: read(fd, limit: responseLimit))
         } catch {
             guard arguments.first == "send" else { throw error }
-            throw MatrixServiceError.request("Delivery unknown. Check the channel before sending again.")
+            throw AgentCommand.unknownDelivery
         }
         switch reply {
         case .result(let result): return result

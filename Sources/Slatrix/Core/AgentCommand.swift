@@ -6,6 +6,8 @@ enum AgentCommand: Equatable {
     case read(String, String, Int)
     case send(String, String, String)
 
+    static let unknownDelivery = MatrixServiceError.request("Delivery unknown. Check the channel before sending again.")
+
     static let usage = """
         slatrix identities
         slatrix rooms --as NAME

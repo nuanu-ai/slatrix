@@ -25,14 +25,17 @@ enum AgentRoom {
         let pageSize = UInt16(min(max(limit, 20), 100))
         var messages = await snapshot()
         // Bound work when a busy channel contains mostly media.
+        var reachedStart = false
         for _ in 0..<20 {
-            guard messages.count < limit else { break }
+            guard messages.count < limit, !reachedStart else { break }
             try Task.checkCancellation()
-            let endReached = try await timeline.paginateBackwards(numEvents: pageSize)
+            reachedStart = try await timeline.paginateBackwards(numEvents: pageSize)
             messages = await snapshot()
-            if endReached { break }
         }
         try Task.checkCancellation()
+        guard reachedStart || messages.count >= limit else {
+            throw MatrixServiceError.request("History incomplete. Try a smaller limit.")
+        }
         return Array(messages.suffix(limit))
     }
 
@@ -40,7 +43,11 @@ enum AgentRoom {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         let content = String(decoding: try encoder.encode(PlainTextContent(body: text)), as: UTF8.self)
-        return try await room.sendRaw(eventType: "m.room.message", content: content)
+        do {
+            return try await room.sendRaw(eventType: "m.room.message", content: content)
+        } catch {
+            throw AgentCommand.unknownDelivery
+        }
     }
 
     private static func extractMessages(from items: [TimelineItem]) -> [AgentMessage] {
