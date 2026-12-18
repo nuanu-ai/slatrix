@@ -17,6 +17,10 @@
     {"id": "auth.restore", "what": "Reopening the app keeps you signed in.", "mac": "done", "android": "done"},
     {"id": "auth.sign-out", "what": "Sign out.", "mac": "done", "android": "done"},
 
+    {"id": "accounts.switch", "what": "Add a Matrix account and switch between signed-in accounts.", "mac": "missing", "android": "missing"},
+    {"id": "agents.access", "what": "Choose which channels a local agent can read or post in for each account.", "mac": "missing", "android": "n/a: local Mac tools"},
+    {"id": "agents.cli", "what": "List identities and channels, read messages and send text from a named account in the CLI.", "mac": "missing", "android": "n/a: local Mac tools"},
+
     {"id": "home.workspace-switcher", "what": "Switch between workspaces, which are Matrix spaces.", "mac": "done", "android": "done"},
     {"id": "home.conversations", "what": "See a workspace's channels and direct messages together.", "mac": "done", "android": "done"},
     {"id": "home.dms", "what": "See every direct message, newest first, with its latest message.", "mac": "done", "android": "done"},
