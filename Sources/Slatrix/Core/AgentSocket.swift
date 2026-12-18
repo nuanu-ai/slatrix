@@ -103,8 +103,14 @@ final class AgentSocket {
         defer { try? stream.close() }
         try configure(fd)
         try write(arguments, to: stream, limit: requestLimit)
-        let data = try read(fd, limit: responseLimit)
-        switch try JSONDecoder().decode(Reply.self, from: data) {
+        let reply: Reply
+        do {
+            reply = try JSONDecoder().decode(Reply.self, from: read(fd, limit: responseLimit))
+        } catch {
+            guard arguments.first == "send" else { throw error }
+            throw MatrixServiceError.request("Delivery unknown. Check the channel before sending again.")
+        }
+        switch reply {
         case .result(let result): return result
         case .failure(let message): throw MatrixServiceError.request(message)
         }
