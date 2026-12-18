@@ -7,7 +7,7 @@ struct ChannelHeader: View {
     enum Action: Hashable {
         case details(RoomInfoView.Tab)
         case profile(ChatUser)
-        case notifications, star, invite, markUnread, markRead
+        case notifications, agentAccess, star, invite, markUnread, markRead
         case copyLink, search, leave
     }
     let matrix: MatrixService
@@ -132,9 +132,14 @@ struct ChannelHeader: View {
         func item(_ id: String, _ title: String, enabled: Bool = true, _ action: Action) -> MessageMenuCommand {
             MessageMenuCommand(id: id, title: title, isEnabled: enabled) { perform(action) }
         }
-        return [
+        var commands = [
             item("details", "Open \(noun) details", .details(.about)),
             item("notifications", "Edit notifications…", enabled: joined, .notifications),
+        ]
+        if !isPreview && AgentAccess.isEligibleChannel(room) {
+            commands.append(item("agent-access", "Agent Access…", .agentAccess))
+        }
+        commands.append(contentsOf: [
             item("star", room.favorite ? "Unstar \(noun)" : "Star \(noun)", enabled: !isPreview, .star),
             MessageMenuCommand(id: "people-divider", isSeparator: true),
             item("invite", "Invite people…", enabled: joined && room.canInvite != false, .invite),
@@ -147,6 +152,7 @@ struct ChannelHeader: View {
             MessageMenuCommand(id: "leave", title: "Leave \(noun)", isEnabled: joined, isDestructive: true) {
                 perform(.leave)
             },
-        ]
+        ])
+        return commands
     }
 }

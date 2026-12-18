@@ -92,7 +92,6 @@ struct RootView: View {
     /// Any modal at all, such as a confirmation the timeline opened; read outside the body only.
     @State private var modalShown = false
     private let accounts: Accounts?
-    @State private var editingAccess = false
     @State private var switchingAccount = false
     @State private var signingInAgain = false
     @State private var identityPrompt = false
@@ -398,7 +397,7 @@ struct RootView: View {
             timelineID: matrix.timelineSelectionID, threadID: threadRoot?.eventID, readyThreadID: threadReadyID)
     }
     private var hasPresentedSheet: Bool {
-        editingAccess || showRecovery || creation != nil || channelDetails != nil || leaving != nil
+        showRecovery || creation != nil || channelDetails != nil || leaving != nil
             || roomDetails != nil || roomNotifications != nil || forwarding != nil
             || mediaCaption != nil || matrixJoin != nil || logoutConfirmation
             || logoutRecovery.request != nil || logoutRecovery.isBusy
@@ -462,7 +461,7 @@ struct RootView: View {
 
     @ViewBuilder private func modal(_ kind: InWindowModal.Kind) -> some View {
         switch kind {
-        case .preferences(let tab):
+        case .preferences(let tab, let roomID):
             PreferencesView(
                 matrix: matrix, onClose: closeModal,
                 onLogout: {
@@ -478,7 +477,7 @@ struct RootView: View {
                     closeModal()
                     editingProfile = true
                 }, tab: tab, workspaceID: workspaceID,
-                onAddAccount: { switchAccount(to: nil, fromSettings: true) }
+                onAddAccount: { switchAccount(to: nil, fromSettings: true) }, accessRoomID: roomID
             ).onAppear { Performance.finishOnScreen(.preferencesOpen) }
         case .switcher:
             QuickSwitcherView(
@@ -713,8 +712,6 @@ struct RootView: View {
                 let action = notification.userInfo?["action"] as? String ?? ""
                 if action == "switch-account" || action == "add-account" {
                     switchAccount(to: notification.object as? MatrixService)
-                } else if action == "agent-access" {
-                    if !hasModal && !identityPrompt && matrix.agentStoreID != nil { editingAccess = true }
                 } else {
                     handleMenu(action)
                 }
@@ -803,14 +800,6 @@ struct RootView: View {
                         creation = nil
                         inviteTargetRoomID = nil
                     })
-            }
-            .modal(isPresented: $editingAccess) {
-                if let accounts, let id = matrix.user?.id {
-                    AgentAccessView(
-                        accountID: id, rooms: matrix.rooms, access: accounts.access(for: matrix),
-                        save: { value in try accounts.save(value, for: matrix) },
-                        onClose: { editingAccess = false })
-                }
             }
             .modal(isPresented: $showRecovery) {
                 EncryptionRecoveryView(matrix: matrix, onClose: { showRecovery = false })
@@ -1517,6 +1506,10 @@ struct RootView: View {
         case .details(let tab): channelDetails = ChannelDetailsSelection(room: room, tab: tab)
         case .profile(let person): openProfile(person.id, fallback: person)
         case .notifications: roomNotifications = DetailsSelection(id: room.id)
+        case .agentAccess:
+            guard !hasModal, !hasNativeModal, !identityPrompt, !matrix.verification.isPresented else { return }
+            Performance.start(.preferencesOpen)
+            modals.current = .preferences(.accounts, roomID: room.id)
         case .star: run { try await matrix.setFavorite(room, value: !room.favorite) }
         case .invite: presentCreation(.invite)
         case .markUnread: markReadState(room, unread: true)
@@ -3236,7 +3229,6 @@ struct RootView: View {
         clearComposerState()
         workspaceID = nil
         workspaceInitialized = false
-        editingAccess = false
         channelDetails = nil
         leaving = nil
         channelPanel = nil

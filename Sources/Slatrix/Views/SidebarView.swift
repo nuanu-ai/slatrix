@@ -139,7 +139,7 @@ struct SidebarView: View {
         }.padding(.leading, m.sp2).frame(height: m.control)
     }
 
-    /// You, with your status, Preferences and signing out; and an update or the preview's way out beside you.
+    /// You, with your status, accounts, Settings and signing out; and an update or the preview's way out beside you.
     private var footer: some View {
         let sender = accounts?.senderName
         let statusText = matrix.connectionStatusLabel
@@ -150,6 +150,7 @@ struct SidebarView: View {
             Menu {
                 Text(matrix.user?.name ?? "Slatrix")
                 if let id = matrix.user?.id { Text(id) }
+                Button("Profile", action: onProfile)
                 Divider()
                 Text(statusText)
                 if let host = matrix.homeserverHost { Text(host) }
@@ -157,11 +158,12 @@ struct SidebarView: View {
                     Button("Reconnect", action: onReconnect).disabled(!canManuallyReconnect)
                 }
                 Divider()
-                if let accounts {
-                    Menu("Accounts") { AccountMenuItems(accounts: accounts) }
+                if let accounts, !matrix.isPreview {
+                    AccountMenuItems(accounts: accounts, inMenuBar: false)
+                    Divider()
+                    Button("Accounts & Agents…") { AccountMenuItems.post("manage-accounts") }
                 }
-                Button("Profile", action: onProfile)
-                Button("Preferences…") { onPreferences() }
+                Button("Settings…") { onPreferences() }
                 Divider()
                 Button(
                     matrix.isPreview ? "Leave preview" : matrix.sessionExpired ? "Sign in again" : "Sign out",

@@ -59,6 +59,38 @@ struct ChannelHeaderTests {
         #expect(items.dropLast().last?.isSeparator == true)
     }
 
+    // capability: agents.access
+    @Test("Joined channels open agent access from More")
+    func agentAccess() throws {
+        for room in [
+            ChatRoom(id: "!team", name: "Team"),
+            ChatRoom(id: "!ops", name: "Ops", isPrivate: true),
+        ] {
+            var ran: [ChannelHeader.Action] = []
+            let items = menu(room) { ran.append($0) }
+            let item = try #require(items.first { $0.title == "Agent Access…" })
+            #expect(item.isEnabled)
+            item.perform()
+            #expect(ran == [.agentAccess])
+        }
+    }
+
+    @Test("⋮ omits Agent Access… in previews and for DMs, spaces, or non-joined rooms")
+    func agentAccessOmitted() {
+        let ineligible: [(ChatRoom, Bool)] = [
+            (ChatRoom(id: "!team", name: "Team"), true),
+            (ChatRoom(id: "!dm", name: "Alex", isDirect: true), false),
+            (ChatRoom(id: "!space", name: "Engineering", isSpace: true), false),
+            (ChatRoom(id: "!invite", name: "Secret", membership: "invite"), false),
+            (ChatRoom(id: "!left", name: "Archive", membership: "leave"), false),
+            (ChatRoom(id: "!banned", name: "Nope", membership: "ban"), false),
+            (ChatRoom(id: "!knock", name: "Lobby", membership: "knock"), false),
+        ]
+        for (room, isPreview) in ineligible {
+            #expect(!menu(room, isPreview: isPreview).contains { $0.title == "Agent Access…" })
+        }
+    }
+
     /// How many pixels of the toolbar's conversation buttons carry colour; the rest of the capsule is grey.
     private func accentPixels(open panel: ChannelPanel) throws -> Int {
         let room = ChatRoom(id: "!design:example.org", name: "Design")
