@@ -103,4 +103,41 @@ struct AccountTests {
         #expect(accounts.current === agent)
         #expect(!accounts.services.contains { $0 === unfinished })
     }
+
+    // capability: agents.access
+    @Test("A channel grants access to its own joined agent account, even with a different local room name")
+    func channelAccess() throws {
+        let root = try TemporaryDirectory()
+        let roots = [root.path("support"), root.path("cache")]
+        let accounts = Accounts(credentials: SecureSessionStore(file: root.path("sessions")), roots: roots)
+        let owner = accounts.current
+        owner.user = ChatUser(id: "@owner:example.org", name: "Owner")
+        let room = ChatRoom(id: "!project:example.org", name: "project")
+        owner.rooms = [room]
+        accounts.add()
+        let bot = accounts.current
+        let store = UUID().uuidString
+        _ = try SessionStores.create(store, roots: roots)
+        bot.configureRoomOpenForChecks(
+            client: FakeClient(), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@bot:example.org", name: "Bot"), storeID: store)
+        accounts.select(owner)
+        let other = ChatRoom(id: "!other:example.org", name: room.name)
+        bot.rooms = [other]
+        try accounts.save(AgentAccess(alias: "bot", enabled: true, permissions: [other.id: .read]), for: bot)
+        #expect(accounts.channelAgents(in: room.id).isEmpty)
+        bot.rooms.append(ChatRoom(id: room.id, name: "internal"))
+        let agent = try #require(accounts.channelAgents(in: room.id).first)
+        try accounts.setPermission(.write, for: agent, in: room.id)
+        #expect(accounts.access(for: bot).permissions == [other.id: .read, room.id: .write])
+        #expect(accounts.current === owner && accounts.access(for: owner).permissions.isEmpty)
+        bot.rooms[1].canPostMessages = false
+        #expect(accounts.channelAgents(in: room.id).first?.permission == .read)
+        #expect(throws: MatrixServiceError.self) { try accounts.setPermission(.write, for: agent, in: room.id) }
+        try accounts.setPermission(.off, for: agent, in: room.id)
+        #expect(accounts.access(for: bot).permissions[room.id] == nil)
+        bot.rooms[1].isDirect = true
+        #expect(accounts.channelAgents(in: room.id).isEmpty)
+        #expect(throws: MatrixServiceError.self) { try accounts.setPermission(.read, for: agent, in: room.id) }
+    }
 }

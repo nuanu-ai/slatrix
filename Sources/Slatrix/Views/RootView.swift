@@ -477,7 +477,8 @@ struct RootView: View {
                 onEditProfile: {
                     closeModal()
                     editingProfile = true
-                }, tab: tab, workspaceID: workspaceID
+                }, tab: tab, workspaceID: workspaceID,
+                onAddAccount: { switchAccount(to: nil, fromSettings: true) }
             ).onAppear { Performance.finishOnScreen(.preferencesOpen) }
         case .switcher:
             QuickSwitcherView(
@@ -3152,10 +3153,16 @@ struct RootView: View {
         return "\(action) as \(name)"
     }
 
-    private func switchAccount(to target: MatrixService?) {
-        guard let accounts, !switchingAccount, !sendingComposers.values.contains(true), !hasModal, !hasNativeModal,
+    private func switchAccount(to target: MatrixService?, fromSettings: Bool = false) {
+        guard let accounts, !switchingAccount, !sendingComposers.values.contains(true), !hasNativeModal,
             matrix.canChangeAuthentication, !matrix.verification.isPresented
         else { return }
+        if fromSettings {
+            guard case .preferences = modals.current, !hasPresentedSheet else { return }
+            closeModal()
+        } else if hasModal {
+            return
+        }
         switchingAccount = true
         Task { @MainActor in
             defer { switchingAccount = false }
@@ -3314,9 +3321,9 @@ struct RootView: View {
             modals.current = .shortcuts
             return
         }
-        if action == "preferences" {
+        if action == "preferences" || action == "manage-accounts" {
             Performance.start(.preferencesOpen)
-            modals.current = .preferences(.appearance)
+            modals.current = .preferences(action == "manage-accounts" ? .accounts : .appearance)
             return
         }
         guard matrix.user != nil else { return }

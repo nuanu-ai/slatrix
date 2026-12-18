@@ -189,3 +189,35 @@ import Observation
         }
     }
 }
+
+extension Accounts {
+    struct ChannelAgent: Identifiable {
+        let id: String
+        let user: ChatUser
+        let alias: String
+        let permission: AgentPermission
+        let canPost: Bool
+    }
+
+    func channelAgents(in roomID: String) -> [ChannelAgent] {
+        guard current.rooms.contains(where: { $0.id == roomID && AgentAccess.isEligibleChannel($0) }) else { return [] }
+        return services.compactMap { service in
+            guard let id = service.agentStoreID, let user = service.user, let alias = activeAlias(for: service),
+                let room = service.rooms.first(where: { $0.id == roomID }), AgentAccess.isEligibleChannel(room)
+            else { return nil }
+            return ChannelAgent(
+                id: id, user: user, alias: alias, permission: access(for: service).permission(for: room),
+                canPost: room.canPostMessages != false)
+        }
+    }
+
+    func setPermission(_ permission: AgentPermission, for agent: ChannelAgent, in roomID: String) throws {
+        // Membership, the identity and posting rights can change while the menu is open.
+        guard let latest = channelAgents(in: roomID).first(where: { $0.id == agent.id && $0.alias == agent.alias }),
+            permission != .write || latest.canPost, let service = services.first(where: { $0.agentStoreID == agent.id })
+        else { throw MatrixServiceError.request("Channel access changed. Check the account and try again.") }
+        var value = access(for: service)
+        value.permissions[roomID] = permission == .off ? nil : permission
+        try save(value, for: service)
+    }
+}
