@@ -67,7 +67,7 @@ struct SlatrixApp: App {
                 do {
                     try socket.start { [accounts] args in try await accounts.execute(args) }
                 } catch {
-                    matrix.errorMessage = "Couldn’t start agent access. " + error.localizedDescription
+                    matrix.errorMessage = "Couldn’t start agent access. Check whether another copy of Slatrix is open."
                 }
             }
             .environmentObject(appearance)
@@ -172,41 +172,6 @@ struct SlatrixApp: App {
     }
     private func menuAction(_ action: String) {
         NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": action])
-    }
-}
-
-struct AccountMenuItems: View {
-    let accounts: Accounts
-    private var matrix: MatrixService { accounts.current }
-    var body: some View {
-        ForEach(Array(accounts.services.enumerated()), id: \.offset) { _, account in
-            let alias = accounts.access(for: account).alias
-            let name = account.user?.id ?? "Sign in"
-            let label = alias.isEmpty ? name : "\(alias) — \(name)"
-            Toggle(
-                label,
-                isOn: Binding(
-                    get: { account === matrix },
-                    set: { if $0 { post("switch-account", account: account) } })
-            ).disabled(!account.canChangeAuthentication)
-        }
-        Divider()
-        Button("Add Account…") { post("add-account") }
-            .disabled(matrix.user == nil || matrix.isPreview)
-        Button("Agent Access…") { post("agent-access") }
-            .disabled(matrix.agentStoreID == nil)
-        let access = accounts.access(for: matrix)
-        if access.enabled, access.validAlias, let executable = Bundle.main.executableURL {
-            Button("Copy Agent Prompt") {
-                let prompt = AgentCommand.prompt(alias: access.alias, executable: executable.path)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(prompt, forType: .string)
-            }
-        }
-    }
-
-    private func post(_ action: String, account: MatrixService? = nil) {
-        NotificationCenter.default.post(name: .menuAction, object: account, userInfo: ["action": action])
     }
 }
 

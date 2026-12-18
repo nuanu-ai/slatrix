@@ -1,6 +1,6 @@
 import Foundation
 
-enum AgentPermission: String, Codable {
+enum AgentPermission: String, Codable, CaseIterable {
     case off, read, write
 }
 

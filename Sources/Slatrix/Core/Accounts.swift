@@ -13,8 +13,17 @@ import Observation
 
     var senderName: String? {
         guard services.count > 1, let user = current.user else { return nil }
-        let alias = access(for: current).alias
-        return alias.isEmpty ? user.id : alias
+        return activeAlias(for: current) ?? user.id
+    }
+
+    func activeAlias(for service: MatrixService) -> String? {
+        let value = access(for: service)
+        guard value.enabled, value.validAlias,
+            !services.contains(where: {
+                $0 !== service && access(for: $0).enabled && access(for: $0).alias == value.alias
+            })
+        else { return nil }
+        return value.alias
     }
 
     init(credentials: SecureSessionStore = .shared, roots: [URL] = SessionStores.roots) {
@@ -39,11 +48,11 @@ import Observation
         select(previous)
     }
 
-    func signedOut(_ service: MatrixService) {
+    func signedOut(_ service: MatrixService, signingInAgain: Bool = false) {
         guard service === current, service.status == .signedOut, !service.sessionCleanupPending,
             let other = services.first(where: { $0 !== service && $0.user != nil })
         else { return }
-        select(other)
+        if signingInAgain { previous = other } else { select(other) }
     }
 
     func select(_ service: MatrixService) {
@@ -81,12 +90,12 @@ import Observation
                 services = slots.sorted { $0 == "primary" && $1 != "primary" }.map {
                     MatrixService(credentials: credentials.scoped(to: $0), storeRoots: roots)
                 }
-                current = services[0]
                 await withTaskGroup(of: Void.self) { group in
                     for service in services {
                         group.addTask { await service.restore() }
                     }
                 }
+                current = services.first { $0.user != nil } ?? services[0]
             }
         } catch {
             current.errorMessage = MatrixService.safeError(error)
@@ -123,7 +132,7 @@ import Observation
         func json(_ value: some Encodable) throws -> String {
             String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
         }
-        let enabled = services.filter { access(for: $0).enabled && access(for: $0).validAlias }
+        let enabled = services.filter { activeAlias(for: $0) != nil }
         let denied = MatrixServiceError.request("Identity or channel unavailable. Check slatrix identities and rooms.")
         func account(_ alias: String) throws -> MatrixService {
             let matches = enabled.filter { access(for: $0).alias == alias }

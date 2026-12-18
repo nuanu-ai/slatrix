@@ -80,6 +80,7 @@ struct RootView: View {
     private let accounts: Accounts?
     @State private var editingAccess = false
     @State private var switchingAccount = false
+    @State private var signingInAgain = false
     @State private var identityPrompt = false
     @State private var showRecovery = false
     @State private var editingProfile = false
@@ -424,12 +425,16 @@ struct RootView: View {
                 closesOnClickOutside: true, content: modal)
         }
         .onChange(of: matrix.status) { _, status in
-            if status == .signedOut { accounts?.signedOut(matrix) }
+            if status == .signedOut {
+                accounts?.signedOut(matrix, signingInAgain: signingInAgain)
+                signingInAgain = false
+            }
         }
         .disabled(switchingAccount)
         .focusedSceneValue(
             \.accountActionsEnabled,
-            !bootstrapping && !switchingAccount && !hasPresentedSheet && modals.current == nil && !modalShown
+            !bootstrapping && !switchingAccount && !sendingComposers.values.contains(true) && !hasPresentedSheet
+                && modals.current == nil && !modalShown
                 && !matrix.verification.isPresented && matrix.canChangeAuthentication
         )
         .covered(coverage.viewer)
@@ -700,32 +705,34 @@ struct RootView: View {
                 if !enabled { PlatformIntegration.shared.clearNotifications() }
             }
             .onChange(of: appearance.notificationPreview) { _, _ in platform.clearNotificationPreviews() }
-            .task(
-                id: LaterReminderInputs(
-                    list: matrix.savedMessages.list, accountID: reminderAccount,
-                    preview: appearance.notificationPreview)
-            ) { await syncLaterReminders() }
+            .task(id: LaterReminderInputs(lists: reminderLists, preview: appearance.notificationPreview)) {
+                await syncLaterReminders()
+            }
     }
 
     private struct LaterReminderInputs: Equatable {
-        var list: SavedMessages
-        var accountID: String?
+        var lists: [String: SavedMessages]
         var preview: Bool
     }
-    /// Who Later's reminders notify: nobody in the preview or with notifications off.
-    private var reminderAccount: String? {
-        appearance.notifications && !matrix.isPreview ? matrix.user?.id : nil
+
+    private var reminderLists: [String: SavedMessages] {
+        guard appearance.notifications else { return [:] }
+        var lists: [String: SavedMessages] = [:]
+        for service in accounts?.services ?? [matrix] where !service.isPreview {
+            if let id = service.user?.id { lists[id] = service.savedMessages.list }
+        }
+        return lists
     }
+
     private func syncLaterReminders() async {
-        let preview = appearance.notificationPreview
-        let account = reminderAccount
-        await platform.laterReminders.sync(matrix.savedMessages.list, accountID: account, preview: preview) { item in
-            guard let account,
+        let services = accounts?.services ?? [matrix]
+        await platform.laterReminders.sync(reminderLists, preview: appearance.notificationPreview) { account, item in
+            guard let service = services.first(where: { $0.user?.id == account }),
                 let target = MatrixNotificationTarget(accountID: account, roomID: item.roomID, eventID: item.eventID)
             else { return nil }
-            let room = matrix.rooms.first { $0.id == item.roomID }
+            let room = service.rooms.first { $0.id == item.roomID }
             var (title, body) = (room?.name ?? "Slatrix", "Reminder")
-            if let message = try? await matrix.messagePreview(roomID: item.roomID, eventID: item.eventID) {
+            if let message = try? await service.messagePreview(roomID: item.roomID, eventID: item.eventID) {
                 let text = DesktopMessageNotification.message(
                     room: room?.name ?? "", sender: message.senderName, direct: room?.isDirect ?? false,
                     body: ActivityService.previewBody(for: message))
@@ -887,6 +894,7 @@ struct RootView: View {
                 if accounts == nil { await matrix.restore() }
                 bootstrapping = false
                 loadLocalData()
+                if accounts != nil { roomsChanged(matrix.rooms) }
                 appearance.systemIsDark = systemScheme == .dark
                 platform.setNotificationAccount(matrix.isPreview ? nil : matrix.user?.id)
                 openPendingNotification()
@@ -3093,6 +3101,7 @@ struct RootView: View {
         resetUI()
     }
     private func beginLogout() {
+        signingInAgain = matrix.sessionExpired
         let owner = logoutOwner
         Task { @MainActor in
             await logoutRecovery.signOut(
@@ -3122,7 +3131,7 @@ struct RootView: View {
     }
 
     private func switchAccount(to target: MatrixService?) {
-        guard let accounts, !switchingAccount, !hasModal, !hasNativeModal,
+        guard let accounts, !switchingAccount, !sendingComposers.values.contains(true), !hasModal, !hasNativeModal,
             matrix.canChangeAuthentication, !matrix.verification.isPresented
         else { return }
         switchingAccount = true
@@ -3130,6 +3139,7 @@ struct RootView: View {
             defer { switchingAccount = false }
             do {
                 try await flushLocalData()
+                guard !sendingComposers.values.contains(true) else { return }
                 await attachmentDrafts.close()
                 if let target { accounts.select(target) } else { accounts.add() }
             } catch {
@@ -3197,6 +3207,7 @@ struct RootView: View {
         clearComposerState()
         workspaceID = nil
         workspaceInitialized = false
+        editingAccess = false
         channelDetails = nil
         leaving = nil
         channelPanel = nil

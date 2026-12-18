@@ -4,6 +4,29 @@ import Testing
 @testable import Slatrix
 
 struct MultiAccountStorageTests {
+    @Test("Damage to another session leaves the owner signed in with the original draft key")
+    func damagedSibling() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("credentials")
+        let store = SecureSessionStore(file: file)
+        let session = StoredSession(
+            accessToken: "test", userId: "@owner:example.org", deviceId: "TEST",
+            homeserverUrl: "https://example.org", storeID: UUID().uuidString,
+            storeKey: try SecureSessionStore.generateStoreKey())
+        try store.save(session)
+        let key = try store.localStateKey(accountID: session.userId)
+        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        object["version"] = 2
+        let slot = UUID().uuidString
+        object["additionalSessions"] = [slot: ["deviceId": "incomplete"]]
+        try JSONSerialization.data(withJSONObject: object).write(to: file)
+        #expect(try store.load() == session)
+        try store.scoped(to: slot).delete()
+        #expect(try store.load() == session)
+        #expect(try store.localStateKey(accountID: session.userId) == key)
+    }
+
     // capability: accounts.switch
     @Test("Adding and removing a second sign-in keeps the first session and each account's encrypted drafts readable")
     func retained() throws {

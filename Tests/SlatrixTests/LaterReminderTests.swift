@@ -47,6 +47,19 @@ struct LaterReminderTests {
         }
     }
 
+    @Test("Switching keeps both accounts’ reminders, signing out withdraws only that account’s reminders")
+    func switchingAccounts() async {
+        let queue = Queue()
+        let schedule = LaterReminderSchedule(transport: queue)
+        let due = Date().addingTimeInterval(600)
+        let list = SavedMessages().reminding(roomID: room, eventID: "$one", at: due, now: Date())
+        let agent = "@agent:example.org"
+        await schedule.sync([owner: list, agent: list], preview: false) { _, _ in nil }
+        #expect(Set(queue.queued.values.map { $0.1.target.accountID }) == [owner, agent])
+        await schedule.sync([owner: list], preview: false) { _, _ in nil }
+        #expect(queue.queued.values.map { $0.1.target.accountID } == [owner])
+    }
+
     // capability: later.remind
     @Test("A reminder to come notifies at its time and opens its message; completing it withdraws the notification")
     func queuesAndWithdraws() async {
@@ -195,5 +208,14 @@ struct LaterReminderTests {
         await older.value
         #expect(reads.ids.count == 1)
         #expect(queue.queued.values.map(\.1.body) == ["Reminder", "Reminder"])
+    }
+}
+
+extension LaterReminderSchedule {
+    fileprivate func sync(
+        _ list: SavedMessages, accountID: String?, preview: Bool,
+        notification: (SavedMessageReference) async -> DesktopMessageNotification?
+    ) async {
+        await sync(accountID.map { [$0: list] } ?? [:], preview: preview) { _, item in await notification(item) }
     }
 }

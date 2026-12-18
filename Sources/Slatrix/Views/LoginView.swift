@@ -23,7 +23,7 @@ struct LoginView: View {
             VStack(spacing: m.sp24) {
                 Image(nsImage: NSApplication.shared.applicationIconImage).resizable()
                     .frame(width: m(Self.heroTile), height: m(Self.heroTile))
-                Text(onCancel == nil ? "Sign in to Slatrix" : "Add an Account").font(m.font(.largeTitle, .bold))
+                Text(onCancel == nil ? "Sign in to Slatrix" : "Add Account").font(m.font(.largeTitle, .bold))
                     .foregroundStyle(colors.textPrimary)
                 VStack(alignment: .leading, spacing: m.sp16) {
                     field("Homeserver") {

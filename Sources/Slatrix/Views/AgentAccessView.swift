@@ -9,6 +9,7 @@ struct AgentAccessView: View {
     let onClose: () -> Void
     @State private var search = ""
     @State private var error: String?
+    @FocusState private var naming: Bool
     @Environment(\.metrics) private var m
     @ThemeColors private var colors
 
@@ -30,21 +31,19 @@ struct AgentAccessView: View {
 
     var body: some View {
         Modal(
-            title: "Agent access", height: 560, onClose: onClose, secondary: ModalAction("Cancel", action: onClose),
+            title: "Agent Access", height: 560, onClose: onClose, secondary: ModalAction("Cancel", action: onClose),
             primary: ModalAction("Save", disabled: draft.enabled && !draft.validAlias, action: apply)
         ) {
             ScrollView {
                 VStack(alignment: .leading, spacing: m.sp12) {
                     Text(accountID).font(m.font(.body)).foregroundStyle(colors.textSecondary).textSelection(.enabled)
-                    Toggle("Allow local agents to use this account", isOn: $draft.enabled).toggleStyle(.switch)
+                    Toggle("Allow local agents to use this account", isOn: $draft.enabled)
+                        .toggleStyle(.switch).controlSize(m.zoom > 1.2 ? .large : .regular)
+                        .onChange(of: draft.enabled) { _, enabled in naming = enabled }
                     VStack(alignment: .leading, spacing: m.sp12) {
                         LabeledContent("Identity") {
                             TextField("Identity", text: $draft.alias).labelsHidden().textFieldStyle(.field)
-                        }
-                        if !draft.validAlias {
-                            Text(
-                                "Use up to 32 lowercase letters, numbers, dots, underscores or hyphens. Start with a letter or number."
-                            ).font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
+                                .focused($naming)
                         }
                         SearchField(prompt: "Search channels", text: $search)
                         let results = rooms.filter {
@@ -65,29 +64,44 @@ struct AgentAccessView: View {
                                         }
                                     }.help(room.id)
                                     Spacer(minLength: 0)
-                                    Picker(
-                                        room.writtenName,
-                                        selection: Binding(
-                                            get: {
-                                                draft.enabled
-                                                    ? draft.permission(for: room) : draft.permissions[room.id] ?? .off
-                                            },
-                                            set: { draft.permissions[room.id] = $0 == .off ? nil : $0 }
-                                        )
-                                    ) {
-                                        Text("Off").tag(AgentPermission.off)
-                                        Text("Read only").tag(AgentPermission.read)
-                                        Text("Read & send").tag(AgentPermission.write).disabled(
-                                            room.canPostMessages == false)
-                                    }.labelsHidden().fixedSize().accessibilityLabel(room.writtenName)
+                                    permissionMenu(room)
                                 }
                             }
                         }
                     }.disabled(!draft.enabled)
                 }.font(m.font(.body)).padding(m.sp4)
             }
-            if let error { InlineErrorView(message: error) }
+            .onChange(of: draft) { error = nil }
+            .overlay(alignment: .bottom) {
+                if draft.enabled && !draft.validAlias {
+                    Banner(text: "Start with a–z or 0–9. Use up to 32 characters including . _ -")
+                } else if let error {
+                    Banner(text: error, onDismiss: { self.error = nil })
+                }
+            }
         }
+    }
+
+    private func permissionMenu(_ room: ChatRoom) -> some View {
+        let access = Binding<AgentPermission>(
+            get: { draft.permissions[room.id] ?? .off },
+            set: { draft.permissions[room.id] = $0 == .off ? nil : $0 })
+        let label = duplicateNames.contains(room.name) ? "\(room.writtenName), \(room.id)" : room.writtenName
+        return Menu {
+            Picker(label, selection: access) {
+                ForEach(AgentPermission.allCases, id: \.self) { permission in
+                    Text(permission.title).tag(permission)
+                        .disabled(permission == .write && room.canPostMessages == false)
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            HStack(spacing: m.sp8) {
+                Text(access.wrappedValue.title)
+                Image(systemName: "chevron.up.chevron.down").font(m.font(.caption, .medium))
+            }
+        }
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.secondary).controlSize(.small).fixedSize()
+        .accessibilityLabel(label).accessibilityValue(access.wrappedValue.title)
     }
 
     private func apply() {
@@ -95,5 +109,15 @@ struct AgentAccessView: View {
             try save(draft)
             onClose()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+extension AgentPermission {
+    fileprivate var title: String {
+        switch self {
+        case .off: "Off"
+        case .read: "Read only"
+        case .write: "Read & send"
+        }
     }
 }

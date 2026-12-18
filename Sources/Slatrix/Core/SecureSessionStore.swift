@@ -152,24 +152,41 @@ final class SecureSessionStore: @unchecked Sendable {
     }
 
     private func readEnvelope() throws -> CredentialEnvelope {
-        try readData().map(Self.decodeEnvelope) ?? CredentialEnvelope()
+        guard let data = try readData() else { return CredentialEnvelope() }
+        if let envelope = try? Self.decodeEnvelope(data) { return envelope }
+        let recovered = try Self.repairing(data)
+        guard recovered.additionalSessions != nil else { throw StoreError.invalidSession }
+        return recovered
     }
 
-    /// The record as it reads or, when damaged, only the vault keys that still read on their own, so a damaged
-    /// record never stops anyone signing in or out. A record from a newer build is never rewritten.
+    /// Recover independent sessions and draft keys only for formats this build understands.
     private static func repairing(_ data: Data) throws -> CredentialEnvelope {
         if let envelope = try? decodeEnvelope(data) { return envelope }
         let record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        // Compared as a number, so a version too large for an Int, or written as 2.0, still counts as newer.
-        if record?["additionalSessions"] != nil || (record?["version"] as? NSNumber)?.doubleValue ?? 0 > 1 {
+        let version = (record?["version"] as? NSNumber)?.doubleValue ?? 0
+        var envelope = CredentialEnvelope()
+        if version == 2, let slots = record?["additionalSessions"] as? [String: Any] {
+            envelope.version = 2
+            envelope.additionalSessions = [:]
+            var records = slots.filter { UUID(uuidString: $0.key) != nil }
+            records["primary"] = record?["session"]
+            for (slot, value) in records {
+                guard JSONSerialization.isValidJSONObject(value),
+                    let session = try? JSONDecoder().decode(
+                        StoredSession.self, from: JSONSerialization.data(withJSONObject: value)),
+                    (try? session.validate()) != nil
+                else { continue }
+                envelope[slot] = session
+            }
+        } else if version > 1 || record?["additionalSessions"] != nil {
             throw StoreError.invalidSession
         }
-        var envelope = CredentialEnvelope()
         for case (let account, let text as String) in record?["vaultKeys"] as? [String: Any] ?? [:] {
             if validAccountID(account), let key = Data(base64Encoded: text), key.count == 32 {
                 envelope.vaultKeys[account] = key
             }
         }
+        try envelope.validate()
         return envelope
     }
 

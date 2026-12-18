@@ -77,9 +77,12 @@ struct AccountTests {
         #expect(bot.selectedRoomID == "!elsewhere:localhost")
         let history = try await accounts.execute(["read", "--as", "claude-agent", "#dev", "--limit", "1"])
         #expect(try JSONDecoder().decode([AgentMessage].self, from: Data(history.utf8)).map(\.body) == ["hello"])
+        accounts.select(bot)
+        #expect(accounts.senderName == "claude-agent")
         access.enabled = false
         try accounts.save(access, for: bot)
         await #expect(throws: (any Error).self) { try await accounts.execute(args) }
+        #expect(accounts.senderName == "@me:localhost")
         #expect(server.bodies == ["hello"])
     }
 
