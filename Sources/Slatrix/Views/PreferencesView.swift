@@ -18,7 +18,9 @@ struct PreferencesView: View {
     @State var tab = Tab.appearance
     var workspaceID: String? = nil
     var onAddAccount: () -> Void = {}
-    var accessRoomID: String? = nil
+    @State var accessRoomID: String? = nil
+    @State private var selectedAccount: MatrixService?
+    @State private var accessError: String?
     var readOpenAtLogin: @Sendable () async -> Bool = { await PlatformIntegration.shared.loadOpenAtLogin() }
     @State private var themeScope = ThemeScope.all
     @State private var requestingNotifications = false
@@ -129,7 +131,10 @@ struct PreferencesView: View {
                         case .notifications: notificationsPane
                         case .accounts:
                             if let accounts, !matrix.isPreview, matrix.user != nil {
-                                AccountSettings(accounts: accounts, onAdd: onAddAccount, roomID: accessRoomID) {
+                                AccountSettings(
+                                    accounts: accounts, onAdd: onAddAccount, roomID: $accessRoomID,
+                                    selected: $selectedAccount, error: $accessError
+                                ) {
                                     Button("Edit profile", action: onEditProfile).buttonStyle(.secondary)
                                     currentAccountActions
                                 }
@@ -140,6 +145,14 @@ struct PreferencesView: View {
                         }
                     }.padding(m.sp24).frame(maxWidth: .infinity, alignment: .leading)
                 }.scrollIndicators(.visible)
+                    .overlay(alignment: .bottom) {
+                        if tab == .accounts, let accessError {
+                            Banner(
+                                text: accessError, symbol: "exclamationmark.triangle",
+                                onDismiss: { self.accessError = nil }
+                            ).accessibilityLabel(accessError)
+                        }
+                    }
             }.overlay(alignment: .top) { Divider().overlay(colors.border) }
         }
         .preferredColorScheme(appearance.preferredColorScheme)

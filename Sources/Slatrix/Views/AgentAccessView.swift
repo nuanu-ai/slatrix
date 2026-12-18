@@ -4,10 +4,11 @@ struct AgentAccessView: View {
     let accountID: String
     let rooms: [ChatRoom]
     let access: AgentAccess
+    let identityError: (String) -> String?
+    @Binding var error: String?
     let save: (AgentAccess) throws -> Void
     @State private var edited: String?
     @State private var pendingEnable = false
-    @State private var error: String?
     @State private var search = ""
     @State private var copied: UUID?
     @FocusState private var naming: Bool
@@ -24,10 +25,11 @@ struct AgentAccessView: View {
         let count = channels.lazy.filter { access.permission(for: $0) != .off }.count
         VStack(alignment: .leading, spacing: m.sp16) {
             VStack(spacing: m.sp12) {
-                Toggle(
-                    "Allow agents to act as \(MatrixID.localpart(accountID))",
-                    isOn: Binding(get: { expanded }, set: toggle)
-                )
+                let title = "Allow agents to act as \(MatrixID.localpart(accountID))"
+                Toggle(isOn: Binding(get: { expanded }, set: toggle)) {
+                    Text(title).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityLabel(title)
                 .font(m.font(.body, .semibold)).toggleStyle(.switch)
                 .controlSize(m.zoom > 1.2 ? .large : .regular)
                 if expanded {
@@ -44,7 +46,7 @@ struct AgentAccessView: View {
                     }
                 }
             }.padding(m.sp16)
-                .background(colors.raised, in: RoundedRectangle(cornerRadius: m.radiusLarge))
+                .background(colors.surfaceCard, in: RoundedRectangle(cornerRadius: m.radiusLarge))
                 .overlay(RoundedRectangle(cornerRadius: m.radiusLarge).strokeBorder(colors.border))
             if access.enabled {
                 HStack {
@@ -54,19 +56,16 @@ struct AgentAccessView: View {
                         .font(m.font(.caption)).foregroundStyle(colors.textSecondary)
                 }
                 SearchField(prompt: "Search channels", text: $search)
-                channelRows(channels)
+                channelRows(channels).disabled(alias != access.alias)
             }
         }
         .font(m.font(.body))
         .onChange(of: naming) { _, focused in if !focused { commitAlias() } }
-        .onDisappear { commitAlias() }
+        .onDisappear { if edited != nil && identityError(alias) == nil { commitAlias() } }
         .task(id: copied) {
             guard copied != nil else { return }
             try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled { copied = nil }
-        }
-        .overlay(alignment: .bottom) {
-            if let error { Banner(text: error, onDismiss: { self.error = nil }) }
         }
     }
 
@@ -78,7 +77,7 @@ struct AgentAccessView: View {
                     get: { alias },
                     set: {
                         edited = $0
-                        error = nil
+                        error = identityError($0)
                         copied = nil
                     })
             ).labelsHidden().textFieldStyle(.field).focused($naming).onSubmit(commitAlias)
@@ -124,8 +123,9 @@ struct AgentAccessView: View {
                     Spacer(minLength: 0)
                     AgentPermissionMenu(
                         label: duplicate ? "\(room.writtenName), \(room.id)" : room.writtenName,
-                        permission: access.permission(for: room), canPost: room.canPostMessages != false
+                        permission: access.permissions[room.id] ?? .off, canPost: room.canPostMessages != false
                     ) { level in
+                        guard alias == access.alias else { return }
                         var next = access
                         next.permissions[room.id] = level == .off ? nil : level
                         apply(next)
@@ -155,10 +155,6 @@ struct AgentAccessView: View {
         var next = access
         next.enabled = true
         next.alias = alias
-        guard next.validAlias else {
-            error = "Start with a–z or 0–9. Use up to 32 characters including . _ -"
-            return
-        }
         if apply(next) {
             pendingEnable = false
             edited = nil
@@ -186,6 +182,7 @@ struct AgentPermissionMenu: View {
     @ThemeColors private var colors
 
     var body: some View {
+        let title = permission == .write && !canPost ? "Read & send (currently read only)" : permission.title
         let selection = Binding<AgentPermission>(
             get: { permission },
             set: { next in
@@ -201,13 +198,13 @@ struct AgentPermissionMenu: View {
             }.pickerStyle(.inline)
         } label: {
             HStack(spacing: m.sp8) {
-                Text(permission.title)
+                Text(title)
                 Image(systemName: "chevron.up.chevron.down").font(m.font(.caption, .medium))
             }
             .foregroundStyle(permission == .off ? colors.textSecondary : colors.textPrimary)
         }
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.secondary).controlSize(.small).fixedSize()
-        .accessibilityLabel(label).accessibilityValue(permission.title)
+        .accessibilityLabel(label).accessibilityValue(title)
     }
 }
 

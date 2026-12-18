@@ -132,7 +132,13 @@ struct AccountTests {
         #expect(accounts.access(for: bot).permissions == [other.id: .read, room.id: .write])
         #expect(accounts.current === owner && accounts.access(for: owner).permissions.isEmpty)
         bot.rooms[1].canPostMessages = false
-        #expect(accounts.channelAgents(in: room.id).first?.permission == .read)
+        let restricted = try #require(accounts.channelAgents(in: room.id).first)
+        #expect(restricted.permission == .write && !restricted.canPost)
+        #expect(accounts.access(for: bot).permission(for: bot.rooms[1]) == .read)
+        try accounts.setPermission(.read, for: restricted, in: room.id)
+        bot.rooms[1].canPostMessages = true
+        #expect(accounts.access(for: bot).permission(for: bot.rooms[1]) == .read)
+        bot.rooms[1].canPostMessages = false
         #expect(throws: MatrixServiceError.self) { try accounts.setPermission(.write, for: agent, in: room.id) }
         try accounts.setPermission(.off, for: agent, in: room.id)
         #expect(accounts.access(for: bot).permissions[room.id] == nil)

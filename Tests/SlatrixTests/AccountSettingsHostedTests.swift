@@ -46,6 +46,22 @@ struct AccountSettingsHostedTests {
             })
         #expect(await eventually { !accessible("#review", in: host).isEmpty })
         #expect(accessible("Sign out", in: host).isEmpty)
+        func identity(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.stringValue == "claude-agent" { return field }
+            return view.subviews.lazy.compactMap { identity(in: $0) }.first
+        }
+        let field = try #require(identity(in: host))
+        field.selectText(nil)
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText("Bad Name", replacementRange: editor.selectedRange())
+        try #require(await eventually { field.stringValue == "Bad Name" })
+        #expect(await eventually { !accessible("Start with", in: host).isEmpty })
+        let menu = try #require(accessible("#review", in: host).first)
+        #expect(menu.isAccessibilityEnabled?() == false)
+        editor.selectAll(nil)
+        editor.insertText("new-name", replacementRange: editor.selectedRange())
+        window.makeFirstResponder(nil)
+        #expect(await eventually { accounts.activeAlias(for: bot) == "new-name" })
         #expect(accounts.current === owner && owner.selectedRoomID == "!mine:example.org")
     }
 }

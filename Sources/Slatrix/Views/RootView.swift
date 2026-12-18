@@ -3156,6 +3156,10 @@ struct RootView: View {
         } else if hasModal {
             return
         }
+        guard editTarget == nil else {
+            matrix.errorMessage = "Finish editing your message before switching accounts."
+            return
+        }
         switchingAccount = true
         Task { @MainActor in
             defer { switchingAccount = false }

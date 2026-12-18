@@ -61,7 +61,7 @@ struct KeyboardShortcutsView: View {
                         shortcut("Actual size", keys: "⌘0", spoken: "Command zero")
                     }
                     section("Slatrix") {
-                        shortcut("Preferences", keys: "⌘,", spoken: "Command comma")
+                        shortcut("Settings", keys: "⌘,", spoken: "Command comma")
                         shortcut("Keyboard shortcuts", keys: "⌘/", spoken: "Command slash")
                     }
                 }
