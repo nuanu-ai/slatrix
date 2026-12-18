@@ -62,13 +62,20 @@ struct AccountSettingsHostedTests {
         #expect(
             await eventually { accessible("Save Identity", in: host).contains { $0.isAccessibilityEnabled?() == true } }
         )
-        window.makeFirstResponder(nil)
+        let save = try #require(accessible("Save Identity", in: host).first)
+        _ = save.accessibilityPerformPress?()
         #expect(await eventually { accounts.activeAlias(for: bot) == "new-name" })
         try accounts.save(
             AgentAccess(alias: "new-name", enabled: false, permissions: ["!review:example.org": .write]), for: bot)
         try #require(await eventually { accessible("Copy Setup Prompt", in: host).isEmpty })
         #expect(accessible("#review", in: host).contains { $0.isAccessibilityEnabled?() == true })
         #expect(accounts.activeAlias(for: bot) == nil)
+        bot.rooms = []
+        try #require(await eventually { !accessible("Remove access to !review:example.org", in: host).isEmpty })
+        let remove = try #require(accessible("Remove access to !review:example.org", in: host).first)
+        _ = remove.accessibilityPerformPress?()
+        #expect(
+            await eventually { accounts.access(for: bot).permissions.isEmpty && accounts.activeAlias(for: bot) == nil })
         #expect(accounts.current === owner && owner.selectedRoomID == "!mine:example.org")
     }
 }

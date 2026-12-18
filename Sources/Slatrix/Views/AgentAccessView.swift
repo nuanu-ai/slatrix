@@ -22,7 +22,9 @@ struct AgentAccessView: View {
 
     var body: some View {
         let channels = rooms.filter(AgentAccess.isEligibleChannel)
-        let count = channels.lazy.filter { (access.permissions[$0.id] ?? .off) != .off }.count
+        let granted = Set(access.permissions.filter { $0.value != .off }.keys)
+        let unavailable = granted.subtracting(channels.map(\.id))
+        let count = granted.count - unavailable.count
         VStack(alignment: .leading, spacing: m.sp16) {
             VStack(spacing: m.sp12) {
                 let title = "Allow agents to act as \(MatrixID.localpart(accountID))"
@@ -48,6 +50,19 @@ struct AgentAccessView: View {
             }.padding(m.sp16)
                 .background(colors.surfaceCard, in: RoundedRectangle(cornerRadius: m.radiusLarge))
                 .overlay(RoundedRectangle(cornerRadius: m.radiusLarge).strokeBorder(colors.border))
+            if !unavailable.isEmpty {
+                Text("Saved access to unavailable channels").font(m.font(.body, .semibold))
+                ForEach(unavailable.sorted(), id: \.self) { id in
+                    HStack(spacing: m.sp8) {
+                        Text(id).lineLimit(1).truncationMode(.middle).help(id)
+                        Spacer(minLength: 0)
+                        Text(access.permissions[id]?.title ?? "").foregroundStyle(colors.textSecondary)
+                        Button("Remove") { setPermission(.off, in: id) }
+                            .buttonStyle(.textLink).accessibilityLabel("Remove access to \(id)")
+                            .disabled(expanded && alias != access.alias)
+                    }
+                }
+            }
             if access.enabled || count > 0 {
                 HStack {
                     Text(access.enabled ? "Channel access" : "Saved channel access").font(m.font(.body, .semibold))
@@ -131,15 +146,17 @@ struct AgentAccessView: View {
                     AgentPermissionMenu(
                         label: duplicate ? "\(room.writtenName), \(room.id)" : room.writtenName,
                         permission: access.permissions[room.id] ?? .off, canPost: room.canPostMessages != false
-                    ) { level in
-                        guard !expanded || alias == access.alias else { return }
-                        var next = access
-                        next.permissions[room.id] = level == .off ? nil : level
-                        apply(next)
-                    }
+                    ) { level in setPermission(level, in: room.id) }
                 }
             }
         }
+    }
+
+    private func setPermission(_ level: AgentPermission, in roomID: String) {
+        guard !expanded || alias == access.alias else { return }
+        var next = access
+        next.permissions[roomID] = level == .off ? nil : level
+        apply(next)
     }
 
     private func toggle(_ enabled: Bool) {
