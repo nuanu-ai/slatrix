@@ -26,11 +26,11 @@ enum SessionStores {
     }
 
     /// Deletes stores left by failed sign-ins and earlier accounts. Only store-ID folders are touched.
-    static func removeAll(except storeID: String?, roots: [URL] = roots) {
+    static func removeAll(exceptIDs: Set<String>, roots: [URL] = roots) {
         for root in roots {
             let parent = root.appendingPathComponent("Sessions", isDirectory: true)
             let names = (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
-            for name in names where UUID(uuidString: name) != nil && name != storeID {
+            for name in names where UUID(uuidString: name) != nil && !exceptIDs.contains(name) {
                 try? FileManager.default.removeItem(at: parent.appendingPathComponent(name, isDirectory: true))
             }
         }

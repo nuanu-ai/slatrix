@@ -1,0 +1,179 @@
+import Foundation
+import Observation
+
+@MainActor @Observable final class Accounts {
+    private var grants: [String: AgentAccess] = [:]
+    private(set) var restored = false
+    private let credentials: SecureSessionStore
+    private let roots: [URL]
+    private(set) var services: [MatrixService]
+    private(set) var current: MatrixService
+    private var previous: MatrixService?
+    var isAdding: Bool { previous != nil && current.user == nil }
+
+    var senderName: String? {
+        guard services.count > 1, let user = current.user else { return nil }
+        let alias = access(for: current).alias
+        return alias.isEmpty ? user.id : alias
+    }
+
+    init(credentials: SecureSessionStore = .shared, roots: [URL] = SessionStores.roots) {
+        self.credentials = credentials
+        self.roots = roots
+        let first = MatrixService(credentials: credentials, storeRoots: roots)
+        current = first
+        services = [first]
+    }
+
+    func add() {
+        guard current.user != nil, !current.isPreview else { return }
+        let next = MatrixService(credentials: credentials.scoped(to: UUID().uuidString), storeRoots: roots)
+        services.append(next)
+        let origin = current
+        select(next)
+        previous = origin
+    }
+
+    func cancelAdding() {
+        guard isAdding, current.canChangeAuthentication, let previous else { return }
+        select(previous)
+    }
+
+    func signedOut(_ service: MatrixService) {
+        guard service === current, service.status == .signedOut, !service.sessionCleanupPending,
+            let other = services.first(where: { $0 !== service && $0.user != nil })
+        else { return }
+        select(other)
+    }
+
+    func select(_ service: MatrixService) {
+        guard services.contains(where: { $0 === service }), current !== service else { return }
+        if current.user == nil && (isAdding || current.status == .signedOut) && !current.sessionCleanupPending {
+            let removed = current
+            services.removeAll { $0 === removed }
+        }
+        previous = nil
+        current.notificationHandler = nil
+        current.notifications = nil
+        current = service
+    }
+
+    func restore() async {
+        guard !restored else { return }
+        let credentials = credentials
+        let roots = roots
+        do {
+            let (slots, grants) = try await Task.detached(priority: .userInitiated) {
+                let stores = try credentials.savedStores()
+                let slots = stores.keys.sorted()
+                let ids = Set(stores.values)
+                SessionStores.removeAll(exceptIDs: ids, roots: roots)
+                var grants: [String: AgentAccess] = [:]
+                for id in ids {
+                    if let data = try? Data(contentsOf: Self.accessURL(id, root: roots[0])) {
+                        grants[id] = try? JSONDecoder().decode(AgentAccess.self, from: data)
+                    }
+                }
+                return (slots, grants)
+            }.value
+            self.grants = grants
+            if !slots.isEmpty {
+                services = slots.sorted { $0 == "primary" && $1 != "primary" }.map {
+                    MatrixService(credentials: credentials.scoped(to: $0), storeRoots: roots)
+                }
+                current = services[0]
+                await withTaskGroup(of: Void.self) { group in
+                    for service in services {
+                        group.addTask { await service.restore() }
+                    }
+                }
+            }
+        } catch {
+            current.errorMessage = MatrixService.safeError(error)
+        }
+        restored = true
+    }
+
+    private nonisolated static func accessURL(_ id: String, root: URL) -> URL {
+        root.appendingPathComponent("Sessions/\(id)/agent-access.json")
+    }
+
+    func access(for service: MatrixService) -> AgentAccess {
+        service.agentStoreID.flatMap { grants[$0] } ?? AgentAccess()
+    }
+
+    func save(_ access: AgentAccess, for service: MatrixService) throws {
+        guard let id = service.agentStoreID, services.contains(where: { $0 === service }) else {
+            throw MatrixServiceError.signedOut
+        }
+        guard access.validAlias || !access.enabled else { throw MatrixServiceError.request("Choose an identity.") }
+        guard
+            !access.enabled
+                || !services.contains(where: {
+                    $0 !== service && self.access(for: $0).enabled && self.access(for: $0).alias == access.alias
+                })
+        else { throw MatrixServiceError.request("Another account uses this identity.") }
+        let url = Self.accessURL(id, root: roots[0])
+        try JSONEncoder().encode(access).write(to: url, options: .atomic)
+        grants[id] = access
+    }
+
+    func execute(_ arguments: [String]) async throws -> String {
+        let command = try AgentCommand(arguments)
+        func json(_ value: some Encodable) throws -> String {
+            String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+        }
+        let enabled = services.filter { access(for: $0).enabled && access(for: $0).validAlias }
+        let denied = MatrixServiceError.request("Identity or channel unavailable. Check slatrix identities and rooms.")
+        func account(_ alias: String) throws -> MatrixService {
+            let matches = enabled.filter { access(for: $0).alias == alias }
+            guard matches.count == 1, let service = matches.first else { throw denied }
+            return service
+        }
+        func destination(_ service: MatrixService, _ target: String, write: Bool) throws -> ChatRoom {
+            let access = access(for: service)
+            let matches = service.rooms.filter { room in
+                guard access.permission(for: room) != .off else { return false }
+                return target.hasPrefix("!") ? room.id == target : "#" + room.name == target
+            }
+            if matches.count > 1 {
+                throw MatrixServiceError.request("Several channels have that name. Use a room ID from slatrix rooms.")
+            }
+            guard let room = matches.first else { throw denied }
+            if write && access.permission(for: room) != .write {
+                throw MatrixServiceError.request("This channel is read-only for this identity.")
+            }
+            return room
+        }
+        switch command {
+        case .identities:
+            return try json(
+                enabled.compactMap { service in
+                    service.user.map { ["id": access(for: service).alias, "userID": $0.id, "name": $0.name] }
+                })
+        case .rooms(let alias):
+            let service = try account(alias)
+            let access = access(for: service)
+            return try json(
+                service.rooms.compactMap { room -> [String: String]? in
+                    let permission = access.permission(for: room)
+                    guard permission != .off else { return nil }
+                    return ["id": room.id, "name": room.name, "access": permission.rawValue]
+                })
+        case .read(let alias, let target, let limit):
+            let service = try account(alias)
+            let session = service.notificationSessionID
+            let id = try destination(service, target, write: false).id
+            let messages = try await AgentRoom.read(service.agentRoom(id), limit: limit)
+            guard service.notificationSessionID == session, access(for: service).alias == alias,
+                try destination(service, id, write: false).id == id
+            else { throw denied }
+            return try json(messages)
+        case .send(let alias, let target, let body):
+            let service = try account(alias)
+            let id = try destination(service, target, write: true).id
+            let event = try await AgentRoom.send(body, to: service.agentRoom(id))
+            return try json(["eventID": event])
+        }
+    }
+}

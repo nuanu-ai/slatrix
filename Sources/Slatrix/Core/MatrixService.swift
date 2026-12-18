@@ -1988,10 +1988,16 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 storeID: storeID, storeKey: storeKey)
             try validateAuthentication(account)
             let credentials = credentials
-            try await Task.detached(priority: .userInitiated) {
-                delegate.cache(stored)
-                try credentials.save(stored)
-            }.value
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    delegate.cache(stored)
+                    try credentials.save(stored)
+                }.value
+            } catch {
+                delegate.deactivate()
+                try? await newClient.logout()
+                throw error
+            }
             storeSaved = true
             try validateAuthentication(account)
             try await start(newClient, delegate: delegate)
@@ -2014,7 +2020,6 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             let credentials = credentials
             let saved = try await Task.detached(priority: .userInitiated) { try credentials.load() }.value
             try validateAuthentication(account)
-            SessionStores.removeAll(except: saved?.storeID, roots: storeRoots)
             guard let stored = saved else {
                 status = .signedOut
                 return
@@ -2506,6 +2511,20 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         guard let client else { throw MatrixServiceError.signedOut }
         return client
     }
+    var agentStoreID: String? {
+        guard !isPreview, user != nil, !sessionExpired, canChangeAuthentication,
+            let id = persistence?.storeID, UUID(uuidString: id) != nil
+        else { return nil }
+        return id
+    }
+
+    func agentRoom(_ id: String) throws -> Room {
+        guard agentStoreID != nil else { throw MatrixServiceError.signedOut }
+        let room = try requireRoom(id)
+        guard room.membership() == .joined else { throw MatrixServiceError.noRoom }
+        return room
+    }
+
     private func requireRoom(_ id: String? = nil) throws -> Room {
         let client = try requireClient()
         guard let id = id ?? selectedRoomID, let room = try client.getRoom(roomId: id) else {

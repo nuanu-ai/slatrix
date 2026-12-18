@@ -47,11 +47,37 @@ struct StoredSession: Codable, Equatable {
 struct CredentialEnvelope: Codable, Equatable {
     var version = 1
     var session: StoredSession?
+    var additionalSessions: [String: StoredSession]?
     var vaultKeys: [String: Data] = [:]
 
+    var sessions: [String: StoredSession] {
+        var all = additionalSessions ?? [:]
+        all["primary"] = session
+        return all
+    }
+
+    subscript(slot: String) -> StoredSession? {
+        get { slot == "primary" ? session : additionalSessions?[slot] }
+        set {
+            if slot == "primary" {
+                session = newValue
+            } else {
+                // Older builds must refuse this record before they can sweep another account's store.
+                version = 2
+                if additionalSessions == nil { additionalSessions = [:] }
+                additionalSessions?[slot] = newValue
+            }
+        }
+    }
+
     func validate() throws {
-        guard version == 1, vaultKeys.count <= 128 else { throw SecureSessionStore.StoreError.invalidSession }
-        try session?.validate()
+        guard version == (additionalSessions == nil ? 1 : 2), vaultKeys.count <= 128,
+            additionalSessions?.keys.allSatisfy({ UUID(uuidString: $0) != nil }) != false
+        else { throw SecureSessionStore.StoreError.invalidSession }
+        let all = sessions.values
+        guard Set(all.map(\.storeID)).count == all.count, Set(all.map(\.userId)).count == all.count
+        else { throw SecureSessionStore.StoreError.invalidSession }
+        for session in all { try session.validate() }
         for (account, key) in vaultKeys {
             guard SecureSessionStore.validAccountID(account), key.count == 32 else {
                 throw SecureSessionStore.StoreError.invalidSession
@@ -64,20 +90,35 @@ struct CredentialEnvelope: Codable, Equatable {
 final class SecureSessionStore: @unchecked Sendable {
     /// The app's own: Keychain in release builds, a file in the development build's folder in debug ones.
     static let shared = SecureSessionStore(file: nil)
-    private let lock = NSLock()
+    private let lock: NSLock
+    private let slot: String
     private let file: URL?
 
     /// With `file`, the record lives in that file, as a test's does.
-    init(file: URL?) { self.file = file }
+    init(file: URL?, slot: String = "primary", lock: NSLock = NSLock()) {
+        self.file = file
+        self.slot = slot
+        self.lock = lock
+    }
+
+    func scoped(to slot: String) -> SecureSessionStore {
+        SecureSessionStore(file: file, slot: slot, lock: lock)
+    }
+
+    func savedStores() throws -> [String: String] {
+        try lock.withLock { try readEnvelope().sessions.mapValues(\.storeID) }
+    }
+
     enum StoreError: LocalizedError {
         case keychain(OSStatus)
-        case invalidSession
+        case invalidSession, duplicateAccount
 
         var errorDescription: String? {
             switch self {
             case .keychain(let status):
                 return
                     "Couldn’t read your session from Keychain (\(status)). Unlock Keychain and try again."
+            case .duplicateAccount: return "This account is already signed in."
             case .invalidSession:
                 return "Your saved session is damaged. Sign in again."
             }
@@ -120,7 +161,7 @@ final class SecureSessionStore: @unchecked Sendable {
         if let envelope = try? decodeEnvelope(data) { return envelope }
         let record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         // Compared as a number, so a version too large for an Int, or written as 2.0, still counts as newer.
-        if let version = record?["version"] as? NSNumber, version.doubleValue > Double(CredentialEnvelope().version) {
+        if record?["additionalSessions"] != nil || (record?["version"] as? NSNumber)?.doubleValue ?? 0 > 1 {
             throw StoreError.invalidSession
         }
         var envelope = CredentialEnvelope()
@@ -139,7 +180,7 @@ final class SecureSessionStore: @unchecked Sendable {
     func load() throws -> StoredSession? {
         lock.lock()
         defer { lock.unlock() }
-        return try readEnvelope().session
+        return try readEnvelope()[slot]
     }
 
     func save(_ session: StoredSession) throws {
@@ -147,7 +188,10 @@ final class SecureSessionStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var envelope = try readData().map(Self.repairing) ?? CredentialEnvelope()
-        envelope.session = session
+        if envelope.sessions.contains(where: { $0.key != slot && $0.value.userId == session.userId }) {
+            throw StoreError.duplicateAccount
+        }
+        envelope[slot] = session
         try writeEnvelope(envelope)
     }
 
@@ -156,7 +200,7 @@ final class SecureSessionStore: @unchecked Sendable {
         defer { lock.unlock() }
         guard let data = try readData() else { return }
         var envelope = try Self.repairing(data)
-        envelope.session = nil
+        envelope[slot] = nil
         // Keep the local-state keys so drafts saved by this account stay readable after a future sign-in.
         try writeEnvelope(envelope)
     }
@@ -167,7 +211,9 @@ final class SecureSessionStore: @unchecked Sendable {
         defer { lock.unlock() }
         var envelope = try readEnvelope()
         if let key = envelope.vaultKeys[accountID] { return key }
-        guard envelope.session?.userId == accountID else { throw StoreError.invalidSession }
+        guard envelope.sessions.values.contains(where: { $0.userId == accountID }) else {
+            throw StoreError.invalidSession
+        }
         let key = try Self.generateStoreKey()
         // What a lost key sealed for this account can't be read with a new one, so it goes aside first and the
         // drafts vault and attachment drafts open empty.

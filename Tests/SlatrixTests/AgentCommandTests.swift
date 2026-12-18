@@ -4,6 +4,12 @@ import Testing
 
 // capability: agents.cli
 struct AgentCommandTests {
+    @Test("The copied prompt works even with spaces and apostrophes in the application path")
+    func copyPrompt() {
+        let prompt = AgentCommand.prompt(alias: "claude-agent", executable: "/Sam's Apps/Slatrix")
+        #expect(prompt.contains(#"'/Sam'\''s Apps/Slatrix' --cli rooms --as claude-agent"#))
+    }
+
     @Test("CLI messages require an explicit sender and preserve literal message text")
     func explicitSender() throws {
         #expect(throws: (any Error).self) { try AgentCommand(["send", "#dev", "guess who"]) }
