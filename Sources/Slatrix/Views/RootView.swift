@@ -77,6 +77,9 @@ struct RootView: View {
     @State private var recentSearches: [String] = []
     /// Any modal at all, such as a confirmation the timeline opened; read outside the body only.
     @State private var modalShown = false
+    private let accounts: Accounts?
+    @State private var editingAccess = false
+    @State private var switchingAccount = false
     @State private var identityPrompt = false
     @State private var showRecovery = false
     @State private var editingProfile = false
@@ -380,7 +383,7 @@ struct RootView: View {
             timelineID: matrix.timelineSelectionID, threadID: threadRoot?.eventID, readyThreadID: threadReadyID)
     }
     private var hasPresentedSheet: Bool {
-        showRecovery || creation != nil || channelDetails != nil || leaving != nil
+        editingAccess || showRecovery || creation != nil || channelDetails != nil || leaving != nil
             || roomDetails != nil || roomNotifications != nil || forwarding != nil
             || mediaCaption != nil || matrixJoin != nil || logoutConfirmation
             || logoutRecovery.request != nil || logoutRecovery.isBusy
@@ -392,8 +395,10 @@ struct RootView: View {
 
     @MainActor init(
         matrix: MatrixService, localStore: ProtectedLocalStateStore,
-        attachmentDrafts: AttachmentDraftStore, notifications: DesktopNotificationDelivery? = nil
+        attachmentDrafts: AttachmentDraftStore, notifications: DesktopNotificationDelivery? = nil,
+        accounts: Accounts? = nil
     ) {
+        self.accounts = accounts
         self.matrix = matrix
         self.localStore = localStore
         _attachmentDrafts = StateObject(wrappedValue: AttachmentDraftController(store: attachmentDrafts))
@@ -418,6 +423,15 @@ struct RootView: View {
                 item: Binding(get: { modals.current }, set: { if $0 == nil { closeModal() } }),
                 closesOnClickOutside: true, content: modal)
         }
+        .onChange(of: matrix.status) { _, status in
+            if status == .signedOut { accounts?.signedOut(matrix) }
+        }
+        .disabled(switchingAccount)
+        .focusedSceneValue(
+            \.accountActionsEnabled,
+            !bootstrapping && !switchingAccount && !hasPresentedSheet && modals.current == nil && !modalShown
+                && !matrix.verification.isPresented && matrix.canChangeAuthentication
+        )
         .covered(coverage.viewer)
         .overlay {
             MediaViewer(matrix: matrix, viewer: viewer, onForward: startForward)
@@ -673,7 +687,14 @@ struct RootView: View {
         navigationObservedContent
             .onChange(of: systemScheme, initial: true) { _, scheme in appearance.systemIsDark = scheme == .dark }
             .onReceive(NotificationCenter.default.publisher(for: .menuAction)) { notification in
-                handleMenu(notification.userInfo?["action"] as? String ?? "")
+                let action = notification.userInfo?["action"] as? String ?? ""
+                if action == "switch-account" || action == "add-account" {
+                    switchAccount(to: notification.object as? MatrixService)
+                } else if action == "agent-access" {
+                    if !hasModal && !identityPrompt && matrix.agentStoreID != nil { editingAccess = true }
+                } else {
+                    handleMenu(action)
+                }
             }
             .onChange(of: appearance.notifications) { _, enabled in
                 if !enabled { PlatformIntegration.shared.clearNotifications() }
@@ -757,6 +778,14 @@ struct RootView: View {
                         creation = nil
                         inviteTargetRoomID = nil
                     })
+            }
+            .modal(isPresented: $editingAccess) {
+                if let accounts, let id = matrix.user?.id {
+                    AgentAccessView(
+                        accountID: id, rooms: matrix.rooms, access: accounts.access(for: matrix),
+                        save: { value in try accounts.save(value, for: matrix) },
+                        onClose: { editingAccess = false })
+                }
             }
             .modal(isPresented: $showRecovery) {
                 EncryptionRecoveryView(matrix: matrix, onClose: { showRecovery = false })
@@ -855,7 +884,7 @@ struct RootView: View {
                         }
                     }
                 }
-                await matrix.restore()
+                if accounts == nil { await matrix.restore() }
                 bootstrapping = false
                 loadLocalData()
                 appearance.systemIsDark = systemScheme == .dark
@@ -869,7 +898,7 @@ struct RootView: View {
             if bootstrapping {
                 DelayedProgress(interval: .appLoading).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if matrix.user == nil && !matrix.isPreview {
-                LoginView(matrix: matrix) {
+                LoginView(matrix: matrix, onCancel: accounts?.isAdding == true ? { accounts?.cancelAdding() } : nil) {
                     matrix.enterPreview()
                 }.onAppear {
                     Performance.cancel(.launchRooms)
@@ -1360,7 +1389,7 @@ struct RootView: View {
                             BindingScope({ draftBinding(room.id) }) { text in
                                 MessageComposer(
                                     text: text,
-                                    placeholder: "Message \(room.writtenName)",
+                                    placeholder: senderPlaceholder("Message \(room.writtenName)"),
                                     members: matrix.members,
                                     recentSenders: { [matrix] in
                                         matrix.messages.reversed().filter { !$0.isSystem }.map(\.senderID)
@@ -1540,7 +1569,7 @@ struct RootView: View {
                         editTarget == nil ? AttachmentDraftAddress(roomID: room.id, threadRootID: root.eventID) : nil
                     BindingScope({ threadDraftBinding(root.eventID, roomID: room.id) }) { text in
                         MessageComposer(
-                            text: text, placeholder: "Reply…",
+                            text: text, placeholder: senderPlaceholder("Reply") + "…",
                             members: matrix.members,
                             recentSenders: { [matrix] in matrix.threadMessages.reversed().map(\.senderID) },
                             canMentionRoom: matrix.canMentionRoom,
@@ -3087,6 +3116,28 @@ struct RootView: View {
         }
     }
 
+    private func senderPlaceholder(_ action: String) -> String {
+        guard let name = accounts?.senderName else { return action }
+        return "\(action) as \(name)"
+    }
+
+    private func switchAccount(to target: MatrixService?) {
+        guard let accounts, !switchingAccount, !hasModal, !hasNativeModal,
+            matrix.canChangeAuthentication, !matrix.verification.isPresented
+        else { return }
+        switchingAccount = true
+        Task { @MainActor in
+            defer { switchingAccount = false }
+            do {
+                try await flushLocalData()
+                await attachmentDrafts.close()
+                if let target { accounts.select(target) } else { accounts.add() }
+            } catch {
+                matrix.errorMessage = "Couldn’t save your drafts. " + MatrixService.safeError(error)
+            }
+        }
+    }
+
     private func flushLocalData() async throws {
         localSaveTask?.cancel()
         await localTransitionTask?.value
@@ -3514,10 +3565,16 @@ private struct RoomListWatcher: View {
 }
 
 /// The title bar's button for the collapsed sidebar. Reads the room list itself, so unread changes redraw only it.
+private struct AccountActionsKey: FocusedValueKey { typealias Value = Bool }
 private struct SidebarShownKey: FocusedValueKey { typealias Value = Bool }
 private struct RightPaneShownKey: FocusedValueKey { typealias Value = Bool }
 
 extension FocusedValues {
+    var accountActionsEnabled: Bool? {
+        get { self[AccountActionsKey.self] }
+        set { self[AccountActionsKey.self] = newValue }
+    }
+
     /// Whether the window shows its sidebar, inline or as the drawer, for the View menu's Show or Hide Sidebar.
     var sidebarShown: Bool? {
         get { self[SidebarShownKey.self] }

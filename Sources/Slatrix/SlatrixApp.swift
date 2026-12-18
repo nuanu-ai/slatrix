@@ -3,11 +3,36 @@ import SwiftUI
 
 @main enum SlatrixEntry {
     @MainActor static func main() {
+        let args = CommandLine.arguments
+        if args.dropFirst().first == "--cli" {
+            runCLI(Array(args.dropFirst(2)))
+            return
+        }
+        if args.first.map({ URL(fileURLWithPath: $0).lastPathComponent }) == "slatrix" {
+            runCLI(Array(args.dropFirst()))
+            return
+        }
         registerDefaults(.standard)
         Performance.startLaunch()
         Performance.watchMainThread()
         SDKLogging.start()
         SlatrixApp.main()
+    }
+
+    static var socketURL: URL { AppPaths.temporary.appendingPathComponent("Agent/agent.sock") }
+
+    private static func runCLI(_ arguments: [String]) {
+        if arguments.isEmpty || arguments == ["--help"] {
+            print(AgentCommand.usage)
+            return
+        }
+        do {
+            _ = try AgentCommand(arguments)
+            print(try AgentSocket.request(arguments, url: socketURL))
+        } catch {
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            exit(1)
+        }
     }
 
     /// macOS guesses what a field is for and offers AutoFill under it, such as contacts under Find members. Only the
@@ -19,16 +44,38 @@ import SwiftUI
 
 struct SlatrixApp: App {
     @NSApplicationDelegateAdaptor(SlatrixAppDelegate.self) private var appDelegate
-    @State private var matrix = MatrixService()
+    @FocusedValue(\.accountActionsEnabled) private var accountActionsEnabled
+    @State private var accounts = Accounts()
+    @State private var socket = AgentSocket(url: SlatrixEntry.socketURL)
+    private var matrix: MatrixService { accounts.current }
     @StateObject private var appearance = AppearanceStore()
     var body: some Scene {
         Window("Slatrix", id: "main") {
-            RootView(matrix: matrix, localStore: .shared, attachmentDrafts: .shared).environmentObject(appearance)
-                .environment(\.metrics, metrics)
-                .preferredColorScheme(appearance.preferredColorScheme)
-                .background(WindowConfiguration(background: NSColor(appearance.colors.canvas).withAlphaComponent(1)))
-                .frame(
-                    minWidth: minimumSize.width, minHeight: minimumSize.height)
+            Group {
+                if accounts.restored {
+                    RootView(matrix: matrix, localStore: .shared, attachmentDrafts: .shared, accounts: accounts)
+                        .id(ObjectIdentifier(matrix))
+                        .environment(accounts)
+                } else {
+                    DelayedProgress(interval: .appLoading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .task {
+                guard !accounts.restored else { return }
+                await accounts.restore()
+                do {
+                    try socket.start { [accounts] args in try await accounts.execute(args) }
+                } catch {
+                    matrix.errorMessage = "Couldn’t start agent access. " + error.localizedDescription
+                }
+            }
+            .environmentObject(appearance)
+            .environment(\.metrics, metrics)
+            .preferredColorScheme(appearance.preferredColorScheme)
+            .background(WindowConfiguration(background: NSColor(appearance.colors.canvas).withAlphaComponent(1)))
+            .frame(
+                minWidth: minimumSize.width, minHeight: minimumSize.height)
         }
         .windowStyle(.hiddenTitleBar).defaultSize(width: 1440, height: 940)
         .commands {
@@ -56,6 +103,9 @@ struct SlatrixApp: App {
                 Button("Zoom Out") { appearance.zoom = AppearanceStore.zoomedOut(appearance.zoom) }
                     .keyboardShortcut("-").disabled(!appearance.canZoomOut)
                 Divider()
+            }
+            CommandMenu("Accounts") {
+                AccountMenuItems(accounts: accounts).disabled(accountActionsEnabled != true)
             }
             CommandMenu("Go") {
                 Button("Jump to…") { menuAction("search") }.keyboardShortcut("k")
@@ -122,6 +172,41 @@ struct SlatrixApp: App {
     }
     private func menuAction(_ action: String) {
         NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": action])
+    }
+}
+
+struct AccountMenuItems: View {
+    let accounts: Accounts
+    private var matrix: MatrixService { accounts.current }
+    var body: some View {
+        ForEach(Array(accounts.services.enumerated()), id: \.offset) { _, account in
+            let alias = accounts.access(for: account).alias
+            let name = account.user?.id ?? "Sign in"
+            let label = alias.isEmpty ? name : "\(alias) — \(name)"
+            Toggle(
+                label,
+                isOn: Binding(
+                    get: { account === matrix },
+                    set: { if $0 { post("switch-account", account: account) } })
+            ).disabled(!account.canChangeAuthentication)
+        }
+        Divider()
+        Button("Add Account…") { post("add-account") }
+            .disabled(matrix.user == nil || matrix.isPreview)
+        Button("Agent Access…") { post("agent-access") }
+            .disabled(matrix.agentStoreID == nil)
+        let access = accounts.access(for: matrix)
+        if access.enabled, access.validAlias, let executable = Bundle.main.executableURL {
+            Button("Copy Agent Prompt") {
+                let prompt = AgentCommand.prompt(alias: access.alias, executable: executable.path)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(prompt, forType: .string)
+            }
+        }
+    }
+
+    private func post(_ action: String, account: MatrixService? = nil) {
+        NotificationCenter.default.post(name: .menuAction, object: account, userInfo: ["action": action])
     }
 }
 
