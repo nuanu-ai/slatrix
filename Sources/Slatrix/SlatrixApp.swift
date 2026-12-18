@@ -83,7 +83,7 @@ struct SlatrixApp: App {
                     !AppUpdater.shared.canCheckForUpdates)
             }
             CommandGroup(replacing: .appSettings) {
-                Button("Preferences…") { menuAction("preferences") }.keyboardShortcut(",")
+                Button("Settings…") { menuAction("preferences") }.keyboardShortcut(",")
             }
             CommandGroup(after: .newItem) {
                 Button("New Message…") { menuAction("new-message") }.keyboardShortcut("n")

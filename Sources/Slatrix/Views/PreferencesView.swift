@@ -9,6 +9,7 @@ struct PreferencesView: View {
     private static let maxScopeTitleLength = 28
     @Environment(\.metrics) private var m
     @EnvironmentObject var appearance: AppearanceStore
+    @Environment(Accounts.self) private var accounts: Accounts?
     let matrix: MatrixService
     var onClose: () -> Void
     var onLogout: () -> Void
@@ -16,6 +17,10 @@ struct PreferencesView: View {
     var onEditProfile: () -> Void
     @State var tab = Tab.appearance
     var workspaceID: String? = nil
+    var onAddAccount: (() -> Void)?
+    @State var accessRoomID: String? = nil
+    @State private var selectedAccount: MatrixService?
+    @State private var accessError: String?
     var readOpenAtLogin: @Sendable () async -> Bool = { await PlatformIntegration.shared.loadOpenAtLogin() }
     @State private var themeScope = ThemeScope.all
     @State private var requestingNotifications = false
@@ -71,14 +76,14 @@ struct PreferencesView: View {
     }
 
     enum Tab: String, CaseIterable, Identifiable, Hashable {
-        case appearance, notifications, account, advanced
+        case appearance, notifications, accounts, advanced
         var id: String { rawValue }
         var title: String { rawValue.capitalized }
         var symbol: String {
             switch self {
             case .appearance: "paintpalette"
             case .notifications: "bell"
-            case .account: "person.crop.circle"
+            case .accounts: "person.2"
             case .advanced: "slider.horizontal.3"
             }
         }
@@ -93,7 +98,7 @@ struct PreferencesView: View {
 
     var body: some View {
         Modal(
-            title: "Preferences", size: .custom(Self.size.width), height: Self.size.height, padded: false,
+            title: "Settings", size: .custom(Self.size.width), height: Self.size.height, padded: false,
             onClose: onClose
         ) {
             HStack(spacing: 0) {
@@ -124,11 +129,37 @@ struct PreferencesView: View {
                         switch tab {
                         case .appearance: appearancePane
                         case .notifications: notificationsPane
-                        case .account: accountPane
+                        case .accounts:
+                            if let accounts, !matrix.isPreview, matrix.user != nil {
+                                AccountSettings(
+                                    accounts: accounts,
+                                    onAdd: {
+                                        guard let onAddAccount else {
+                                            accessError = "Finish editing your message before adding an account."
+                                            return
+                                        }
+                                        onAddAccount()
+                                    }, roomID: $accessRoomID,
+                                    selected: $selectedAccount, error: $accessError
+                                ) {
+                                    Button("Edit profile", action: onEditProfile).buttonStyle(.secondary)
+                                    currentAccountActions
+                                }
+                            } else {
+                                accountPane
+                            }
                         case .advanced: advancedPane
                         }
                     }.padding(m.sp24).frame(maxWidth: .infinity, alignment: .leading)
                 }.scrollIndicators(.visible)
+                    .overlay(alignment: .bottom) {
+                        if tab == .accounts, let accessError {
+                            Banner(
+                                text: accessError, symbol: "exclamationmark.triangle",
+                                onDismiss: { self.accessError = nil }
+                            ).accessibilityLabel(accessError)
+                        }
+                    }
             }.overlay(alignment: .top) { Divider().overlay(colors.border) }
         }
         .preferredColorScheme(appearance.preferredColorScheme)
@@ -388,6 +419,12 @@ struct PreferencesView: View {
                 Button("Edit profile", action: onEditProfile).buttonStyle(.secondary)
                     .disabled(matrix.isPreview || matrix.user == nil)
             }
+            currentAccountActions
+        }
+    }
+
+    private var currentAccountActions: some View {
+        VStack(alignment: .leading, spacing: m.sp24) {
             Divider().overlay(colors.border)
             VStack(alignment: .leading, spacing: m.sp12) {
                 sectionTitle("Security")

@@ -114,17 +114,23 @@ import Observation
         service.agentStoreID.flatMap { grants[$0] } ?? AgentAccess()
     }
 
+    func identityError(_ alias: String, for service: MatrixService) -> String? {
+        guard AgentAccess(alias: alias).validAlias else {
+            return "Start with a–z or 0–9. Use up to 32 characters including . _ -"
+        }
+        if services.contains(where: { $0 !== service && access(for: $0).enabled && access(for: $0).alias == alias }) {
+            return "Another account uses this identity."
+        }
+        return nil
+    }
+
     func save(_ access: AgentAccess, for service: MatrixService) throws {
         guard let id = service.agentStoreID, services.contains(where: { $0 === service }) else {
             throw MatrixServiceError.signedOut
         }
-        guard access.validAlias || !access.enabled else { throw MatrixServiceError.request("Choose an identity.") }
-        guard
-            !access.enabled
-                || !services.contains(where: {
-                    $0 !== service && self.access(for: $0).enabled && self.access(for: $0).alias == access.alias
-                })
-        else { throw MatrixServiceError.request("Another account uses this identity.") }
+        if access.enabled, let reason = identityError(access.alias, for: service) {
+            throw MatrixServiceError.request(reason)
+        }
         let url = Self.accessURL(id, root: roots[0])
         try JSONEncoder().encode(access).write(to: url, options: .atomic)
         grants[id] = access
@@ -187,5 +193,37 @@ import Observation
             let event = try await AgentRoom.send(body, to: service.agentRoom(id))
             return try json(["eventID": event])
         }
+    }
+}
+
+extension Accounts {
+    struct ChannelAgent: Identifiable {
+        let id: String
+        let user: ChatUser
+        let alias: String
+        let permission: AgentPermission
+        let canPost: Bool
+    }
+
+    func channelAgents(in roomID: String) -> [ChannelAgent] {
+        guard current.rooms.contains(where: { $0.id == roomID && AgentAccess.isEligibleChannel($0) }) else { return [] }
+        return services.compactMap { service in
+            guard let id = service.agentStoreID, let user = service.user, let alias = activeAlias(for: service),
+                let room = service.rooms.first(where: { $0.id == roomID }), AgentAccess.isEligibleChannel(room)
+            else { return nil }
+            return ChannelAgent(
+                id: id, user: user, alias: alias, permission: access(for: service).permissions[roomID] ?? .off,
+                canPost: room.canPostMessages != false)
+        }
+    }
+
+    func setPermission(_ permission: AgentPermission, for agent: ChannelAgent, in roomID: String) throws {
+        // Membership, the identity and posting rights can change while the menu is open.
+        guard let latest = channelAgents(in: roomID).first(where: { $0.id == agent.id && $0.alias == agent.alias }),
+            permission != .write || latest.canPost, let service = services.first(where: { $0.agentStoreID == agent.id })
+        else { throw MatrixServiceError.request("Channel access changed. Check the account and try again.") }
+        var value = access(for: service)
+        value.permissions[roomID] = permission == .off ? nil : permission
+        try save(value, for: service)
     }
 }

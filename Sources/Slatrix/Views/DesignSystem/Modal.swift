@@ -5,7 +5,7 @@ import SwiftUI
 /// update with it.
 @Observable @MainActor final class InWindowModal {
     enum Kind: Hashable, Identifiable {
-        case preferences(PreferencesView.Tab)
+        case preferences(PreferencesView.Tab, roomID: String? = nil)
         case shortcuts, switcher
         var id: Self { self }
     }

@@ -25,7 +25,9 @@ A notice says when the network is unavailable or Slatrix is reconnecting to the 
 
 Choose **Accounts → Add Account** to sign in to another Matrix account. Switch accounts from that menu or your avatar. You can write as either account in the app.
 
-To let a local tool use an account, select it and open **Accounts → Agent Access**. Turn on access, give the account a name like `claude-agent`, and choose **Read only** or **Read & send** for each channel you want to share. Save, then choose **Accounts → Copy Agent Prompt** to give your agent the command and identity.
+Click your avatar and choose **Accounts & Agents**. Open an account, turn on agent access and give it a name like `claude-agent`. Choose **Read only** or **Read & send** for each channel, then click **Copy Setup Prompt**. Editing another account in Settings keeps your chat and sender unchanged.
+
+To see who can use one channel, open **⋯ → Agent Access** in its header. Both views show the same permissions. Changes apply immediately.
 
 Keep Slatrix open. Any tool running as your macOS user can choose any enabled identity and read the text that account can decrypt in the channels you allow. Direct messages stay private. Turning off agent access keeps your channel settings. Signing out removes them.
 

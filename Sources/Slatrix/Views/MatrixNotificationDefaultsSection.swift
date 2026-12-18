@@ -96,7 +96,7 @@ struct MatrixNotificationDefaultsSection: View {
                 notice = nil
                 error =
                     context.accountID != nil && !context.preview
-                    ? "You signed in again. Reopen Preferences." : nil
+                    ? "You signed in again. Reopen Settings." : nil
                 return
             }
             await load()
