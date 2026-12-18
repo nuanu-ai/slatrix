@@ -13,6 +13,7 @@ struct LoginView: View {
     @State private var busy = false
     @State private var clearingSavedSession = false
     @FocusState private var focused: Field?
+    var onCancel: (() -> Void)? = nil
     var onPreview: () -> Void
     enum Field { case username, password }
     private var colors: AppColors { appearance.colors }
@@ -22,7 +23,8 @@ struct LoginView: View {
             VStack(spacing: m.sp24) {
                 Image(nsImage: NSApplication.shared.applicationIconImage).resizable()
                     .frame(width: m(Self.heroTile), height: m(Self.heroTile))
-                Text("Sign in to Slatrix").font(m.font(.largeTitle, .bold)).foregroundStyle(colors.textPrimary)
+                Text(onCancel == nil ? "Sign in to Slatrix" : "Add Account").font(m.font(.largeTitle, .bold))
+                    .foregroundStyle(colors.textPrimary)
                 VStack(alignment: .leading, spacing: m.sp16) {
                     field("Homeserver") {
                         TextField("https://matrix.example.org", text: $homeserver).textContentType(.URL)
@@ -59,12 +61,19 @@ struct LoginView: View {
                     colors.raised, in: RoundedRectangle(cornerRadius: m.radiusPanel)
                 )
                 .overlay(RoundedRectangle(cornerRadius: m.radiusPanel).stroke(colors.border))
-                Button("Try it without signing in") {
-                    guard matrix.canChangeAuthentication else { return }
-                    onPreview()
-                }.disabled(busy || clearingSavedSession || !matrix.canChangeAuthentication).buttonStyle(.textLink).font(
-                    m.font(.body)
-                )
+                if let onCancel {
+                    Button("Cancel", action: onCancel)
+                        .buttonStyle(.secondary).keyboardShortcut(.cancelAction)
+                        .disabled(busy || clearingSavedSession || !matrix.canChangeAuthentication)
+                } else {
+                    Button("Try it without signing in") {
+                        guard matrix.canChangeAuthentication else { return }
+                        onPreview()
+                    }.disabled(busy || clearingSavedSession || !matrix.canChangeAuthentication).buttonStyle(.textLink)
+                        .font(
+                            m.font(.body)
+                        )
+                }
             }
             Spacer()
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(colors.canvas).onAppear { focused = .username }

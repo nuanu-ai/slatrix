@@ -4,6 +4,7 @@ import SwiftUI
 /// The sidebar: an inset floating panel with the window buttons on top, the space's name and its menu, the shortcuts,
 /// the conversations, and you at the bottom.
 struct SidebarView: View {
+    @Environment(Accounts.self) private var accounts: Accounts?
     let matrix: MatrixService
     @EnvironmentObject var appearance: AppearanceStore
     @Binding var route: AppRoute
@@ -140,6 +141,7 @@ struct SidebarView: View {
 
     /// You, with your status, Preferences and signing out; and an update or the preview's way out beside you.
     private var footer: some View {
+        let sender = accounts?.senderName
         let statusText = matrix.connectionStatusLabel
         let tooltip = [statusText, matrix.homeserverHost].compactMap(\.self).joined(separator: " · ")
         let canManuallyReconnect =
@@ -155,6 +157,9 @@ struct SidebarView: View {
                     Button("Reconnect", action: onReconnect).disabled(!canManuallyReconnect)
                 }
                 Divider()
+                if let accounts {
+                    Menu("Accounts") { AccountMenuItems(accounts: accounts) }
+                }
                 Button("Profile", action: onProfile)
                 Button("Preferences…") { onPreferences() }
                 Divider()
@@ -167,14 +172,14 @@ struct SidebarView: View {
                         name: matrix.user?.name ?? "You", size: m.avatarFooter,
                         presence: matrix.ownPresence(downLongEnough: connectingTooLong), matrix: matrix,
                         source: matrix.user?.avatarURL)
-                    Text(matrix.user?.name ?? "You").font(m.font(.body)).foregroundStyle(colors.textPrimary)
+                    Text(sender ?? matrix.user?.name ?? "You").font(m.font(.body)).foregroundStyle(colors.textPrimary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                 }.padding(.leading, m.sp8).frame(height: m(36)).modifier(SidebarRowFill(selected: false))
             }.menuStyle(.button).buttonStyle(.row).menuIndicator(.hidden)
                 .help(tooltip)
                 .accessibilityLabel("Your profile and status")
-                .accessibilityValue(statusText)
+                .accessibilityValue([sender, matrix.user?.id, statusText].compactMap { $0 }.joined(separator: ", "))
                 .task(id: matrix.connectionState == .running || matrix.isPreview) {
                     connectingTooLong = false
                     guard !matrix.isPreview, matrix.connectionState != .running else { return }

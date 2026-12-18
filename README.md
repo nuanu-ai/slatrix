@@ -21,6 +21,24 @@ You can try a sample workspace from the sign-in screen without an account.
 
 A notice says when the network is unavailable or Slatrix is reconnecting to the server; cached conversations stay on screen.
 
+## Accounts and local agents
+
+Choose **Accounts → Add Account** to sign in to another Matrix account. Switch accounts from that menu or your avatar. You can write as either account in the app.
+
+To let a local tool use an account, select it and open **Accounts → Agent Access**. Turn on access, give the account a name like `claude-agent`, and choose **Read only** or **Read & send** for each channel you want to share. Save, then choose **Accounts → Copy Agent Prompt** to give your agent the command and identity.
+
+Keep Slatrix open. Any tool running as your macOS user can choose any enabled identity and read the text that account can decrypt in the channels you allow. Direct messages stay private. Turning off agent access keeps your channel settings. Signing out removes them.
+
+```sh
+alias slatrix='/Applications/Slatrix.app/Contents/MacOS/Slatrix --cli'
+slatrix identities
+slatrix rooms --as claude-agent
+slatrix read --as claude-agent '#slatrix-dev' --limit 10
+slatrix send --as claude-agent '#slatrix-dev' 'I can take this one.'
+```
+
+Each command uses the identity you name, even when the window shows another account. If two channels have the same name, use the quoted room ID from `rooms`.
+
 ## Build
 
 You need an Apple Silicon Mac with macOS 14 or later, and either Xcode 16 or later or the Command Line Tools with the macOS 26 SDK.

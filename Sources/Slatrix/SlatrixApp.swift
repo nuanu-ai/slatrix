@@ -3,11 +3,36 @@ import SwiftUI
 
 @main enum SlatrixEntry {
     @MainActor static func main() {
+        let args = CommandLine.arguments
+        if args.dropFirst().first == "--cli" {
+            runCLI(Array(args.dropFirst(2)))
+            return
+        }
+        if args.first.map({ URL(fileURLWithPath: $0).lastPathComponent }) == "slatrix" {
+            runCLI(Array(args.dropFirst()))
+            return
+        }
         registerDefaults(.standard)
         Performance.startLaunch()
         Performance.watchMainThread()
         SDKLogging.start()
         SlatrixApp.main()
+    }
+
+    static var socketURL: URL { AppPaths.temporary.appendingPathComponent("Agent/agent.sock") }
+
+    private static func runCLI(_ arguments: [String]) {
+        if arguments.isEmpty || arguments == ["--help"] {
+            print(AgentCommand.usage)
+            return
+        }
+        do {
+            _ = try AgentCommand(arguments)
+            print(try AgentSocket.request(arguments, url: socketURL))
+        } catch {
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            exit(1)
+        }
     }
 
     /// macOS guesses what a field is for and offers AutoFill under it, such as contacts under Find members. Only the
@@ -19,16 +44,37 @@ import SwiftUI
 
 struct SlatrixApp: App {
     @NSApplicationDelegateAdaptor(SlatrixAppDelegate.self) private var appDelegate
-    @State private var matrix = MatrixService()
+    @FocusedValue(\.accountActionsEnabled) private var accountActionsEnabled
+    @State private var accounts = Accounts()
+    @State private var socket = AgentSocket(url: SlatrixEntry.socketURL)
+    private var matrix: MatrixService { accounts.current }
     @StateObject private var appearance = AppearanceStore()
     var body: some Scene {
         Window("Slatrix", id: "main") {
-            RootView(matrix: matrix, localStore: .shared, attachmentDrafts: .shared).environmentObject(appearance)
-                .environment(\.metrics, metrics)
-                .preferredColorScheme(appearance.preferredColorScheme)
-                .background(WindowConfiguration(background: NSColor(appearance.colors.canvas).withAlphaComponent(1)))
-                .frame(
-                    minWidth: minimumSize.width, minHeight: minimumSize.height)
+            Group {
+                if accounts.restored {
+                    AccountWindow(accounts: accounts, localStore: .shared, attachmentDrafts: .shared)
+                } else {
+                    DelayedProgress(interval: .appLoading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .task {
+                guard !accounts.restored else { return }
+                await accounts.restore()
+                PlatformIntegration.shared.accounts = accounts
+                do {
+                    try socket.start { [accounts] args in try await accounts.execute(args) }
+                } catch {
+                    matrix.errorMessage = "Couldn’t start agent access. Check whether another copy of Slatrix is open."
+                }
+            }
+            .environmentObject(appearance)
+            .environment(\.metrics, metrics)
+            .preferredColorScheme(appearance.preferredColorScheme)
+            .background(WindowConfiguration(background: NSColor(appearance.colors.canvas).withAlphaComponent(1)))
+            .frame(
+                minWidth: minimumSize.width, minHeight: minimumSize.height)
         }
         .windowStyle(.hiddenTitleBar).defaultSize(width: 1440, height: 940)
         .commands {
@@ -56,6 +102,9 @@ struct SlatrixApp: App {
                 Button("Zoom Out") { appearance.zoom = AppearanceStore.zoomedOut(appearance.zoom) }
                     .keyboardShortcut("-").disabled(!appearance.canZoomOut)
                 Divider()
+            }
+            CommandMenu("Accounts") {
+                AccountMenuItems(accounts: accounts).disabled(accountActionsEnabled != true)
             }
             CommandMenu("Go") {
                 Button("Jump to…") { menuAction("search") }.keyboardShortcut("k")

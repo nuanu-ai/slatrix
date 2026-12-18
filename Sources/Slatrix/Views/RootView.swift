@@ -37,6 +37,20 @@ enum AppRoute: String, CaseIterable {
     }
 }
 
+struct AccountWindow: View {
+    let accounts: Accounts
+    let localStore: ProtectedLocalStateStore
+    let attachmentDrafts: AttachmentDraftStore
+
+    var body: some View {
+        RootView(
+            matrix: accounts.current, localStore: localStore, attachmentDrafts: attachmentDrafts, accounts: accounts
+        )
+        .id(accounts.presentationID)
+        .environment(accounts)
+    }
+}
+
 struct RootView: View {
     let matrix: MatrixService
     /// Drafts, saved messages and recent searches, each account's sealed with its vault key.
@@ -77,6 +91,10 @@ struct RootView: View {
     @State private var recentSearches: [String] = []
     /// Any modal at all, such as a confirmation the timeline opened; read outside the body only.
     @State private var modalShown = false
+    private let accounts: Accounts?
+    @State private var editingAccess = false
+    @State private var switchingAccount = false
+    @State private var signingInAgain = false
     @State private var identityPrompt = false
     @State private var showRecovery = false
     @State private var editingProfile = false
@@ -380,7 +398,7 @@ struct RootView: View {
             timelineID: matrix.timelineSelectionID, threadID: threadRoot?.eventID, readyThreadID: threadReadyID)
     }
     private var hasPresentedSheet: Bool {
-        showRecovery || creation != nil || channelDetails != nil || leaving != nil
+        editingAccess || showRecovery || creation != nil || channelDetails != nil || leaving != nil
             || roomDetails != nil || roomNotifications != nil || forwarding != nil
             || mediaCaption != nil || matrixJoin != nil || logoutConfirmation
             || logoutRecovery.request != nil || logoutRecovery.isBusy
@@ -392,8 +410,10 @@ struct RootView: View {
 
     @MainActor init(
         matrix: MatrixService, localStore: ProtectedLocalStateStore,
-        attachmentDrafts: AttachmentDraftStore, notifications: DesktopNotificationDelivery? = nil
+        attachmentDrafts: AttachmentDraftStore, notifications: DesktopNotificationDelivery? = nil,
+        accounts: Accounts? = nil
     ) {
+        self.accounts = accounts
         self.matrix = matrix
         self.localStore = localStore
         _attachmentDrafts = StateObject(wrappedValue: AttachmentDraftController(store: attachmentDrafts))
@@ -418,6 +438,19 @@ struct RootView: View {
                 item: Binding(get: { modals.current }, set: { if $0 == nil { closeModal() } }),
                 closesOnClickOutside: true, content: modal)
         }
+        .onChange(of: matrix.status) { _, status in
+            if status == .signedOut {
+                accounts?.signedOut(matrix, signingInAgain: signingInAgain)
+                signingInAgain = false
+            }
+        }
+        .disabled(switchingAccount)
+        .focusedSceneValue(
+            \.accountActionsEnabled,
+            !bootstrapping && !switchingAccount && !sendingComposers.values.contains(true) && !hasPresentedSheet
+                && modals.current == nil && !modalShown
+                && !matrix.verification.isPresented && matrix.canChangeAuthentication
+        )
         .covered(coverage.viewer)
         .overlay {
             MediaViewer(matrix: matrix, viewer: viewer, onForward: startForward)
@@ -552,6 +585,9 @@ struct RootView: View {
             .onReceive(platform.$pendingNotification) { target in
                 if target != nil { Task { @MainActor in openPendingNotification() } }
             }
+            .onChange(of: sendingComposers.values.contains(true)) { _, sending in
+                if !sending { openPendingNotification() }
+            }
             .onChange(of: hasPresentedSheet) { _, shown in
                 if !shown { Task { @MainActor in openPendingNotification() } }
             }
@@ -673,38 +709,47 @@ struct RootView: View {
         navigationObservedContent
             .onChange(of: systemScheme, initial: true) { _, scheme in appearance.systemIsDark = scheme == .dark }
             .onReceive(NotificationCenter.default.publisher(for: .menuAction)) { notification in
-                handleMenu(notification.userInfo?["action"] as? String ?? "")
+                let action = notification.userInfo?["action"] as? String ?? ""
+                if action == "switch-account" || action == "add-account" {
+                    switchAccount(to: notification.object as? MatrixService)
+                } else if action == "agent-access" {
+                    if !hasModal && !identityPrompt && matrix.agentStoreID != nil { editingAccess = true }
+                } else {
+                    handleMenu(action)
+                }
             }
             .onChange(of: appearance.notifications) { _, enabled in
                 if !enabled { PlatformIntegration.shared.clearNotifications() }
             }
             .onChange(of: appearance.notificationPreview) { _, _ in platform.clearNotificationPreviews() }
-            .task(
-                id: LaterReminderInputs(
-                    list: matrix.savedMessages.list, accountID: reminderAccount,
-                    preview: appearance.notificationPreview)
-            ) { await syncLaterReminders() }
+            .task(id: LaterReminderInputs(lists: reminderLists, preview: appearance.notificationPreview)) {
+                await syncLaterReminders()
+            }
     }
 
     private struct LaterReminderInputs: Equatable {
-        var list: SavedMessages
-        var accountID: String?
+        var lists: [String: SavedMessages]
         var preview: Bool
     }
-    /// Who Later's reminders notify: nobody in the preview or with notifications off.
-    private var reminderAccount: String? {
-        appearance.notifications && !matrix.isPreview ? matrix.user?.id : nil
+
+    private var reminderLists: [String: SavedMessages] {
+        guard appearance.notifications else { return [:] }
+        var lists: [String: SavedMessages] = [:]
+        for service in accounts?.services ?? [matrix] where !service.isPreview {
+            if let id = service.user?.id { lists[id] = service.savedMessages.list }
+        }
+        return lists
     }
+
     private func syncLaterReminders() async {
-        let preview = appearance.notificationPreview
-        let account = reminderAccount
-        await platform.laterReminders.sync(matrix.savedMessages.list, accountID: account, preview: preview) { item in
-            guard let account,
+        let services = accounts?.services ?? [matrix]
+        await platform.laterReminders.sync(reminderLists, preview: appearance.notificationPreview) { account, item in
+            guard let service = services.first(where: { $0.user?.id == account }),
                 let target = MatrixNotificationTarget(accountID: account, roomID: item.roomID, eventID: item.eventID)
             else { return nil }
-            let room = matrix.rooms.first { $0.id == item.roomID }
+            let room = service.rooms.first { $0.id == item.roomID }
             var (title, body) = (room?.name ?? "Slatrix", "Reminder")
-            if let message = try? await matrix.messagePreview(roomID: item.roomID, eventID: item.eventID) {
+            if let message = try? await service.messagePreview(roomID: item.roomID, eventID: item.eventID) {
                 let text = DesktopMessageNotification.message(
                     room: room?.name ?? "", sender: message.senderName, direct: room?.isDirect ?? false,
                     body: ActivityService.previewBody(for: message))
@@ -757,6 +802,14 @@ struct RootView: View {
                         creation = nil
                         inviteTargetRoomID = nil
                     })
+            }
+            .modal(isPresented: $editingAccess) {
+                if let accounts, let id = matrix.user?.id {
+                    AgentAccessView(
+                        accountID: id, rooms: matrix.rooms, access: accounts.access(for: matrix),
+                        save: { value in try accounts.save(value, for: matrix) },
+                        onClose: { editingAccess = false })
+                }
             }
             .modal(isPresented: $showRecovery) {
                 EncryptionRecoveryView(matrix: matrix, onClose: { showRecovery = false })
@@ -855,9 +908,10 @@ struct RootView: View {
                         }
                     }
                 }
-                await matrix.restore()
+                if accounts == nil { await matrix.restore() }
                 bootstrapping = false
                 loadLocalData()
+                if accounts != nil { roomsChanged(matrix.rooms) }
                 appearance.systemIsDark = systemScheme == .dark
                 platform.setNotificationAccount(matrix.isPreview ? nil : matrix.user?.id)
                 openPendingNotification()
@@ -869,7 +923,7 @@ struct RootView: View {
             if bootstrapping {
                 DelayedProgress(interval: .appLoading).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if matrix.user == nil && !matrix.isPreview {
-                LoginView(matrix: matrix) {
+                LoginView(matrix: matrix, onCancel: accounts?.isAdding == true ? { accounts?.cancelAdding() } : nil) {
                     matrix.enterPreview()
                 }.onAppear {
                     Performance.cancel(.launchRooms)
@@ -1360,7 +1414,7 @@ struct RootView: View {
                             BindingScope({ draftBinding(room.id) }) { text in
                                 MessageComposer(
                                     text: text,
-                                    placeholder: "Message \(room.writtenName)",
+                                    placeholder: senderPlaceholder("Message \(room.writtenName)"),
                                     members: matrix.members,
                                     recentSenders: { [matrix] in
                                         matrix.messages.reversed().filter { !$0.isSystem }.map(\.senderID)
@@ -1540,7 +1594,7 @@ struct RootView: View {
                         editTarget == nil ? AttachmentDraftAddress(roomID: room.id, threadRootID: root.eventID) : nil
                     BindingScope({ threadDraftBinding(root.eventID, roomID: room.id) }) { text in
                         MessageComposer(
-                            text: text, placeholder: "Reply…",
+                            text: text, placeholder: senderPlaceholder("Reply") + "…",
                             members: matrix.members,
                             recentSenders: { [matrix] in matrix.threadMessages.reversed().map(\.senderID) },
                             canMentionRoom: matrix.canMentionRoom,
@@ -2419,10 +2473,15 @@ struct RootView: View {
         let platform = PlatformIntegration.shared
         if resumeMatrixLink() { return }
         guard !bootstrapping, !hasModal, !hasNativeModal, !matrix.verification.isPresented,
-            let target = platform.pendingNotification,
-            !matrix.isPreview, matrix.user?.id == target.accountID,
-            let destination = matrix.rooms.first(where: { $0.id == target.roomID })
+            let target = platform.pendingNotification, !matrix.isPreview
         else { return }
+        if matrix.user?.id != target.accountID {
+            if let other = accounts?.services.first(where: { $0.user?.id == target.accountID }) {
+                switchAccount(to: other)
+            }
+            return
+        }
+        guard let destination = matrix.rooms.first(where: { $0.id == target.roomID }) else { return }
         platform.consumeNotification(target)
         selectRoom(target.roomID, record: true, eventID: destination.membership == "join" ? target.eventID : nil)
     }
@@ -3064,6 +3123,7 @@ struct RootView: View {
         resetUI()
     }
     private func beginLogout() {
+        signingInAgain = matrix.sessionExpired
         let owner = logoutOwner
         Task { @MainActor in
             await logoutRecovery.signOut(
@@ -3084,6 +3144,29 @@ struct RootView: View {
                 request, current: { logoutOwner }, flush: { try await flushLocalData() },
                 local: { try await matrix.logoutLocally() },
                 report: { matrix.errorMessage = MatrixService.safeError($0) })
+        }
+    }
+
+    private func senderPlaceholder(_ action: String) -> String {
+        guard let name = accounts?.senderName else { return action }
+        return "\(action) as \(name)"
+    }
+
+    private func switchAccount(to target: MatrixService?) {
+        guard let accounts, !switchingAccount, !sendingComposers.values.contains(true), !hasModal, !hasNativeModal,
+            matrix.canChangeAuthentication, !matrix.verification.isPresented
+        else { return }
+        switchingAccount = true
+        Task { @MainActor in
+            defer { switchingAccount = false }
+            do {
+                try await flushLocalData()
+                guard !sendingComposers.values.contains(true) else { return }
+                await attachmentDrafts.close()
+                if let target { accounts.select(target) } else { accounts.add() }
+            } catch {
+                matrix.errorMessage = "Couldn’t save your drafts. " + MatrixService.safeError(error)
+            }
         }
     }
 
@@ -3146,6 +3229,7 @@ struct RootView: View {
         clearComposerState()
         workspaceID = nil
         workspaceInitialized = false
+        editingAccess = false
         channelDetails = nil
         leaving = nil
         channelPanel = nil
@@ -3514,10 +3598,16 @@ private struct RoomListWatcher: View {
 }
 
 /// The title bar's button for the collapsed sidebar. Reads the room list itself, so unread changes redraw only it.
+private struct AccountActionsKey: FocusedValueKey { typealias Value = Bool }
 private struct SidebarShownKey: FocusedValueKey { typealias Value = Bool }
 private struct RightPaneShownKey: FocusedValueKey { typealias Value = Bool }
 
 extension FocusedValues {
+    var accountActionsEnabled: Bool? {
+        get { self[AccountActionsKey.self] }
+        set { self[AccountActionsKey.self] = newValue }
+    }
+
     /// Whether the window shows its sidebar, inline or as the drawer, for the View menu's Show or Hide Sidebar.
     var sidebarShown: Bool? {
         get { self[SidebarShownKey.self] }

@@ -55,9 +55,9 @@ struct SavedSessionTests {
         let orphan = try SessionStores.create(UUID().uuidString, roots: storeRoots)
         let planted = try SessionStores.create(
             UUID().uuidString, roots: [folder.path("other-support"), folder.path("other-caches")])
-        let matrix = MatrixService(credentials: credentials, storeRoots: storeRoots)
-        await matrix.restore()
-        #expect(matrix.status == .signedOut)
+        let accounts = Accounts(credentials: credentials, roots: storeRoots)
+        await accounts.restore()
+        #expect(accounts.current.status == .signedOut)
         #expect(!FileManager.default.fileExists(atPath: orphan.data.path))
         #expect(!FileManager.default.fileExists(atPath: orphan.cache.path))
         #expect(FileManager.default.fileExists(atPath: planted.data.path))
