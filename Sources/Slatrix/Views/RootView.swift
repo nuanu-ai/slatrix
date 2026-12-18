@@ -477,7 +477,8 @@ struct RootView: View {
                     closeModal()
                     editingProfile = true
                 }, tab: tab, workspaceID: workspaceID,
-                onAddAccount: { switchAccount(to: nil, fromSettings: true) }, accessRoomID: roomID
+                onAddAccount: editTarget == nil ? { switchAccount(to: nil, fromSettings: true) } : nil,
+                accessRoomID: roomID
             ).onAppear { Performance.finishOnScreen(.preferencesOpen) }
         case .switcher:
             QuickSwitcherView(
@@ -656,6 +657,9 @@ struct RootView: View {
                 PlatformIntegration.shared.setNotificationAccount(matrix.isPreview ? nil : matrix.user?.id)
                 resetUI()
                 openPendingNotification()
+            }
+            .onChange(of: editTarget?.id) { _, id in
+                if id == nil && PlatformIntegration.shared.pendingNotification != nil { openPendingNotification() }
             }
             .onChange(of: sidebarCollapsed) { _, _ in sidebarDrawer = false }
             // Saved here or merged from another device, it reaches the vault either way.
@@ -2466,7 +2470,7 @@ struct RootView: View {
     private func openPendingNotification() {
         let platform = PlatformIntegration.shared
         if resumeMatrixLink() { return }
-        guard !bootstrapping, !hasModal, !hasNativeModal, !matrix.verification.isPresented,
+        guard editTarget == nil, !bootstrapping, !hasModal, !hasNativeModal, !matrix.verification.isPresented,
             let target = platform.pendingNotification, !matrix.isPreview
         else { return }
         if matrix.user?.id != target.accountID {
@@ -3150,14 +3154,14 @@ struct RootView: View {
         guard let accounts, !switchingAccount, !sendingComposers.values.contains(true), !hasNativeModal,
             matrix.canChangeAuthentication, !matrix.verification.isPresented
         else { return }
+        guard editTarget == nil else {
+            matrix.errorMessage = "Finish editing your message before switching accounts."
+            return
+        }
         if fromSettings {
             guard case .preferences = modals.current, !hasPresentedSheet else { return }
             closeModal()
         } else if hasModal {
-            return
-        }
-        guard editTarget == nil else {
-            matrix.errorMessage = "Finish editing your message before switching accounts."
             return
         }
         switchingAccount = true

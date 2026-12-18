@@ -17,7 +17,7 @@ struct PreferencesView: View {
     var onEditProfile: () -> Void
     @State var tab = Tab.appearance
     var workspaceID: String? = nil
-    var onAddAccount: () -> Void = {}
+    var onAddAccount: (() -> Void)?
     @State var accessRoomID: String? = nil
     @State private var selectedAccount: MatrixService?
     @State private var accessError: String?
@@ -132,7 +132,14 @@ struct PreferencesView: View {
                         case .accounts:
                             if let accounts, !matrix.isPreview, matrix.user != nil {
                                 AccountSettings(
-                                    accounts: accounts, onAdd: onAddAccount, roomID: $accessRoomID,
+                                    accounts: accounts,
+                                    onAdd: {
+                                        guard let onAddAccount else {
+                                            accessError = "Finish editing your message before adding an account."
+                                            return
+                                        }
+                                        onAddAccount()
+                                    }, roomID: $accessRoomID,
                                     selected: $selectedAccount, error: $accessError
                                 ) {
                                     Button("Edit profile", action: onEditProfile).buttonStyle(.secondary)

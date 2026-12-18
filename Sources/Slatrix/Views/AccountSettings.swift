@@ -44,12 +44,13 @@ struct AccountSettings<CurrentActions: View>: View {
                 channel(roomID)
             } else {
                 HStack {
-                    Text("Accounts").font(m.font(.title2, .semibold))
+                    Text("Accounts").font(m.font(.title3, .semibold))
                     Spacer()
                     Button(action: onAdd) { Label("Add Account…", systemImage: "plus") }.buttonStyle(.secondary)
                 }
+                let signedIn = accounts.services.filter { $0.user != nil }
                 group {
-                    ForEach(accounts.services, id: \.notificationSessionID) { service in
+                    ForEach(signedIn, id: \.notificationSessionID) { service in
                         if let user = service.user {
                             Button {
                                 selected = service
@@ -60,7 +61,7 @@ struct AccountSettings<CurrentActions: View>: View {
                                     chevron
                                 }.padding(m.sp12)
                             }.buttonStyle(.row).linkCursor()
-                            if service !== accounts.services.last { Divider() }
+                            if service !== signedIn.last { Divider().overlay(colors.border) }
                         }
                     }
                 }
@@ -112,7 +113,7 @@ struct AccountSettings<CurrentActions: View>: View {
     @ViewBuilder private func channel(_ roomID: String) -> some View {
         if let room = accounts.current.rooms.first(where: { $0.id == roomID }), AgentAccess.isEligibleChannel(room) {
             let agents = accounts.channelAgents(in: roomID)
-            Text("Agent access in \(room.writtenName)").font(m.font(.title2, .semibold))
+            Text("Agent access in \(room.writtenName)").font(m.font(.title3, .semibold))
             if agents.isEmpty {
                 Text("No accounts with agent access in this channel").foregroundStyle(colors.textSecondary)
             } else {
@@ -144,7 +145,7 @@ struct AccountSettings<CurrentActions: View>: View {
                                 } catch { self.error = error.localizedDescription }
                             }
                         }.padding(m.sp12)
-                        if agent.id != agents.last?.id { Divider() }
+                        if agent.id != agents.last?.id { Divider().overlay(colors.border) }
                     }
                 }
             }

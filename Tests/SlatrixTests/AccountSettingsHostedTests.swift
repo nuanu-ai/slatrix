@@ -40,10 +40,9 @@ struct AccountSettingsHostedTests {
             window.contentView = nil
             window.close()
         }
-        try #require(
-            await eventually {
-                accessible("@claude:example.org", in: host).contains { $0.accessibilityPerformPress?() == true }
-            })
+        try #require(await eventually { !accessible("@claude:example.org", in: host).isEmpty })
+        let row = try #require(accessible("@claude:example.org", in: host).first)
+        try #require(row.accessibilityPerformPress?() == true)
         #expect(await eventually { !accessible("#review", in: host).isEmpty })
         #expect(accessible("Sign out", in: host).isEmpty)
         func identity(in view: NSView) -> NSTextField? {
@@ -60,8 +59,16 @@ struct AccountSettingsHostedTests {
         #expect(menu.isAccessibilityEnabled?() == false)
         editor.selectAll(nil)
         editor.insertText("new-name", replacementRange: editor.selectedRange())
+        #expect(
+            await eventually { accessible("Save Identity", in: host).contains { $0.isAccessibilityEnabled?() == true } }
+        )
         window.makeFirstResponder(nil)
         #expect(await eventually { accounts.activeAlias(for: bot) == "new-name" })
+        try accounts.save(
+            AgentAccess(alias: "new-name", enabled: false, permissions: ["!review:example.org": .write]), for: bot)
+        try #require(await eventually { accessible("Copy Setup Prompt", in: host).isEmpty })
+        #expect(accessible("#review", in: host).contains { $0.isAccessibilityEnabled?() == true })
+        #expect(accounts.activeAlias(for: bot) == nil)
         #expect(accounts.current === owner && owner.selectedRoomID == "!mine:example.org")
     }
 }

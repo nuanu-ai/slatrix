@@ -10,7 +10,7 @@ struct AccountComposerHostedTests {
     // capability: accounts.switch
     @Test(
         "Adding an account from Settings preserves drafts and unfinished edits", .serialized, arguments: [false, true])
-    func cancelAdding(editing: Bool) async throws {
+    func addFromSettings(editing: Bool) async throws {
         _ = NSApplication.shared
         let folder = try TemporaryDirectory()
         let accounts = Accounts(
@@ -74,7 +74,8 @@ struct AccountComposerHostedTests {
         let add = try #require(accessible("Add Account", in: hosting).first)
         _ = add.accessibilityPerformPress?()
         if editing {
-            #expect(await eventually { matrix.errorMessage != nil || accounts.isAdding })
+            #expect(await eventually { !accessible("Finish editing", in: hosting).isEmpty })
+            #expect(!accessible("Add Account", in: hosting).isEmpty)
             #expect(!accounts.isAdding && editor(hosting)?.string == "keep this")
             return
         }

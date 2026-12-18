@@ -22,7 +22,7 @@ struct AgentAccessView: View {
 
     var body: some View {
         let channels = rooms.filter(AgentAccess.isEligibleChannel)
-        let count = channels.lazy.filter { access.permission(for: $0) != .off }.count
+        let count = channels.lazy.filter { (access.permissions[$0.id] ?? .off) != .off }.count
         VStack(alignment: .leading, spacing: m.sp16) {
             VStack(spacing: m.sp12) {
                 let title = "Allow agents to act as \(MatrixID.localpart(accountID))"
@@ -33,30 +33,30 @@ struct AgentAccessView: View {
                 .font(m.font(.body, .semibold)).toggleStyle(.switch)
                 .controlSize(m.zoom > 1.2 ? .large : .regular)
                 if expanded {
-                    Divider()
+                    Divider().overlay(colors.border)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: m.sp12) {
                             identity.frame(minWidth: m(180))
-                            copyButton(count).fixedSize()
+                            identityButton(count).fixedSize()
                         }
                         VStack(alignment: .leading, spacing: m.sp8) {
                             identity
-                            copyButton(count)
+                            identityButton(count)
                         }
                     }
                 }
             }.padding(m.sp16)
                 .background(colors.surfaceCard, in: RoundedRectangle(cornerRadius: m.radiusLarge))
                 .overlay(RoundedRectangle(cornerRadius: m.radiusLarge).strokeBorder(colors.border))
-            if access.enabled {
+            if access.enabled || count > 0 {
                 HStack {
-                    Text("Channel access").font(m.font(.body, .semibold))
+                    Text(access.enabled ? "Channel access" : "Saved channel access").font(m.font(.body, .semibold))
                     Spacer()
                     Text(count == 1 ? "1 channel" : "\(count) channels")
                         .font(m.font(.caption)).foregroundStyle(colors.textSecondary)
                 }
                 SearchField(prompt: "Search channels", text: $search)
-                channelRows(channels).disabled(alias != access.alias)
+                channelRows(channels).disabled(expanded && alias != access.alias)
             }
         }
         .font(m.font(.body))
@@ -84,19 +84,26 @@ struct AgentAccessView: View {
         }
     }
 
-    private func copyButton(_ count: Int) -> some View {
-        Button {
+    private func identityButton(_ count: Int) -> some View {
+        let saving = pendingEnable || alias != access.alias
+        let title = saving ? "Save Identity" : copied == nil ? "Copy Setup Prompt" : "Prompt copied"
+        return Button {
+            if saving {
+                commitAlias()
+                return
+            }
             guard let path = Bundle.main.executableURL?.path else { return }
             let prompt = AgentCommand.prompt(alias: access.alias, executable: path)
             NSPasteboard.general.clearContents()
             if NSPasteboard.general.setString(prompt, forType: .string) { copied = UUID() }
         } label: {
             ZStack {
-                Label("Copy Setup Prompt", systemImage: "doc.on.doc").opacity(copied == nil ? 1 : 0)
-                Label("Prompt copied", systemImage: "checkmark").opacity(copied == nil ? 0 : 1)
+                Label("Copy Setup Prompt", systemImage: "doc.on.doc").hidden()
+                Label(title, systemImage: saving || copied != nil ? "checkmark" : "doc.on.doc")
             }
-        }.buttonStyle(.primary).disabled(!access.enabled || alias != access.alias || count == 0)
-            .help(count == 0 ? "Allow access to a channel first" : "Copy Setup Prompt")
+        }.buttonStyle(.primary)
+            .disabled(saving ? identityError(alias) != nil : !access.enabled || count == 0)
+            .help(!saving && count == 0 ? "Allow access to a channel first" : title)
     }
 
     @ViewBuilder private func channelRows(_ channels: [ChatRoom]) -> some View {
@@ -125,7 +132,7 @@ struct AgentAccessView: View {
                         label: duplicate ? "\(room.writtenName), \(room.id)" : room.writtenName,
                         permission: access.permissions[room.id] ?? .off, canPost: room.canPostMessages != false
                     ) { level in
-                        guard alias == access.alias else { return }
+                        guard !expanded || alias == access.alias else { return }
                         var next = access
                         next.permissions[room.id] = level == .off ? nil : level
                         apply(next)
