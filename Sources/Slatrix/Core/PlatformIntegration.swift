@@ -12,6 +12,11 @@ final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationC
     static let shared = PlatformIntegration()
     @Published private(set) var pendingNotification: MatrixNotificationTarget?
     private var notificationAccountConfigured = false
+    weak var accounts: Accounts?
+
+    private func signedIn(_ id: String) -> Bool {
+        delivery.accountID == id || accounts?.services.contains { !$0.isPreview && $0.user?.id == id } == true
+    }
     private(set) lazy var delivery = DesktopNotificationDelivery(
         transport: SystemDesktopNotificationTransport(center: notificationCenter))
     private(set) lazy var laterReminders = LaterReminderSchedule(
@@ -93,7 +98,7 @@ final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationC
         if !notificationAccountConfigured && accountID == nil { delivery.clear() }
         notificationAccountConfigured = true
         delivery.useAccount(accountID)
-        if pendingNotification?.accountID != accountID { pendingNotification = nil }
+        if let id = pendingNotification?.accountID, !signedIn(id) { pendingNotification = nil }
     }
 
     func consumeNotification(_ target: MatrixNotificationTarget) {
@@ -140,7 +145,7 @@ final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationC
     ) {
         let target = MatrixNotificationTarget(userInfo: notification.request.content.userInfo)
         Task { @MainActor in
-            completionHandler(target?.accountID == self.delivery.accountID && target != nil ? [.banner, .sound] : [])
+            completionHandler(target.map { self.signedIn($0.accountID) } == true ? [.banner, .sound] : [])
         }
     }
 
@@ -158,7 +163,7 @@ final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationC
 
     /// A notification clicked: the window opens its message once it can, if it is the account's.
     func open(_ target: MatrixNotificationTarget) {
-        guard !notificationAccountConfigured || target.accountID == delivery.accountID else { return }
+        guard !notificationAccountConfigured || signedIn(target.accountID) else { return }
         pendingNotification = target
     }
 }

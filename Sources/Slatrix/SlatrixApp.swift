@@ -53,9 +53,7 @@ struct SlatrixApp: App {
         Window("Slatrix", id: "main") {
             Group {
                 if accounts.restored {
-                    RootView(matrix: matrix, localStore: .shared, attachmentDrafts: .shared, accounts: accounts)
-                        .id(ObjectIdentifier(matrix))
-                        .environment(accounts)
+                    AccountWindow(accounts: accounts, localStore: .shared, attachmentDrafts: .shared)
                 } else {
                     DelayedProgress(interval: .appLoading)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,6 +62,7 @@ struct SlatrixApp: App {
             .task {
                 guard !accounts.restored else { return }
                 await accounts.restore()
+                PlatformIntegration.shared.accounts = accounts
                 do {
                     try socket.start { [accounts] args in try await accounts.execute(args) }
                 } catch {

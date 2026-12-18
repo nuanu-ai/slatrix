@@ -48,6 +48,8 @@ struct CredentialEnvelope: Codable, Equatable {
     var version = 1
     var session: StoredSession?
     var additionalSessions: [String: StoredSession]?
+    // Preserve the encrypted store and its key if other fields of the sign-in are damaged.
+    var preservedStores: [String: Data]?
     var vaultKeys: [String: Data] = [:]
 
     var sessions: [String: StoredSession] {
@@ -105,8 +107,11 @@ final class SecureSessionStore: @unchecked Sendable {
         SecureSessionStore(file: file, slot: slot, lock: lock)
     }
 
-    func savedStores() throws -> [String: String] {
-        try lock.withLock { try readEnvelope().sessions.mapValues(\.storeID) }
+    func savedStores() throws -> (active: [String: String], preserved: Set<String>) {
+        try lock.withLock {
+            let envelope = try readEnvelope()
+            return (envelope.sessions.mapValues(\.storeID), Set((envelope.preservedStores ?? [:]).keys))
+        }
     }
 
     enum StoreError: LocalizedError {
@@ -168,6 +173,9 @@ final class SecureSessionStore: @unchecked Sendable {
         if version == 2, let slots = record?["additionalSessions"] as? [String: Any] {
             envelope.version = 2
             envelope.additionalSessions = [:]
+            var preserved = (record?["preservedStores"] as? [String: String] ?? [:]).compactMapValues {
+                Data(base64Encoded: $0)
+            }
             var records = slots.filter { UUID(uuidString: $0.key) != nil }
             records["primary"] = record?["session"]
             for (slot, value) in records {
@@ -175,9 +183,19 @@ final class SecureSessionStore: @unchecked Sendable {
                     let session = try? JSONDecoder().decode(
                         StoredSession.self, from: JSONSerialization.data(withJSONObject: value)),
                     (try? session.validate()) != nil
-                else { continue }
+                else {
+                    if let raw = value as? [String: Any], let id = raw["storeID"] as? String,
+                        UUID(uuidString: id) != nil,
+                        let encoded = raw["storeKey"] as? String, let key = Data(base64Encoded: encoded),
+                        key.count == 32
+                    {
+                        preserved[id] = key
+                    }
+                    continue
+                }
                 envelope[slot] = session
             }
+            envelope.preservedStores = preserved.isEmpty ? nil : preserved
         } else if version > 1 || record?["additionalSessions"] != nil {
             throw StoreError.invalidSession
         }

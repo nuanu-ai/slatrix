@@ -37,6 +37,20 @@ enum AppRoute: String, CaseIterable {
     }
 }
 
+struct AccountWindow: View {
+    let accounts: Accounts
+    let localStore: ProtectedLocalStateStore
+    let attachmentDrafts: AttachmentDraftStore
+
+    var body: some View {
+        RootView(
+            matrix: accounts.current, localStore: localStore, attachmentDrafts: attachmentDrafts, accounts: accounts
+        )
+        .id(accounts.presentationID)
+        .environment(accounts)
+    }
+}
+
 struct RootView: View {
     let matrix: MatrixService
     /// Drafts, saved messages and recent searches, each account's sealed with its vault key.
@@ -570,6 +584,9 @@ struct RootView: View {
         observedContent
             .onReceive(platform.$pendingNotification) { target in
                 if target != nil { Task { @MainActor in openPendingNotification() } }
+            }
+            .onChange(of: sendingComposers.values.contains(true)) { _, sending in
+                if !sending { openPendingNotification() }
             }
             .onChange(of: hasPresentedSheet) { _, shown in
                 if !shown { Task { @MainActor in openPendingNotification() } }
@@ -2456,10 +2473,15 @@ struct RootView: View {
         let platform = PlatformIntegration.shared
         if resumeMatrixLink() { return }
         guard !bootstrapping, !hasModal, !hasNativeModal, !matrix.verification.isPresented,
-            let target = platform.pendingNotification,
-            !matrix.isPreview, matrix.user?.id == target.accountID,
-            let destination = matrix.rooms.first(where: { $0.id == target.roomID })
+            let target = platform.pendingNotification, !matrix.isPreview
         else { return }
+        if matrix.user?.id != target.accountID {
+            if let other = accounts?.services.first(where: { $0.user?.id == target.accountID }) {
+                switchAccount(to: other)
+            }
+            return
+        }
+        guard let destination = matrix.rooms.first(where: { $0.id == target.roomID }) else { return }
         platform.consumeNotification(target)
         selectRoom(target.roomID, record: true, eventID: destination.membership == "join" ? target.eventID : nil)
     }

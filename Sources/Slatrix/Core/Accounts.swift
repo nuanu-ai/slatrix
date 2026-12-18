@@ -8,6 +8,8 @@ import Observation
     private let roots: [URL]
     private(set) var services: [MatrixService]
     private(set) var current: MatrixService
+    // A quick return must not reuse a view whose attachment store has already closed.
+    private(set) var presentationID = UUID()
     private var previous: MatrixService?
     var isAdding: Bool { previous != nil && current.user == nil }
 
@@ -65,6 +67,7 @@ import Observation
         current.notificationHandler = nil
         current.notifications = nil
         current = service
+        presentationID = UUID()
     }
 
     func restore() async {
@@ -73,10 +76,10 @@ import Observation
         let roots = roots
         do {
             let (slots, grants) = try await Task.detached(priority: .userInitiated) {
-                let stores = try credentials.savedStores()
+                let (stores, preserved) = try credentials.savedStores()
                 let slots = stores.keys.sorted()
                 let ids = Set(stores.values)
-                SessionStores.removeAll(exceptIDs: ids, roots: roots)
+                SessionStores.removeAll(exceptIDs: ids.union(preserved), roots: roots)
                 var grants: [String: AgentAccess] = [:]
                 for id in ids {
                     if let data = try? Data(contentsOf: Self.accessURL(id, root: roots[0])) {

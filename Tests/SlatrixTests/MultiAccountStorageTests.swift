@@ -19,10 +19,17 @@ struct MultiAccountStorageTests {
         var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         object["version"] = 2
         let slot = UUID().uuidString
-        object["additionalSessions"] = [slot: ["deviceId": "incomplete"]]
+        let protectedID = UUID().uuidString
+        object["additionalSessions"] = [
+            slot: [
+                "deviceId": "incomplete", "storeID": protectedID,
+                "storeKey": try SecureSessionStore.generateStoreKey().base64EncodedString(),
+            ]
+        ]
         try JSONSerialization.data(withJSONObject: object).write(to: file)
         #expect(try store.load() == session)
         try store.scoped(to: slot).delete()
+        #expect(try store.savedStores().preserved.contains(protectedID))
         #expect(try store.load() == session)
         #expect(try store.localStateKey(accountID: session.userId) == key)
     }
@@ -54,7 +61,7 @@ struct MultiAccountStorageTests {
         let keyB = try reopened.localStateKey(accountID: b.userId)
         #expect(keyB != key)
         try other.delete()
-        #expect(try reopened.savedStores() == ["primary": a.storeID])
+        #expect(try reopened.savedStores().active == ["primary": a.storeID])
         #expect(try reopened.localStateKey(accountID: a.userId) == key)
         #expect(try reopened.localStateKey(accountID: b.userId) == keyB)
     }
