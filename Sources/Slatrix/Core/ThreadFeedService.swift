@@ -328,8 +328,7 @@ final class RoomSubscriptionCoordinator {
     private(set) var isActive = false
     /// Changes once per settled open so mounted rows re-attach live preview listeners after a refresh.
     private(set) var sessionID = UUID()
-    /// True while opening checks every room's first page and the first screen's current text, so the list shows once,
-    /// in its final order, instead of rows arriving and moving under the reader.
+    /// True until all first pages and the first screen's previews have been checked.
     private(set) var isDiscovering = false
     // Separate concurrency budgets so preview hydration, room discovery, and receipt event lookups never starve each other.
     private nonisolated static let paginationConcurrency = 16
@@ -1496,6 +1495,8 @@ final class RoomSubscriptionCoordinator {
         let participated = effectiveParticipatedKeys
         let knownTimestamps = receiptEventTimestamps
         let timeout = paginateTimeout
+        var firstPage: Task<Void, Never>?
+        defer { firstPage?.cancel() }
         await withTaskGroup(
             of: (String, UUID, String?, [ThreadListItem], ReceiptLoadResult, Int, Int).self
         ) { group in
@@ -1553,6 +1554,17 @@ final class RoomSubscriptionCoordinator {
                         $0.state = failure == nil ? .ready : .error
                         $0.errorMessage = failure
                         if case .idle(let endReached) = record.service.paginationState() { $0.hasMore = !endReached }
+                    }
+                    // On a cold open, give fast rooms a chance to arrive together. Never displace a cached
+                    // list or reorder it on every response while a slow room is still being checked.
+                    if isDiscovering, items.isEmpty, firstPage == nil, failure == nil, !record.values.isEmpty {
+                        firstPage = Task { [weak self, hydrationTimeout] in
+                            try? await Task.sleep(for: hydrationTimeout)
+                            guard let self, !Task.isCancelled, self.generation == token, self.isDiscovering,
+                                self.items.isEmpty
+                            else { return }
+                            self.items = self.sortedItems(readyOnly: true)
+                        }
                     }
                     publishItems()
                 }
@@ -1640,10 +1652,13 @@ final class RoomSubscriptionCoordinator {
         }
     }
 
-    private func sortedItems() -> [ThreadFeedItem] {
+    private func sortedItems(readyOnly: Bool = false) -> [ThreadFeedItem] {
         let participated = effectiveParticipatedKeys
         let stateByRoom = Dictionary(uniqueKeysWithValues: roomStates.map { ($0.id, $0.state) })
         let all = rooms.flatMap { room -> [ThreadFeedItem] in
+            if readyOnly && (stateByRoom[room.id] != .ready || records[room.id]?.needsReceiptRefresh != false) {
+                return []
+            }
             guard let record = records[room.id] else {
                 if stateByRoom[room.id] == .error, let preserved = previousItemsByRoom[room.id] { return preserved }
                 return []

@@ -24,7 +24,7 @@ struct ThreadsFeedView: View {
             Divider().overlay(colors.border)
             Group {
                 if visibleItems.isEmpty {
-                    if feed.items.isEmpty && (feed.isLoading || feed.isDiscovering) {
+                    if feed.isDiscovering || (feed.items.isEmpty && feed.isLoading) {
                         SkeletonRows(interval: .threadsLoading)
                             .frame(maxWidth: m(ConversationGrid.collectionWidth), alignment: .leading)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
