@@ -13,7 +13,7 @@ import Observation
     private var previous: MatrixService?
     var isAdding: Bool { previous != nil && current.user == nil }
 
-    private var savedAgents: [SavedAgent] = []
+    private(set) var savedAgents: [SavedAgent] = []
     private(set) var creatingAgent = false
 
     var pendingAgents: [SavedAgent] {
@@ -27,8 +27,12 @@ import Observation
     }
 
     private func updateAgent(_ agent: SavedAgent, remove: Bool = false) throws {
-        var next = savedAgents.filter { $0.id != agent.id }
-        if !remove { next.append(agent) }
+        var next = savedAgents
+        if let index = next.firstIndex(where: { $0.id == agent.id }) {
+            if remove { next.remove(at: index) } else { next[index] = agent }
+        } else if !remove {
+            next.append(agent)
+        }
         try credentials.saveAgents(next)
         savedAgents = next
     }
@@ -46,13 +50,7 @@ import Observation
         try updateAgent(agent, remove: true)
     }
 
-    func createAgent(_ form: AgentForm) async throws -> MatrixService? {
-        guard !creatingAgent, !current.isPreview, current.user != nil else { throw MatrixServiceError.signedOut }
-        let server = try form.server()
-        guard form.username.first?.isLetter == true || form.username.first?.isNumber == true,
-            form.username.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || "-._".contains($0)) }),
-            !form.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { throw MatrixServiceError.request("Enter a display name and use a–z, 0–9, . _ or - in the username.") }
+    func proposedID(for form: AgentForm, server: URL) throws -> String {
         guard let host = server.host else { throw MatrixServiceError.invalidHomeserver }
         var domain = host + (server.port.map { ":\($0)" } ?? "")
         if let address = current.homeserverURL, let resolved = URL(string: address),
@@ -61,7 +59,17 @@ import Observation
         {
             domain = String(owner[owner.index(after: separator)...])
         }
-        let userID = "@\(form.username):\(domain)"
+        return "@\(form.username):\(domain)"
+    }
+
+    func createAgent(_ form: AgentForm) async throws -> MatrixService? {
+        guard !creatingAgent, !current.isPreview, current.user != nil else { throw MatrixServiceError.signedOut }
+        let server = try form.server()
+        guard form.username.first?.isLetter == true || form.username.first?.isNumber == true,
+            form.username.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || "-._".contains($0)) }),
+            !form.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw MatrixServiceError.request("Enter a display name and use a–z, 0–9, . _ or - in the username.") }
+        let userID = try proposedID(for: form, server: server)
         guard userID.utf8.count <= 255 else { throw MatrixServiceError.request("Choose a shorter username.") }
         let lease = try beginSetup()
         defer { try? lease.close() }

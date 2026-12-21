@@ -478,6 +478,7 @@ struct RootView: View {
                     editingProfile = true
                 }, tab: tab, workspaceID: workspaceID,
                 onAddAccount: editTarget == nil ? { switchAccount(to: nil, fromSettings: true) } : nil,
+                onSwitchAccount: editTarget == nil ? { switchAccount(to: $0, fromSettings: true) } : nil,
                 accessRoomID: roomID
             ).onAppear { Performance.finishOnScreen(.preferencesOpen) }
         case .switcher:

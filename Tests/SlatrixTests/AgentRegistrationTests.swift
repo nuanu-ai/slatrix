@@ -127,11 +127,17 @@ import Testing
             homeserver: server.url, username: "waiting", displayName: "Owner · Claude", alias: "claude-agent")
         _ = try await accounts.createAgent(form)
         let pending = try #require(accounts.pendingAgents.first)
+        var second = form
+        second.username = "waiting2"
+        second.alias = "second"
+        _ = try await accounts.createAgent(second)
+        let order = accounts.pendingAgents.map(\.id)
         let result = try await accounts.resumeAgent(pending.id)
         let agent = try #require(result)
+        #expect(accounts.savedAgents.map(\.id) == order)
         #expect(agent.user?.id == "@waiting:localhost")
         #expect(accounts.isAgent(agent))
-        #expect(accounts.pendingAgents.isEmpty)
+        #expect(accounts.pendingAgents.map { $0.form.alias } == ["second"])
         await agent.stopForChecks()
     }
 

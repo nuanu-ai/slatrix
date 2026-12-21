@@ -5,6 +5,25 @@ import Testing
 
 struct AgentAccessTests {
     // capability: agents.access
+    @Test("Settings counts only the channels the CLI can actually read and send to")
+    func effectiveChannels() {
+        let rooms = [
+            ChatRoom(id: "!a:test", name: "general"),
+            ChatRoom(id: "!b:test", name: "news", canPostMessages: false),
+            ChatRoom(id: "!c:test", name: "later", membership: "invite"),
+            ChatRoom(id: "!d:test", name: "Alex", isDirect: true),
+        ]
+        var access = AgentAccess(
+            alias: "bot", enabled: true,
+            permissions: Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, .write) }))
+        let counts = access.channelCounts(in: rooms)
+        #expect(counts.allowed == 2)
+        #expect(counts.writable == 1)
+        access.enabled = false
+        #expect(access.channelCounts(in: rooms).allowed == 0)
+    }
+
+    // capability: agents.access
     @Test("validAlias accepts short lowercase ASCII slugs and rejects invalid characters, prefixes, or lengths")
     func aliasValidation() {
         let valid = [

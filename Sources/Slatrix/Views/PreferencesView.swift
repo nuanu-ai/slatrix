@@ -3,7 +3,7 @@ import SwiftUI
 
 struct PreferencesView: View {
     private static let size = CGSize(width: 848, height: 660)
-    private static let navWidth: CGFloat = 188
+    private static let navWidth: CGFloat = 220
     private static let miniatureHeight: CGFloat = 64
     private static let aboutIcon: CGFloat = 64
     private static let maxScopeTitleLength = 28
@@ -18,6 +18,7 @@ struct PreferencesView: View {
     @State var tab = Tab.appearance
     var workspaceID: String? = nil
     var onAddAccount: (() -> Void)?
+    var onSwitchAccount: ((MatrixService) -> Void)?
     @State var accessRoomID: String? = nil
     @State private var selectedAccount: MatrixService?
     @State private var accessError: String?
@@ -78,7 +79,7 @@ struct PreferencesView: View {
     enum Tab: String, CaseIterable, Identifiable, Hashable {
         case appearance, notifications, accounts, advanced
         var id: String { rawValue }
-        var title: String { rawValue.capitalized }
+        var title: String { self == .accounts ? "Accounts & Agents" : rawValue.capitalized }
         var symbol: String {
             switch self {
             case .appearance: "paintpalette"
@@ -108,17 +109,24 @@ struct PreferencesView: View {
                             tab = item
                             error = nil
                         } label: {
-                            Label(item.title, systemImage: item.symbol)
-                                .font(m.font(.body))
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, m.sp12).frame(
-                                    height: m.control
-                                )
-                                .foregroundStyle(tab == item ? colors.textPrimary : colors.textSecondary)
-                                .modifier(SidebarRowFill(selected: tab == item))
+                            Group {
+                                if m.zoom >= 1.5 {
+                                    Image(systemName: item.symbol).accessibilityLabel(item.title).help(item.title)
+                                } else {
+                                    Label(item.title, systemImage: item.symbol).padding(.horizontal, m.sp12)
+                                }
+                            }
+                            .font(m.font(.body))
+                            .frame(maxWidth: .infinity, alignment: m.zoom >= 1.5 ? .center : .leading).frame(
+                                height: m.control
+                            )
+                            .foregroundStyle(tab == item ? colors.textPrimary : colors.textSecondary)
+                            .modifier(SidebarRowFill(selected: tab == item))
                         }.buttonStyle(.row).accessibilityAddTraits(tab == item ? .isSelected : [])
                     }
                     Spacer()
-                }.padding(m.sp12).frame(width: m(Self.navWidth)).background(colors.raised)
+                }.padding(m.sp12).frame(width: m.zoom >= 1.5 ? m.control + m.sp24 : m(Self.navWidth)).background(
+                    colors.raised)
                 Divider().overlay(colors.border)
                 ScrollView {
                     VStack(alignment: .leading, spacing: m.sp20) {
@@ -139,7 +147,7 @@ struct PreferencesView: View {
                                             return
                                         }
                                         onAddAccount()
-                                    }, roomID: $accessRoomID,
+                                    }, onSwitch: onSwitchAccount, roomID: $accessRoomID,
                                     selected: $selectedAccount, error: $accessError
                                 ) {
                                     Button("Edit profile", action: onEditProfile).buttonStyle(.secondary)

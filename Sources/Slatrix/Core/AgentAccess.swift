@@ -25,6 +25,16 @@ struct AgentAccess: Codable, Equatable {
         return permission == .write && room.canPostMessages == false ? .read : permission
     }
 
+    func channelCounts(in rooms: [ChatRoom]) -> (allowed: Int, writable: Int) {
+        var counts = (allowed: 0, writable: 0)
+        for room in rooms {
+            let level = permission(for: room)
+            if level != .off { counts.allowed += 1 }
+            if level == .write { counts.writable += 1 }
+        }
+        return counts
+    }
+
     static func isEligibleChannel(_ room: ChatRoom) -> Bool {
         room.membership == "join" && !room.isSpace && !room.isDirect
     }
