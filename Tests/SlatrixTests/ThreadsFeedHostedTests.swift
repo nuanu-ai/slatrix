@@ -33,6 +33,8 @@ struct ThreadsFeedHostedTests {
         var messages: [String: Message] = [:]
         var feed: ThreadFeedService { matrix.threadFeed }
 
+        var newestRoom: FakeThreadList?
+
         init() {
             _ = NSApplication.shared
             let tag = UUID().uuidString
@@ -64,6 +66,7 @@ struct ThreadsFeedHostedTests {
                     }
                 }
                 rooms[roomID] = FakeThreadRoom(threads: FakeThreadList(threads), timelines: timelines)
+                if room == 0 { newestRoom = rooms[roomID]?.threads }
             }
             matrix.configureRoomOpenForChecks(
                 client: FakeThreadClient(FakeThreadRoom(), rooms: rooms), roomList: FakeRoomListService(),
@@ -141,6 +144,39 @@ struct ThreadsFeedHostedTests {
                 })
             return threadCPUTime() - start
         }
+    }
+
+    // capability: threads.feed
+    @Test("A newer thread from a slow room does not displace the first thread being read")
+    func slowRoomPreservesPosition() async throws {
+        let harness = Harness()
+        let slow = try #require(harness.newestRoom)
+        slow.paginateGate.arm()
+        harness.feed.paginateTimeout = .seconds(30)
+        defer {
+            slow.paginateGate.release()
+            harness.close()
+        }
+        harness.open()
+        let hosting = try #require(harness.hosting)
+        func position(_ marker: String) -> CGFloat? {
+            harness.render()
+            let body = Harness.views(in: hosting).compactMap { $0 as? MessageTextView }
+                .first { $0.string.contains(marker) && !$0.visibleRect.isEmpty }
+            return body?.convert(.zero as NSPoint, to: hosting).y
+        }
+        try #require(
+            await eventually {
+                slow.paginateGate.isWaiting && harness.feed.items.count == (Self.roomCount - 1) * Self.threadsPerRoom
+            })
+        let first = try #require(harness.feed.items.first)
+        let marker = try #require(harness.messages[first.id]?.marker)
+        try #require(await eventually { position(marker) != nil })
+        let before = try #require(position(marker))
+        slow.paginateGate.release()
+        try #require(await eventually { !harness.feed.isDiscovering && harness.feed.items.first?.id != first.id })
+        let kept = await eventually { position(marker).map { abs($0 - before) < 2 } == true }
+        #expect(kept, "Before \(before), after \(String(describing: position(marker)))")
     }
 
     @Test("Opening Threads on a busy account shows its first rows, current, within budget")
