@@ -403,6 +403,78 @@ struct ActivityBadgeTests {
     }
 
     // capability: activity.badge
+    @Test("A burst spans more than one Activity page. Partial sync and repeat reads keep the outstanding balance")
+    func readBurstInStages() async throws {
+        let matrix = MatrixService.scratch()
+        var room = ChatRoom(id: "!room-0", name: "Project", unread: 500, unreadMessages: 500, mentions: 500)
+        matrix.rooms = [room]
+        for index in 0..<500 {
+            var item = Self.reply(index, mention: true)
+            item.timestamp = Date(timeIntervalSince1970: Double(index))
+            item.threadRootID = index.isMultiple(of: 2) ? "$even" : "$odd"
+            matrix.activity.record(item)
+        }
+        let visible = matrix.activity.items.filter { $0.threadRootID == "$even" }
+        let remaining = room.mentions - visible.count
+        try #require(remaining > matrix.activity.items.count)
+        #expect(await matrix.unreadMention(in: room.id)?.id == matrix.activity.items.last?.id)
+        matrix.markActivitySeen { $0.threadRootID == "$even" }
+        matrix.markActivitySeen { $0.threadRootID == "$even" }
+        #expect(matrix.rooms.first?.mentions == remaining)
+        for count in [480, 400, remaining] {
+            room.mentions = count
+            room.unread = count
+            matrix.rooms = [room]
+            #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == remaining)
+        }
+        #expect(await matrix.unreadMention(in: room.id)?.threadRootID == "$odd")
+        room.mentions += 1
+        room.unread += 1
+        matrix.rooms = [room]
+        #expect(matrix.rooms.first?.mentions == remaining + 1)
+    }
+
+    // capability: thread.read-state
+    @Test(
+        "A receipt for the visible reply clears the channel dot whichever side sees it first", arguments: [true, false])
+    func replyDotAfterReceipt(syncFirst: Bool) async throws {
+        let matrix = MatrixService.scratch()
+        let item = Self.reply(0, mention: true)
+        let room = FakeOpenRoom(item.roomID, cached: [])
+        let client = FakeClient(rooms: [room])
+        matrix.configureRoomOpenForChecks(
+            client: client, roomList: FakeRoomListService(), user: ChatUser(id: "@me:example.org", name: "Me"))
+        matrix.rooms = [ChatRoom(id: item.roomID, name: "Project", mentions: 1)]
+        matrix.selectedRoomID = item.roomID
+        matrix.configureThreadReadForChecks(
+            client: client, main: ActionTimeline(), thread: ActionTimeline(), rootID: "$root",
+            sessionID: matrix.notificationSessionID, selectionID: matrix.timelineSelectionID,
+            threadID: UUID(), ready: true)
+        var root = ChatMessage(
+            id: "$root", roomID: item.roomID, senderID: "@me:example.org", senderName: "Me", body: "Question",
+            timestamp: .distantPast)
+        root.replyCount = 1
+        root.lastReply = ThreadReply(
+            senderID: item.senderID, senderName: item.senderName, avatarURL: nil,
+            timestamp: item.timestamp, eventID: item.eventID)
+        matrix.activity.record(item)
+        matrix.messages = [root]
+        try #require(await eventually { matrix.unreadThreadRootIDs.contains("$root") })
+        room.receipts = [
+            .thread(threadRootEventId: "$root"): UserReceipt(
+                eventId: "$reply-0", receipt: Receipt(timestamp: 1_000))
+        ]
+        if syncFirst {
+            await matrix.reconcileActivityReceipts().value
+        } else {
+            let opened = matrix.markActivitySeen { $0.id == item.id }
+            await matrix.acknowledgeSeenActivity(opened, retries: []).value
+        }
+        #expect(matrix.rooms.first?.mentions == 0)
+        #expect(matrix.unreadThreadRootIDs.isEmpty)
+    }
+
+    // capability: activity.badge
     @Test("A newer thread mention arriving before the room list refreshes still counts")
     func mentionAfterLocalRead() async throws {
         let room = FakeOpenRoom("!room-0", cached: [])
