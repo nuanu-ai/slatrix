@@ -1302,6 +1302,32 @@ struct ThreadFeedDiscoveryTests {
     }
 
     // capability: threads.feed
+    @Test("A slow channel cannot hold the first available thread behind its pagination")
+    func firstPageWhileAnotherRoomIsPending() async {
+        let me = "@me:example.org"
+        let slow = FakeThreadList([])
+        slow.paginateGate.arm()
+        let fast = FakeThreadList([
+            ThreadListItem(
+                rootEvent: threadEvent("$fast", timestamp: 1_000, sender: me, isOwn: true),
+                latestEvent: threadEvent("$reply", timestamp: 3_000), numReplies: 1)
+        ])
+        let client = FakeThreadClient(
+            sdkRoom,
+            rooms: [rooms[0].id: FakeThreadRoom(threads: slow), rooms[1].id: FakeThreadRoom(threads: fast)])
+        let opening = Task {
+            await feed.open(client: client, rooms: [rooms[0], rooms[1]], workspaceID: nil, ownUserID: me) { _ in }
+        }
+        let visible = await eventually(timeout: .seconds(1)) {
+            slow.paginateGate.isWaiting && feed.items.first?.root.eventID == "$fast"
+        }
+        slow.paginateGate.release()
+        await opening.value
+        #expect(visible)
+        #expect(feed.items.map(\.root.eventID) == ["$fast"])
+    }
+
+    // capability: threads.feed
     @Test(
         "A hung room times out cleanly without stalling the rest of Threads and recovers on retry even while SDK is still loading"
     )

@@ -15,6 +15,7 @@ struct SidebarView: View {
     var draftRoomIDs: Set<String>
     var draftCount: Int? = nil
     var onSelect: (String) -> Void
+    var onOpenMention: ((String) async -> Void)? = nil
     var onCreate: (CreationKind) -> Void
     var onPreferences: () -> Void
     var onProfile: () -> Void
@@ -213,8 +214,6 @@ struct SidebarView: View {
                 } else if count > 0 {
                     Text("\(count)").font(m.font(.subheadline)).monospacedDigit().foregroundStyle(colors.textSecondary)
                         .padding(.trailing, m.sp2)
-                } else if unread {
-                    Circle().fill(colors.accent).frame(width: m(6), height: m(6)).padding(.trailing, m.sp2)
                 }
             }
             .foregroundStyle(colors.textPrimary)
@@ -242,7 +241,8 @@ struct SidebarView: View {
                 SidebarRoomRow(
                     room: room, selected: selectedID == room.id, hasDraft: draftRoomIDs.contains(room.id),
                     hasSendFailure: matrix.failedSendRoomIDs.contains(room.id),
-                    isPreview: matrix.isPreview, matrix: matrix, onSelect: onSelect, onMarkUnread: onMarkUnread,
+                    isPreview: matrix.isPreview, matrix: matrix, onSelect: onSelect, onOpenMention: onOpenMention,
+                    onMarkUnread: onMarkUnread,
                     onMarkRead: onMarkRead, onNotifications: onNotifications
                 ).equatable()
             }
@@ -365,6 +365,7 @@ private struct SidebarRoomRow: View, Equatable {
     let isPreview: Bool
     let matrix: MatrixService
     let onSelect: (String) -> Void
+    let onOpenMention: ((String) async -> Void)?
     let onMarkUnread: (ChatRoom) -> Void
     let onMarkRead: (ChatRoom) -> Void
     let onNotifications: (String) -> Void
@@ -378,6 +379,27 @@ private struct SidebarRoomRow: View, Equatable {
 
     var body: some View {
         let badge = UnreadBadge(room)
+        let jump = room.isDirect || room.membership != "join" || isPreview ? nil : onOpenMention
+        HStack(spacing: 0) {
+            conversation(badge, includesCount: jump == nil)
+            if case .count(let count) = badge, let jump {
+                Button {
+                    Task { await jump(room.id) }
+                } label: {
+                    CountBadge(text: count).padding(.trailing, m.sp8).frame(height: m.row)
+                }
+                .buttonStyle(.row)
+                .help("Go to mention")
+                .accessibilityLabel("Go to mention in \(room.name)")
+                .accessibilityValue(count)
+            }
+        }
+        .modifier(SidebarRowFill(selected: selected))
+        .onHover { if $0 { matrix.prepareRoom(room.id) } }
+        .contextMenu { roomMenu }
+    }
+
+    private func conversation(_ badge: UnreadBadge, includesCount: Bool) -> some View {
         Button {
             onSelect(room.id)
         } label: {
@@ -399,15 +421,12 @@ private struct SidebarRoomRow: View, Equatable {
                         .foregroundStyle(colors.destructive).help("Message not delivered").accessibilityHidden(true)
                 }
                 if hasDraft { Image(systemName: "pencil").font(m.font(.subheadline)) }
-                if case .count(let count) = badge { CountBadge(text: count) }
+                if includesCount, case .count(let count) = badge { CountBadge(text: count) }
             }
             // As in Slack, a read or muted conversation recedes, so an unread one stands out by more than its weight.
             .foregroundStyle(selected || (badge != .none && !room.muted) ? colors.textPrimary : colors.textSecondary)
             .padding(.leading, room.isDirect ? m.sp4 : m.sp8).padding(.trailing, m.sp8).frame(height: m.row)
-            .modifier(SidebarRowFill(selected: selected))
         }.buttonStyle(.row).help(room.name)
-            // The pointer rests on a row before the click; opening the timeline then hides its cache read.
-            .onHover { if $0 { matrix.prepareRoom(room.id) } }
             .accessibilityAddTraits(selected ? .isSelected : [])
             // Bold, dimming and the lock don't reach VoiceOver.
             .accessibilityValue(
@@ -417,24 +436,25 @@ private struct SidebarRoomRow: View, Equatable {
                     room.muted ? "Muted" : nil,
                 ].compactMap(\.self).joined(separator: ", ")
             )
-            .contextMenu {
-                if room.hasUnread || room.mentions > 0 {
-                    Button("Mark as read") { onMarkRead(room) }.disabled(isPreview || room.membership != "join")
-                } else {
-                    Button("Mark as unread") { onMarkUnread(room) }.disabled(isPreview || room.membership != "join")
+    }
+
+    @ViewBuilder private var roomMenu: some View {
+        if room.hasUnread || room.mentions > 0 {
+            Button("Mark as read") { onMarkRead(room) }.disabled(isPreview || room.membership != "join")
+        } else {
+            Button("Mark as unread") { onMarkUnread(room) }.disabled(isPreview || room.membership != "join")
+        }
+        Divider()
+        let noun = room.isDirect ? "conversation" : "channel"
+        Button(room.favorite ? "Unstar \(noun)" : "Star \(noun)") {
+            Task {
+                do { try await matrix.setFavorite(room, value: !room.favorite) } catch {
+                    matrix.errorMessage = MatrixService.safeError(error)
                 }
-                Divider()
-                let noun = room.isDirect ? "conversation" : "channel"
-                Button(room.favorite ? "Unstar \(noun)" : "Star \(noun)") {
-                    Task {
-                        do { try await matrix.setFavorite(room, value: !room.favorite) } catch {
-                            matrix.errorMessage = MatrixService.safeError(error)
-                        }
-                    }
-                }
-                Button("Notifications…") { onNotifications(room.id) }.disabled(
-                    isPreview || room.membership != "join")
             }
+        }
+        Button("Notifications…") { onNotifications(room.id) }.disabled(
+            isPreview || room.membership != "join")
     }
 }
 

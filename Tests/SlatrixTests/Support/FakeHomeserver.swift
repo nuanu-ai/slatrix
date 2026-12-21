@@ -133,7 +133,15 @@ final class FakeHomeserver: @unchecked Sendable {
                     ["room_id": room, "event": $0, "read": highlightsRead, "actions": [["set_tweak": "highlight"]]]
                 }
                 : []
-            return (200, ["notifications": entries])
+            let query = URLComponents(string: target)?.queryItems ?? []
+            func number(_ key: String) -> Int? {
+                query.first { $0.name == key }?.value.flatMap(Int.init)
+            }
+            let start = number("from") ?? 0
+            let page = entries.dropFirst(start).prefix(number("limit") ?? entries.count)
+            var result: [String: Any] = ["notifications": Array(page)]
+            if page.endIndex < entries.count { result["next_token"] = String(page.endIndex) }
+            return (200, result)
         }
         // GET /_matrix/client/v3/profile/{user}[/{field}], which the app reads once signed in.
         if method == "GET", segments.count >= 5, segments[3] == "profile" { return (200, ["displayname": "Me"]) }

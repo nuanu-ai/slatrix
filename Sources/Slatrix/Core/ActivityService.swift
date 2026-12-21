@@ -203,6 +203,10 @@ struct ServerNotificationEntry: Equatable, Sendable {
     private var removedIDs = Set<String>()
     /// Rows inserted by `/notifications` backfill only, so a subsequent live SDK event can still alert natively once.
     private var backfilledOnlyIDs = Set<String>()
+    /// Delivery deduplication outlives the displayed rows. An evicted unread mention is still a jump target.
+    private var evictedMentions = Set<String>()
+
+    func isBackfill(_ id: String) -> Bool { backfilledOnlyIDs.contains(id) }
     static let maximumItems = 300
     nonisolated static let encryptedPlaceholder = "Encrypted message · Unlock encryption to read it"
 
@@ -211,7 +215,7 @@ struct ServerNotificationEntry: Equatable, Sendable {
     /// True for unseen events and for backfilled encrypted placeholders that may now decrypt after key restore.
     func needsHydration(id: String) -> Bool {
         if removedIDs.contains(id) { return false }
-        if !seenIDs.contains(id) { return true }
+        if !seenIDs.contains(id) || evictedMentions.contains(id) { return true }
         return items.first(where: { $0.id == id })?.body == Self.encryptedPlaceholder
     }
 
@@ -222,6 +226,7 @@ struct ServerNotificationEntry: Equatable, Sendable {
         removed = []
         removedIDs = []
         backfilledOnlyIDs = []
+        evictedMentions = []
     }
 
     /// Only notifications delivered by SDK sync enter this session-local feed.
@@ -269,6 +274,10 @@ struct ServerNotificationEntry: Equatable, Sendable {
     @discardableResult
     func recordBackfilled(_ item: ActivityItem) -> Bool {
         guard !isRemoved(item) else { return false }
+        if evictedMentions.remove(item.id) != nil {
+            insertRow(item)
+            return true
+        }
         if seenIDs.contains(item.id) {
             if let index = items.firstIndex(where: { $0.id == item.id }),
                 items[index].body == Self.encryptedPlaceholder, item.body != Self.encryptedPlaceholder
@@ -566,7 +575,13 @@ struct ServerNotificationEntry: Equatable, Sendable {
             let evicted = seen.removeFirst()
             seenIDs.remove(evicted)
             backfilledOnlyIDs.remove(evicted)
+            evictedMentions.remove(evicted)
         }
+        insertRow(item)
+        return true
+    }
+
+    private func insertRow(_ item: ActivityItem) {
         items.append(item)
         items.sort { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp }
         if items.count > Self.maximumItems {
@@ -578,9 +593,12 @@ struct ServerNotificationEntry: Equatable, Sendable {
             {
                 items.remove(at: discard)
             } else {
-                items.removeLast()
+                // If every row is unread, make room for the requested highlight and keep the
+                // displaced mention recoverable in turn.
+                let restoring = items.last?.id == item.id && item.hasMention && !item.opened
+                let dropped = items.remove(at: items.count - (restoring ? 2 : 1))
+                if dropped.hasMention && !dropped.opened { evictedMentions.insert(dropped.id) }
             }
         }
-        return true
     }
 }

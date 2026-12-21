@@ -1129,13 +1129,6 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         authOperation == nil && !sessionCleanupPending && connectionStopTask == nil
     }
     var errorMessage: String?
-    private struct RoomAcknowledgement {
-        let snapshot: RoomUnreadSnapshot
-        /// A targeted read leaves other mentions and all conversation messages alone.
-        let wholeRoom: Bool
-        let through: Date
-        var remainingMentions: Int
-    }
     @ObservationIgnored private var acknowledgedRooms: [String: RoomAcknowledgement] = [:]
     var rooms: [ChatRoom] {
         get { displayedRooms }
@@ -1144,13 +1137,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             if !acknowledgedRooms.isEmpty {
                 var retained: [String: RoomAcknowledgement] = [:]
                 for index in next.indices {
-                    let room = next[index]
-                    guard room.membership == "join", let read = acknowledgedRooms[room.id],
-                        read.snapshot == RoomUnreadSnapshot(room)
-                    else { continue }
-                    retained[room.id] = read
-                    if read.wholeRoom { next[index].clearUnread() }
-                    next[index].mentions = read.remainingMentions
+                    let id = next[index].id
+                    guard var read = acknowledgedRooms[id], read.apply(to: &next[index]) else { continue }
+                    retained[id] = read
                 }
                 acknowledgedRooms = retained
             }
@@ -1358,23 +1347,29 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
     /// Only newly seen mentions count against the current summary. Old opened rows can predate it.
     @discardableResult
-    func markActivitySeen(_ seen: (ActivityItem) -> Bool) -> [ActivityItem] {
+    func markActivitySeen(fromReceipt: Bool = false, _ seen: (ActivityItem) -> Bool) -> [ActivityItem] {
         let opened = activity.markSeen(seen)
-        guard let roomID = opened.first?.roomID else { return opened }
-        let mentions = opened.count { $0.roomID == roomID && $0.hasMention }
-        guard mentions > 0, let index = rooms.firstIndex(where: { $0.id == roomID && $0.mentions > 0 }) else {
-            return opened
+        let counted = opened.filter { $0.hasMention && (!fromReceipt || !activity.isBackfill($0.id)) }
+        for (roomID, mentions) in Dictionary(grouping: counted, by: \.roomID) {
+            // Only server receipts can explain a prior server decrease. Local reads are independent.
+            var newlyRead = mentions.count
+            if fromReceipt, let drop = syncedMentionDrops[roomID] {
+                syncedMentionDrops[roomID] = drop > newlyRead ? drop - newlyRead : nil
+                newlyRead -= min(drop, newlyRead)
+                if newlyRead == 0 { continue }
+            }
+            guard let index = rooms.firstIndex(where: { $0.id == roomID && $0.mentions > 0 }) else { continue }
+            let room = rooms[index]
+            let unseen = activity.items.count { $0.roomID == roomID && $0.hasMention && !$0.opened }
+            let remaining = max(unseen, room.mentions - newlyRead)
+            guard remaining < room.mentions else { continue }
+            let previous = acknowledgedRooms[roomID]
+            acknowledgedRooms[roomID] = RoomAcknowledgement(
+                snapshot: previous?.snapshot ?? RoomUnreadSnapshot(room), wholeRoom: previous?.wholeRoom ?? false,
+                through: max(previous?.through ?? .distantPast, mentions.map(\.timestamp).max() ?? .distantPast),
+                remainingMentions: remaining)
+            displayedRooms[index].mentions = remaining
         }
-        let room = rooms[index]
-        let unseen = activity.items.count { $0.roomID == roomID && $0.hasMention && !$0.opened }
-        let remaining = max(unseen, room.mentions - mentions)
-        guard remaining < room.mentions else { return opened }
-        let previous = acknowledgedRooms[roomID]
-        acknowledgedRooms[roomID] = RoomAcknowledgement(
-            snapshot: previous?.snapshot ?? RoomUnreadSnapshot(room), wholeRoom: previous?.wholeRoom ?? false,
-            through: max(previous?.through ?? .distantPast, opened.map(\.timestamp).max() ?? .distantPast),
-            remainingMentions: remaining)
-        displayedRooms[index].mentions = remaining
         return opened
     }
 
@@ -1393,6 +1388,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         acknowledgedRooms[roomID] = read
         displayedRooms[index].mentions = count
     }
+
+    /// A room count can settle before even the notification arrives. Each decrease accounts for at most
+    /// that many receipts, until a fresh count arrives or the room is read.
+    @ObservationIgnored private var syncedMentionDrops: [String: Int] = [:]
 
     private func withdrawReadRooms(from previous: [ChatRoom], to current: [ChatRoom]) {
         guard client != nil, connectionStopTask == nil, !previous.isEmpty else { return }
@@ -1413,8 +1412,17 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 cleared.insert(old.id)
                 resolvedInvites.insert(old.id)
             }
-            if old.membership == "join", old.mentions > 0, now?.membership == "join", now?.mentions == 0 {
-                clearedMentions.insert(old.id)
+            if old.membership == "join", let now, now.membership == "join", now.mentions > 0,
+                now.mentions <= old.mentions
+            {
+                if now.mentions < old.mentions {
+                    syncedMentionDrops[old.id, default: 0] += old.mentions - now.mentions
+                }
+            } else {
+                syncedMentionDrops[old.id] = nil
+                if old.membership == "join", old.mentions > 0, now?.membership == "join", now?.mentions == 0 {
+                    clearedMentions.insert(old.id)
+                }
             }
             if old.membership == "join", let now, now.membership == "join",
                 now.unread < old.unread || now.unreadMessages < old.unreadMessages || now.mentions < old.mentions
@@ -2290,6 +2298,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         queuedMarkAllThreadsPlans = []
         participatedThreadKeys = []
         acknowledgedRooms = [:]
+        syncedMentionDrops = [:]
         locallyMarkedUnreadRooms = []
         activity.clear()
         roomSubscriptions.attach(nil)
@@ -5305,17 +5314,15 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                             self.recordReceiptEventTimestamps(check.timestamps)
                             switch check.decision {
                             case .alreadyCovered:
-                                self.pendingActivityReceipts.removeValue(forKey: pendingKey)
-                                return
+                                break
                             case .unknownOrder:
                                 // Receipt timestamp lookup failed (e.g. offline): keep pending for reconnect rather than
                                 // rewinding a receipt or discarding the acknowledgement.
                                 rememberPending()
                                 return
                             case .send:
-                                break
+                                try await target.timeline.sendReadReceipt(receiptType: .read, eventId: target.eventID)
                             }
-                            try await target.timeline.sendReadReceipt(receiptType: .read, eventId: target.eventID)
                             guard self.sessionGeneration == session, !Task.isCancelled else {
                                 throw CancellationError()
                             }
@@ -5375,15 +5382,13 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     self.recordReceiptEventTimestamps(check.timestamps)
                     switch check.decision {
                     case .alreadyCovered:
-                        self.pendingActivityReceipts.removeValue(forKey: pendingKey)
-                        return
+                        break
                     case .unknownOrder:
                         return
                     case .send:
-                        break
+                        let thread: ReceiptThread = entry.threadRootID.map { .thread(threadRootEventId: $0) } ?? .main
+                        try await room.sendSingleReceipt(receiptType: .read, thread: thread, eventId: entry.eventID)
                     }
-                    let thread: ReceiptThread = entry.threadRootID.map { .thread(threadRootEventId: $0) } ?? .main
-                    try await room.sendSingleReceipt(receiptType: .read, thread: thread, eventId: entry.eventID)
                     guard self.sessionGeneration == session, !Task.isCancelled else { throw CancellationError() }
                     self.pendingActivityReceipts.removeValue(forKey: pendingKey)
                     if let rootID = entry.threadRootID {
@@ -5609,6 +5614,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     self.locallyMarkedUnreadRooms.insert(roomID)
                 } else {
                     self.locallyMarkedUnreadRooms.remove(roomID)
+                    self.syncedMentionDrops[roomID] = nil
                     if let snapshot, let index = self.rooms.firstIndex(where: { $0.id == roomID }),
                         RoomUnreadSnapshot(self.rooms[index]) == snapshot
                     {
@@ -6681,14 +6687,21 @@ extension MatrixService {
                 if !result.seenIDs.isEmpty {
                     let seenIDs = result.seenIDs
                     let withdrawKeys = result.withdrawKeys
-                    let openedNow = self.activity.markSeen { seenIDs.contains($0.id) }
-                    for item in openedNow {
-                        if let rootID = item.threadRootID {
+                    let openedNow = self.markActivitySeen(fromReceipt: true) { seenIDs.contains($0.id) }
+                    let replies = Dictionary(grouping: openedNow.filter { $0.threadRootID != nil }, by: \.roomID)
+                    for (roomID, items) in replies {
+                        var roots: [(rootID: String, cutoff: Date, eventID: String?)] = []
+                        for item in items {
+                            guard let rootID = item.threadRootID else { continue }
+                            let eventID = item.receiptEventID ?? item.eventID
                             self.threadFeed.markThreadRead(
-                                roomID: item.roomID, rootID: rootID, eventID: item.receiptEventID ?? item.eventID,
-                                acknowledgedAt: item.timestamp)
+                                roomID: roomID, rootID: rootID, eventID: eventID,
+                                acknowledgedAt: item.timestamp, deferPublish: true)
+                            roots.append((rootID, item.timestamp, eventID))
                         }
+                        self.markLocalThreadRootsRead(roomID: roomID, roots: roots, clearVisibleRoots: true)
                     }
+                    if !replies.isEmpty { self.threadFeed.finishBulkThreadReads(roomIDs: Set(replies.keys)) }
                     if let notifications = self.notifications {
                         Task { await notifications.withdraw(withdrawKeys) }
                     }
@@ -7015,44 +7028,39 @@ extension MatrixService {
     /// Busy rooms can push a mention out of the general notification pages before Activity opens.
     func unreadMention(in roomID: String) async -> ActivityItem? {
         func known() -> ActivityItem? {
-            activity.items.first { $0.roomID == roomID && $0.hasMention && !$0.opened && $0.eventID != nil }
+            // Reading to a message also covers earlier messages in its timeline. Start at the oldest known one.
+            activity.items.last { $0.roomID == roomID && $0.hasMention && !$0.opened && $0.eventID != nil }
         }
         if let item = known() { return item }
         let session = sessionGeneration
-        guard let client, !isPreview,
-            let entries = await Self.fetchServerNotifications(client: client, knownIDs: [], highlightsOnly: true),
-            session == sessionGeneration, !Task.isCancelled,
-            rooms.contains(where: { $0.id == roomID && $0.membership == "join" && $0.mentions > 0 })
-        else { return nil }
-        await ingestServerNotifications(entries.filter { $0.roomID == roomID && $0.hasHighlight })
-        return session == sessionGeneration && !Task.isCancelled ? known() : nil
+        guard let client, !isPreview else { return nil }
+        var cursor: String?
+        var visited = Set<String>()
+        // A jump may need to look past the entire deduplication window. Stop once hydration actually
+        // produces an unread target, not just when the server returns a candidate.
+        for _ in 0..<24 {
+            guard let page = await Self.notificationPage(client: client, cursor: cursor, highlightsOnly: true),
+                session == sessionGeneration, !Task.isCancelled,
+                rooms.contains(where: { $0.id == roomID && $0.membership == "join" && $0.mentions > 0 })
+            else { return nil }
+            await ingestServerNotifications(page.entries.filter { $0.roomID == roomID && $0.hasHighlight })
+            guard session == sessionGeneration, !Task.isCancelled else { return nil }
+            if let item = known() { return item }
+            guard let token = page.nextToken, page.hasRawItems, visited.insert(token).inserted else { break }
+            cursor = token
+        }
+        return nil
     }
 
     private nonisolated static func fetchServerNotifications(
-        client: Client, knownIDs: Set<String>, highlightsOnly: Bool = false
+        client: Client, knownIDs: Set<String>
     ) async -> [ServerNotificationEntry]? {
-        guard let session = try? client.session(), var baseURL = URL(string: session.homeserverUrl) else { return nil }
-        baseURL.append(path: "_matrix/client/v3/notifications")
-        // shortcut: caps offline backfill at 3 pages (150 notifications) so cold launch stays bounded.
-        let maxPages = 3
         var allEntries: [ServerNotificationEntry] = []
-        var nextToken: String?
-        for _ in 0..<maxPages {
-            guard !Task.isCancelled else { return nil }
-            guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
-            var query = [URLQueryItem(name: "limit", value: "50")]
-            if highlightsOnly { query.append(URLQueryItem(name: "only", value: "highlight")) }
-            if let nextToken { query.append(URLQueryItem(name: "from", value: nextToken)) }
-            components.queryItems = query
-            guard let targetURL = components.url else { return nil }
-            var request = URLRequest(url: targetURL)
-            request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            request.timeoutInterval = 15
-            request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
-            guard let (data, response) = try? await ephemeralNotificationSession.data(for: request),
-                (response as? HTTPURLResponse)?.statusCode == 200
+        var cursor: String?
+        // Keep automatic backfill bounded to the latest 150 notifications.
+        for _ in 0..<3 {
+            guard let page = await notificationPage(client: client, cursor: cursor, highlightsOnly: false)
             else { return allEntries.isEmpty ? nil : allEntries }
-            let page = ActivityService.parseServerNotificationsPage(data)
             allEntries.append(contentsOf: page.entries)
             let allPageKnown =
                 !page.entries.isEmpty
@@ -7060,9 +7068,31 @@ extension MatrixService {
                     knownIDs.contains(ActivityService.key(roomID: $0.roomID, eventID: $0.eventID))
                 }
             guard let token = page.nextToken, page.hasRawItems, !allPageKnown else { break }
-            nextToken = token
+            cursor = token
         }
         return allEntries
+    }
+
+    private nonisolated static func notificationPage(client: Client, cursor: String?, highlightsOnly: Bool) async
+        -> (entries: [ServerNotificationEntry], nextToken: String?, hasRawItems: Bool)?
+    {
+        guard let session = try? client.session(), var baseURL = URL(string: session.homeserverUrl) else { return nil }
+        baseURL.append(path: "_matrix/client/v3/notifications")
+        guard !Task.isCancelled else { return nil }
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
+        var query = [URLQueryItem(name: "limit", value: "50")]
+        if highlightsOnly { query.append(URLQueryItem(name: "only", value: "highlight")) }
+        if let nextToken = cursor { query.append(URLQueryItem(name: "from", value: nextToken)) }
+        components.queryItems = query
+        guard let targetURL = components.url else { return nil }
+        var request = URLRequest(url: targetURL)
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.timeoutInterval = 15
+        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await ephemeralNotificationSession.data(for: request),
+            (response as? HTTPURLResponse)?.statusCode == 200
+        else { return nil }
+        return ActivityService.parseServerNotificationsPage(data)
     }
 
     private actor HydrationMemberCache {

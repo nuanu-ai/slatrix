@@ -16,6 +16,33 @@ struct RoomUnreadSnapshot: Equatable {
     }
 }
 
+/// A local read runs ahead of sync. The remaining count includes mentions outside the Activity window.
+struct RoomAcknowledgement {
+    var snapshot: RoomUnreadSnapshot
+    let wholeRoom: Bool
+    let through: Date
+    var remainingMentions: Int
+
+    /// Stop projecting once sync catches up or the room shows evidence of a new arrival.
+    mutating func apply(to room: inout ChatRoom) -> Bool {
+        guard room.membership == "join" else { return false }
+        let synced = RoomUnreadSnapshot(room)
+        guard synced.latest == snapshot.latest, !synced.marked || snapshot.marked,
+            synced.unread <= snapshot.unread, synced.messages <= snapshot.messages,
+            synced.mentions <= snapshot.mentions
+        else { return false }
+        if wholeRoom {
+            guard room.hasUnread || room.mentions > 0 else { return false }
+            room.clearUnread()
+        } else if synced.mentions <= remainingMentions {
+            return false
+        }
+        snapshot = synced
+        room.mentions = remainingMentions
+        return true
+    }
+}
+
 extension ChatRoom {
     mutating func clearUnread() {
         unread = 0

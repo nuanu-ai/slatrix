@@ -6,6 +6,8 @@ struct ThreadsFeedView: View {
     let feed: ThreadFeedService
     @Binding var workspaceID: String?
     var unreadOnly = false
+    @State private var visibleThread: String?
+    @State private var firstWhileOpening: String?
     var onOpen: (ChatMessage) -> Void
     @EnvironmentObject private var appearance: AppearanceStore
     private var colors: AppColors { appearance.colors }
@@ -24,7 +26,7 @@ struct ThreadsFeedView: View {
             Divider().overlay(colors.border)
             Group {
                 if visibleItems.isEmpty {
-                    if feed.items.isEmpty && (feed.isLoading || feed.isDiscovering) {
+                    if feed.isDiscovering || (feed.items.isEmpty && feed.isLoading) {
                         SkeletonRows(interval: .threadsLoading)
                             .frame(maxWidth: m(ConversationGrid.collectionWidth), alignment: .leading)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -44,29 +46,47 @@ struct ThreadsFeedView: View {
                         }
                     }
                 } else {
-                    ScrollView {
-                        LazyVStack(spacing: m.sp12) {
-                            ForEach(visibleItems) { item in
-                                ThreadFeedRow(
-                                    item: item, root: feed.preview(roomID: item.roomID, eventID: item.root.eventID),
-                                    latest: item.latest.flatMap {
-                                        $0.eventID == item.root.eventID
-                                            ? nil : feed.preview(roomID: item.roomID, eventID: $0.eventID)
-                                    }, sessionID: feed.sessionID, matrix: matrix, onOpen: onOpen,
-                                    onMarkRead: matrix.isPreview
-                                        ? nil : { target in Task { await matrix.markThreadFeedItemRead(target) } },
-                                    hydrate: { [feed] in await feed.hydratePreview(item, retry: $0) })
+                    ScrollViewReader { scroll in
+                        ScrollView {
+                            LazyVStack(spacing: m.sp12) {
+                                ForEach(visibleItems) { item in
+                                    ThreadFeedRow(
+                                        item: item, root: feed.preview(roomID: item.roomID, eventID: item.root.eventID),
+                                        latest: item.latest.flatMap {
+                                            $0.eventID == item.root.eventID
+                                                ? nil : feed.preview(roomID: item.roomID, eventID: $0.eventID)
+                                        }, sessionID: feed.sessionID, matrix: matrix, onOpen: onOpen,
+                                        onMarkRead: matrix.isPreview
+                                            ? nil : { target in Task { await matrix.markThreadFeedItemRead(target) } },
+                                        hydrate: { [feed] in await feed.hydratePreview(item, retry: $0) })
+                                }
+                                if feed.hasOlderThreads {
+                                    Button("Load older threads") { Task { await matrix.loadOlderThreads() } }
+                                        .buttonStyle(.textLink)
+                                        .font(m.font(.subheadline, .medium))
+                                        .padding(.vertical, m.sp8)
+                                        .disabled(feed.isLoading)
+                                }
+                            }.scrollTargetLayout()
+                                .padding(.horizontal, m.sp20)
+                                .frame(maxWidth: m(ConversationGrid.collectionWidth), alignment: .leading)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .contentMargins(.vertical, m.sp16, for: .scrollContent)
+                        .scrollPosition(id: $visibleThread, anchor: .top)
+                        .onChange(of: feed.isDiscovering, initial: true) { _, discovering in
+                            if discovering {
+                                firstWhileOpening = visibleItems.first?.id
+                                return
                             }
-                            if feed.hasOlderThreads {
-                                Button("Load older threads") { Task { await matrix.loadOlderThreads() } }
-                                    .buttonStyle(.textLink)
-                                    .font(m.font(.subheadline, .medium))
-                                    .padding(.vertical, m.sp8)
-                                    .disabled(feed.isLoading)
-                            }
-                        }.padding(.horizontal, m.sp20).padding(.vertical, m.sp16)
-                            .frame(maxWidth: m(ConversationGrid.collectionWidth), alignment: .leading)
-                            .frame(maxWidth: .infinity)
+                            defer { firstWhileOpening = nil }
+                            // SwiftUI leaves the position nil until the first scroll.
+                            guard let first = firstWhileOpening, first != visibleItems.first?.id,
+                                visibleThread == nil || visibleThread == first,
+                                visibleItems.contains(where: { $0.id == first })
+                            else { return }
+                            scroll.scrollTo(first, anchor: .top)
+                        }
                     }
                 }
             }
