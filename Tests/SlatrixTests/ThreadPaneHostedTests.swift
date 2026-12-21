@@ -60,6 +60,9 @@ struct ThreadPaneHostedTests {
         delegate.application?(NSApplication.shared, open: [link])
         let harness = try Harness()
         defer { harness.close() }
+        let workspace = Workspace(id: "!links:example.org", name: "Links")
+        harness.matrix.workspaces = [workspace]
+        for index in harness.matrix.rooms.indices { harness.matrix.rooms[index].spaceIDs = [workspace.id] }
         let room = harness.rooms[2]
         let root = "$s2-39"
         room.threadRoots["$external-reply"] = root

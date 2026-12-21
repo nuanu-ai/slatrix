@@ -384,6 +384,7 @@ struct RootView: View {
         let navigation: UUID
         let route: AppRoute
         let workspaceID: String?
+        var fromOS = false
     }
     private var composerIdentity: ComposerIdentity {
         ComposerIdentity(userID: matrix.user?.id, isPreview: matrix.isPreview, sessionID: matrix.notificationSessionID)
@@ -487,7 +488,7 @@ struct RootView: View {
                 onSelect: {
                     selectRoom($0)
                     closeModal()
-                }, onMatrixLink: enqueueMatrixLink, onClose: closeModal
+                }, onMatrixLink: { enqueueMatrixLink($0) }, onClose: closeModal
             ).onAppear { Performance.finishOnScreen(.searchOpen) }
                 // Slack's switcher hangs below the title bar, not centered.
                 .modalSurface().frame(maxHeight: .infinity, alignment: .top).padding(.top, m(112))
@@ -585,10 +586,17 @@ struct RootView: View {
     private var notificationAwareContent: some View {
         observedContent
             .onReceive(platform.$pendingNotification) { target in
-                if target != nil { Task { @MainActor in openPendingNotification() } }
+                guard let target else { return }
+                Task { @MainActor in
+                    guard platform.pendingNotification == target else { return }
+                    if pendingMatrixLink?.fromOS == true { cancelMatrixLink() }
+                    openPendingNotification()
+                }
             }
             .onReceive(platform.$incomingMatrixLink) { url in
-                if url != nil { Task { @MainActor in openPendingNotification() } }
+                guard url != nil else { return }
+                // A standalone AppKit panel runs in modal mode and does not end a window sheet.
+                RunLoop.main.perform(inModes: [.default]) { MainActor.assumeIsolated { openPendingNotification() } }
             }
             .onChange(of: switchingAccount) { _, switching in
                 if !switching, platform.incomingMatrixLink != nil { openPendingNotification() }
@@ -643,7 +651,9 @@ struct RootView: View {
                 if matrix.user != nil {
                     UserDefaults.standard.set(id ?? WorkspaceRail.allToken, forKey: "workspace.\(storageKey)")
                 }
-                if route == .home && pendingRoomID == nil && invitationResponseID == nil && room == nil {
+                if route == .home && !hasPendingMatrixNavigation && pendingRoomID == nil
+                    && invitationResponseID == nil && room == nil
+                {
                     matrix.setMessageActionThread(rootID: nil)
                     matrix.closeThread()
                     threadRoot = nil
@@ -2481,7 +2491,7 @@ struct RootView: View {
             editTarget == nil && !bootstrapping && !hasModal && !hasNativeModal
             && !matrix.verification.isPresented
         if canNavigate, !switchingAccount, let url = platform.takeMatrixLink() {
-            enqueueMatrixLink(url)
+            enqueueMatrixLink(url, fromOS: true)
             return
         }
         if resumeMatrixLink() { return }
@@ -2530,7 +2540,7 @@ struct RootView: View {
             navigation: navigationGeneration, route: route, workspaceID: workspaceID)
         _ = resumeMatrixLink()
     }
-    private func enqueueMatrixLink(_ url: URL) {
+    private func enqueueMatrixLink(_ url: URL, fromOS: Bool = false) {
         guard let accountID = matrix.user?.id, !matrix.isPreview else {
             matrix.errorMessage = "Sign in to open this link."
             return
@@ -2538,7 +2548,7 @@ struct RootView: View {
         cancelMatrixLink()
         pendingMatrixLink = PendingMatrixLink(
             source: .url(url), accountID: accountID, session: matrix.notificationSessionID,
-            navigation: navigationGeneration, route: route, workspaceID: workspaceID)
+            navigation: navigationGeneration, route: route, workspaceID: workspaceID, fromOS: fromOS)
         _ = resumeMatrixLink()
     }
     private func cancelMatrixLink() {
@@ -3010,7 +3020,7 @@ struct RootView: View {
             cancelReply()
         }
         openPendingNotification()
-        if route == .home && pendingMatrixLink == nil && pendingRoomID == nil && invitationResponseID == nil
+        if route == .home && !hasPendingMatrixNavigation && pendingRoomID == nil && invitationResponseID == nil
             && room == nil
         {
             let preferred = rooms.first {
@@ -3026,7 +3036,7 @@ struct RootView: View {
     /// Opens the remembered workspace, or the busiest one on first launch, once rooms are known, and moves off
     /// a workspace that is gone.
     private func settleWorkspace() {
-        guard matrix.roomsLoaded else { return }
+        guard matrix.roomsLoaded, !hasPendingMatrixNavigation else { return }
         let remembered =
             workspaceInitialized
             ? workspaceID ?? WorkspaceRail.allToken : UserDefaults.standard.string(forKey: "workspace.\(storageKey)")
@@ -3036,6 +3046,7 @@ struct RootView: View {
         if next != workspaceID { workspaceID = next }
         workspaceInitialized = true
     }
+    private var hasPendingMatrixNavigation: Bool { pendingMatrixLink != nil || platform.incomingMatrixLink != nil }
     private var storageKey: String { matrix.isPreview ? "preview" : matrix.user?.id ?? "signed-out" }
     private var localState: ProtectedLocalState {
         ProtectedLocalState(

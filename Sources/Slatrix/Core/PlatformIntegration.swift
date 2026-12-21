@@ -21,6 +21,7 @@ final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationC
     static let shared = PlatformIntegration()
     @Published private(set) var pendingNotification: MatrixNotificationTarget?
     @Published private(set) var incomingMatrixLink: URL?
+    private(set) var latestMessageLinkCopy: UUID?
     private var notificationAccountConfigured = false
     weak var accounts: Accounts?
 
@@ -115,7 +116,16 @@ final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationC
         if pendingNotification == target { pendingNotification = nil }
     }
 
-    func receiveMatrixLink(_ url: URL) { incomingMatrixLink = url }
+    func beginMessageLinkCopy() -> UUID {
+        let id = UUID()
+        latestMessageLinkCopy = id
+        return id
+    }
+
+    func receiveMatrixLink(_ url: URL) {
+        pendingNotification = nil
+        incomingMatrixLink = url
+    }
 
     func takeMatrixLink() -> URL? {
         guard let url = incomingMatrixLink else { return nil }
@@ -182,6 +192,7 @@ final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationC
     /// A notification clicked: the window opens its message once it can, if it is the account's.
     func open(_ target: MatrixNotificationTarget) {
         guard !notificationAccountConfigured || signedIn(target.accountID) else { return }
+        incomingMatrixLink = nil
         pendingNotification = target
     }
 }

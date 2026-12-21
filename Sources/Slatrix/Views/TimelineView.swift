@@ -491,24 +491,30 @@ struct TimelineView: View {
         guard linkCopy?.attempt == nil || linkCopy?.target.eventID != target.eventID,
             matrix.isCurrentMessagePermalink(target)
         else { return }
-        let attempt = UUID()
+        let platform = PlatformIntegration.shared
+        let attempt = platform.beginMessageLinkCopy()
+        let pasteboard = NSPasteboard.general
+        let pasteboardVersion = pasteboard.changeCount
         linkCopy = LinkCopy(target: target, format: format, attempt: attempt)
         Task {
             defer { if linkCopy?.attempt == attempt { linkCopy?.attempt = nil } }
             do {
                 let link = try await matrix.messagePermalink(for: target, format: format)
-                guard !Task.isCancelled, linkCopy?.attempt == attempt, matrix.isCurrentMessagePermalink(target)
+                guard !Task.isCancelled, linkCopy?.attempt == attempt, platform.latestMessageLinkCopy == attempt,
+                    pasteboard.changeCount == pasteboardVersion, matrix.isCurrentMessagePermalink(target)
                 else { return }
                 if format == .direct {
-                    NSPasteboard.general.writeDirectMatrixLink(link)
+                    pasteboard.writeDirectMatrixLink(link)
                 } else {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(link, forType: .string)
+                    pasteboard.clearContents()
+                    pasteboard.setString(link, forType: .string)
                 }
                 linkCopy = nil
                 toasts?.show("Link copied")
             } catch is CancellationError {} catch {
-                guard linkCopy?.attempt == attempt, matrix.isCurrentMessagePermalink(target) else { return }
+                guard linkCopy?.attempt == attempt, platform.latestMessageLinkCopy == attempt,
+                    matrix.isCurrentMessagePermalink(target)
+                else { return }
                 linkCopy?.error = MatrixService.safeError(error)
             }
         }
