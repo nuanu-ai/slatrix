@@ -175,9 +175,13 @@ struct AccountSettingsHostedTests {
             AgentAccess(alias: "new-name", enabled: true, permissions: ["!review:example.org": .write]), for: bot)
         try #require(await eventually { !accessible("Copy Setup Prompt", in: host).isEmpty })
         #expect(shows("1 of 1 allowed", in: host))
+        bot.rooms.append(ChatRoom(id: "!other:example.org", name: "review"))
         let check = try #require(accessible("Check Access", in: host).first)
         try #require(check.accessibilityPerformPress?() == true)
         try #require(await eventually { shows("can read and send", in: host) })
+        #expect(shows("Use the channel ID", in: host))
+        #expect(shows("!review:example.org", in: host))
+        bot.rooms.removeLast()
         bot.rooms[0].canPostMessages = false
         try #require(await eventually { shows("can’t send", in: host) })
         let done = try #require(accessible("Done", in: host).first)

@@ -27,6 +27,10 @@ struct SavedAgent: Codable, Identifiable {
         }
     }
 
+    var approvalRequest: String {
+        "Please approve \(registrationAddress) and invite it to the workspace."
+    }
+
     func accepts(_ id: String) -> Bool {
         // With approval or a lost reply, the server hasn't told us its canonical domain yet.
         switch phase {

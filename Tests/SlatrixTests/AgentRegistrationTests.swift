@@ -135,9 +135,10 @@ import Testing
             homeserver: server.url, username: "waiting", displayName: "Owner · Claude", alias: "claude-agent")
         _ = try await accounts.createAgent(form)
         let pending = try #require(accounts.pendingAgents.first)
-        #expect(pending.registrationAddress.contains(form.username))
-        #expect(pending.registrationAddress.contains(form.homeserver))
-        #expect(!pending.registrationAddress.contains(pending.userID))
+        #expect(accounts.knownID(for: form) == nil)
+        #expect(pending.approvalRequest.contains(form.username))
+        #expect(pending.approvalRequest.contains(form.homeserver))
+        #expect(!pending.approvalRequest.contains(pending.userID))
         var second = form
         second.username = "waiting2"
         second.alias = "second"

@@ -222,7 +222,7 @@ struct AccountSettings<CurrentActions: View>: View {
         switch agent.phase {
         case .approval:
             Text("Ask your admin to approve this account and invite it to the workspace.")
-            copyRequest("Please approve \(agent.registrationAddress) and invite it to the workspace.")
+            copyRequest(agent.approvalRequest)
         case .unconfirmed:
             Text("Check whether the account exists before retrying registration.")
         case .configured:
