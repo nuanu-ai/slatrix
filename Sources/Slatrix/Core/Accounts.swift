@@ -23,12 +23,40 @@ import Observation
     }
 
     func isAgent(_ service: MatrixService) -> Bool {
-        savedAgents.contains { $0.userID == service.user?.id }
+        savedAgents.contains { $0.phase == .configured && $0.userID == service.user?.id }
+    }
+
+    enum SettingsAccount {
+        case signedIn(MatrixService)
+        case pending(SavedAgent)
+    }
+
+    var settingsAccounts: [(id: UUID, account: SettingsAccount)] {
+        var signedIn = services.filter { $0.user != nil }
+        let agents = savedAgents.map { agent -> (UUID, SettingsAccount) in
+            // Only the unfinished setup's own session is represented by its retry row.
+            if let index = signedIn.firstIndex(where: {
+                $0.credentials.slot == agent.slot && $0.user?.id == agent.userID
+            }) {
+                let service = signedIn.remove(at: index)
+                if agent.phase == .configured { return (agent.id, .signedIn(service)) }
+            } else if agent.phase == .configured,
+                let index = signedIn.firstIndex(where: { $0.user?.id == agent.userID })
+            {
+                return (agent.id, .signedIn(signedIn.remove(at: index)))
+            }
+            return (agent.id, .pending(agent))
+        }
+        return signedIn.map { ($0.notificationSessionID, .signedIn($0)) } + agents
     }
 
     private func updateAgent(_ agent: SavedAgent, remove: Bool = false) throws {
-        var next = savedAgents.filter { $0.id != agent.id }
-        if !remove { next.append(agent) }
+        var next = savedAgents
+        if let index = next.firstIndex(where: { $0.id == agent.id }) {
+            if remove { next.remove(at: index) } else { next[index] = agent }
+        } else if !remove {
+            next.append(agent)
+        }
         try credentials.saveAgents(next)
         savedAgents = next
     }
@@ -46,6 +74,15 @@ import Observation
         try updateAgent(agent, remove: true)
     }
 
+    func knownID(for form: AgentForm) -> String? {
+        guard let server = try? form.server(),
+            let address = current.homeserverURL, let resolved = URL(string: address),
+            resolved.host == server.host, resolved.port == server.port,
+            let owner = current.user?.id, let separator = owner.firstIndex(of: ":")
+        else { return nil }
+        return "@\(form.username)\(owner[separator...])"
+    }
+
     func createAgent(_ form: AgentForm) async throws -> MatrixService? {
         guard !creatingAgent, !current.isPreview, current.user != nil else { throw MatrixServiceError.signedOut }
         let server = try form.server()
@@ -54,14 +91,8 @@ import Observation
             !form.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw MatrixServiceError.request("Enter a display name and use a–z, 0–9, . _ or - in the username.") }
         guard let host = server.host else { throw MatrixServiceError.invalidHomeserver }
-        var domain = host + (server.port.map { ":\($0)" } ?? "")
-        if let address = current.homeserverURL, let resolved = URL(string: address),
-            resolved.host == server.host, resolved.port == server.port,
-            let owner = current.user?.id, let separator = owner.firstIndex(of: ":")
-        {
-            domain = String(owner[owner.index(after: separator)...])
-        }
-        let userID = "@\(form.username):\(domain)"
+        let domain = host + (server.port.map { ":\($0)" } ?? "")
+        let userID = knownID(for: form) ?? "@\(form.username):\(domain)"
         guard userID.utf8.count <= 255 else { throw MatrixServiceError.request("Choose a shorter username.") }
         let lease = try beginSetup()
         defer { try? lease.close() }

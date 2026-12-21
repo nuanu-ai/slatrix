@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Selection here is local to Settings. Only the account switcher changes the sender.
+/// Opening a profile never changes the sender. Switching is a separate action.
 struct AccountSettings<CurrentActions: View>: View {
     let accounts: Accounts
     let onAdd: () -> Void
+    let onSwitch: ((MatrixService) -> Void)?
     @Binding var roomID: String?
     @Binding var selected: MatrixService?
     @Binding var error: String?
@@ -12,6 +13,8 @@ struct AccountSettings<CurrentActions: View>: View {
     @ThemeColors private var colors
 
     @State private var creating = false
+    @State private var pendingID: UUID?
+    @State private var copiedRequest: String?
     @State private var forgetting: SavedAgent?
     @State private var joining: String?
     @State private var joinByAddress = false
@@ -19,10 +22,16 @@ struct AccountSettings<CurrentActions: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: m.sp16) {
             if let selected {
-                back(roomID == nil ? "Accounts" : "Agent Access") { self.selected = nil }
+                HStack {
+                    back(roomID == nil ? "Accounts & Agents" : "Agent Access") { self.selected = nil }
+                    Spacer()
+                    if selected !== accounts.current, let onSwitch, selected.user != nil {
+                        Button("Switch to This Account") { onSwitch(selected) }.buttonStyle(.textLink)
+                    }
+                }
                 if let user = selected.user {
                     HStack {
-                        profile(user, service: selected)
+                        profile(user, service: selected, detail: true)
                         if selected === accounts.current { active }
                     }
                     if accounts.isAgent(selected) { invitation(selected, id: user.id) }
@@ -30,6 +39,7 @@ struct AccountSettings<CurrentActions: View>: View {
                         let access = accounts.access(for: selected)
                         AgentAccessView(
                             accountID: user.id, rooms: selected.rooms, access: access,
+                            onJoin: accounts.isAgent(selected) ? { joinByAddress = true } : nil,
                             identityError: { accounts.identityError($0, for: selected) }, error: $error
                         ) { next in
                             guard selected.agentStoreID == store else { throw MatrixServiceError.signedOut }
@@ -49,50 +59,78 @@ struct AccountSettings<CurrentActions: View>: View {
                 back("All accounts") { self.roomID = nil }
                 channel(roomID)
             } else if creating {
-                back("Accounts") { creating = false }.disabled(accounts.creatingAgent)
+                back("Accounts & Agents") { creating = false }.disabled(accounts.creatingAgent)
                 Text("Create Agent").font(m.font(.title3, .semibold))
-                CreateAgentView(homeserver: accounts.current.homeserverURL ?? "", busy: accounts.creatingAgent) {
-                    form in
+                CreateAgentView(
+                    homeserver: accounts.current.homeserverURL ?? "", busy: accounts.creatingAgent, error: $error,
+                    preview: accounts.knownID,
+                    validation: { accounts.identityError($0, for: nil) },
+                    onCancel: {
+                        creating = false
+                        error = nil
+                    }
+                ) { form in
                     run { try await accounts.createAgent(form) }
                 }.disabled(accounts.creatingAgent)
+            } else if let agent = accounts.pendingAgents.first(where: { $0.id == pendingID }) {
+                back("Accounts & Agents") { pendingID = nil }.disabled(accounts.creatingAgent)
+                pending(agent).disabled(accounts.creatingAgent)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack {
-                        Text("Accounts").font(m.font(.title3, .semibold))
-                        Spacer()
+                    HStack(spacing: m.sp12) {
+                        Text("Accounts & Agents").font(m.font(.title3, .semibold)).fixedSize()
+                        Spacer(minLength: 0)
                         actions.fixedSize()
                     }
-                    actions
-                }
-                ForEach(accounts.pendingAgents) { agent in pending(agent) }
-                let pendingIDs = Set(accounts.pendingAgents.filter { $0.phase == .registered }.map(\.userID))
-                let signedIn = accounts.services.filter { $0.user.map { !pendingIDs.contains($0.id) } ?? false }
-                group {
-                    ForEach(signedIn, id: \.notificationSessionID) { service in
-                        if let user = service.user {
+                    VStack(alignment: .leading, spacing: m.sp12) {
+                        Text("Accounts & Agents").font(m.font(.title3, .semibold))
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: m.sp12) { actions }.fixedSize()
+                            VStack(alignment: .leading, spacing: m.sp8) { actions }
+                        }
+                    }
+                }.controlSize(.small).disabled(accounts.creatingAgent)
+                VStack(spacing: 0) {
+                    ForEach(accounts.settingsAccounts, id: \.id) { row in
+                        switch row.account {
+                        case .signedIn(let service):
+                            accountRow(service)
+                        case .pending(let agent):
+                            Divider().overlay(colors.border)
                             Button {
-                                selected = service
+                                error = nil
+                                pendingID = agent.id
                             } label: {
                                 HStack(spacing: m.sp12) {
-                                    profile(user, service: service)
-                                    summary(service)
+                                    profile(
+                                        ChatUser(id: agent.registrationAddress, name: agent.form.displayName),
+                                        service: nil)
+                                    Text(status(agent)).font(m.font(.caption)).foregroundStyle(colors.textSecondary)
                                     chevron
-                                }.padding(m.sp12)
+                                }.padding(.vertical, m.sp12)
                             }.buttonStyle(.row).linkCursor()
-                            if service !== signedIn.last { Divider().overlay(colors.border) }
                         }
                     }
                 }
             }
         }.font(m.font(.body)).foregroundStyle(colors.textPrimary)
+            .modal(isPresented: $joinByAddress) {
+                if let selected {
+                    CreationSheet(
+                        matrix: selected, kind: .join, onCreated: { _, _, _ in }, onClose: { joinByAddress = false })
+                }
+            }
             .modal(item: $forgetting) { agent in
                 ConfirmModal(
-                    title: "Forget the password for \(agent.userID)?",
+                    title: "Forget the password for \(agent.registrationAddress)?",
                     message: "The server account will remain. You may lose access to it.",
                     action: "Forget Password",
                     onConfirm: {
                         forgetting = nil
-                        do { try accounts.forgetAgent(agent.id) } catch { self.error = MatrixService.safeError(error) }
+                        do {
+                            try accounts.forgetAgent(agent.id)
+                            pendingID = nil
+                        } catch { self.error = MatrixService.safeError(error) }
                     }, onCancel: { forgetting = nil })
             }
     }
@@ -102,23 +140,52 @@ struct AccountSettings<CurrentActions: View>: View {
         let previous = Set(accounts.pendingAgents.map(\.id))
         Task {
             do {
-                selected = try await operation()
+                let service = try await operation()
+                selected = service
+                if service != nil { pendingID = nil }
                 creating = false
             } catch {
-                if accounts.pendingAgents.contains(where: { !previous.contains($0.id) }) { creating = false }
                 self.error = MatrixService.safeError(error)
+            }
+            if let newAgent = accounts.pendingAgents.first(where: { !previous.contains($0.id) }) {
+                pendingID = newAgent.id
+                creating = false
             }
         }
     }
 
-    private var actions: some View {
-        HStack(spacing: m.sp12) {
-            Button(action: onAdd) { Label("Add Account…", systemImage: "plus") }.buttonStyle(.secondary)
-            Button("Create Agent…") {
+    @ViewBuilder private func accountRow(_ service: MatrixService) -> some View {
+        if let user = service.user {
+            Divider().overlay(colors.border)
+            Button {
                 error = nil
-                creating = true
-            }.buttonStyle(.secondary)
-        }.disabled(accounts.creatingAgent)
+                selected = service
+            } label: {
+                HStack(spacing: m.sp12) {
+                    profile(user, service: service)
+                    summary(service)
+                    chevron
+                }.padding(.vertical, m.sp12)
+            }.buttonStyle(.row).linkCursor()
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button(action: onAdd) {
+            ZStack {
+                Text("Create Agent…").hidden()
+                Text("Add Account…")
+            }
+        }.buttonStyle(.secondary).accessibilityLabel("Add Account…")
+        Button {
+            error = nil
+            creating = true
+        } label: {
+            ZStack {
+                Text("Add Account…").hidden()
+                Text("Create Agent…")
+            }
+        }.buttonStyle(.secondary).accessibilityLabel("Create Agent…")
     }
 
     private func copyID(_ id: String) -> some View {
@@ -128,62 +195,99 @@ struct AccountSettings<CurrentActions: View>: View {
         }.buttonStyle(.textLink).help(id)
     }
 
-    private func pending(_ agent: SavedAgent) -> some View {
-        group {
-            VStack(alignment: .leading, spacing: m.sp8) {
-                HStack {
-                    Text(agent.form.displayName).font(m.font(.body, .semibold))
-                    Spacer()
-                    DelayedProgress(active: accounts.creatingAgent).frame(width: m.sp16)
-                    Menu {
-                        if agent.phase == .unconfirmed {
-                            Button("Retry Registration") {
-                                run { try await accounts.resumeAgent(agent.id, retryRegistration: true) }
-                            }
-                        }
-                        Button("Forget Password…", role: .destructive) { forgetting = agent }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                    }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: m.iconButton).accessibilityLabel(
-                        "More actions")
-                }
-                HStack {
-                    Text(agent.userID).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
-                    copyID(agent.userID)
-                }
-                HStack {
-                    switch agent.phase {
-                    case .approval: Text("Awaiting approval · Send this ID to your admin.")
-                    case .unconfirmed: Text("Registration unconfirmed")
-                    case .registered: Text("Finish account setup")
-                    case .configured: Text("Signed out")
-                    }
-                    Spacer()
-                    Button(agent.phase == .approval ? "Check Again" : "Sign In") {
-                        run { try await accounts.resumeAgent(agent.id) }
-                    }.buttonStyle(.secondary)
-                }
-            }.padding(m.sp12).foregroundStyle(colors.textSecondary)
-        }.disabled(accounts.creatingAgent)
+    private func status(_ agent: SavedAgent) -> String {
+        switch agent.phase {
+        case .approval: "Awaiting approval"
+        case .unconfirmed: "Registration unconfirmed"
+        case .registered: "Finish account setup"
+        case .configured: "Signed out"
+        }
+    }
+
+    @ViewBuilder private func pending(_ agent: SavedAgent) -> some View {
+        HStack {
+            profile(
+                ChatUser(id: agent.registrationAddress, name: agent.form.displayName), service: nil,
+                detail: agent.phase == .registered || agent.phase == .configured)
+            Menu {
+                Button("Forget Password…", role: .destructive) { forgetting = agent }
+            } label: {
+                Image(systemName: "ellipsis")
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: m.iconButton)
+                .accessibilityLabel("Account actions")
+        }
+        Divider().overlay(colors.border)
+        Label(status(agent), systemImage: agent.phase == .approval ? "clock" : "person.crop.circle")
+            .font(m.font(.body, .semibold))
+        switch agent.phase {
+        case .approval:
+            Text("Ask your admin to approve this account and invite it to the workspace.")
+            copyRequest(agent.approvalRequest)
+        case .unconfirmed:
+            Text("Check whether the account exists before retrying registration.")
+        case .configured:
+            Text("Sign in with the saved password. You can enable agent access after signing in.")
+        case .registered:
+            Text("Finish setting up this agent’s profile and CLI identity.")
+        }
+        Text("CLI identity · \(agent.form.alias)").font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+        HStack(spacing: m.sp12) {
+            if agent.phase == .unconfirmed {
+                Button("Retry Registration") {
+                    run { try await accounts.resumeAgent(agent.id, retryRegistration: true) }
+                }.buttonStyle(.secondary)
+            }
+            Spacer()
+            DelayedProgress(active: accounts.creatingAgent).frame(width: m.sp16)
+            Button(resumeTitle(agent)) { run { try await accounts.resumeAgent(agent.id) } }.buttonStyle(.primary)
+        }
+    }
+
+    private func resumeTitle(_ agent: SavedAgent) -> String {
+        switch agent.phase {
+        case .approval: "Check Again"
+        case .unconfirmed: "Check Registration"
+        case .registered: "Finish Setup"
+        case .configured: "Sign In"
+        }
+    }
+
+    private func copyRequest(_ request: String) -> some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            if NSPasteboard.general.setString(request, forType: .string) {
+                copiedRequest = request
+            } else {
+                error = "Couldn’t copy the request."
+            }
+        } label: {
+            ZStack(alignment: .leading) {
+                Text("Copy Request for Admin").hidden()
+                Text(copiedRequest == request ? "Request copied" : "Copy Request for Admin")
+            }
+        }.buttonStyle(.textLink).task(id: copiedRequest) {
+            guard copiedRequest != nil else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copiedRequest = nil }
+        }.onDisappear { copiedRequest = nil }
     }
 
     private func invitation(_ service: MatrixService, id: String) -> some View {
         let invitations = service.rooms.filter { $0.membership == "invite" && !$0.isDirect }
         return VStack(alignment: .leading, spacing: m.sp8) {
-            HStack {
-                if invitations.isEmpty && !service.rooms.contains(where: AgentAccess.isEligibleChannel) {
-                    Text(service.workspaces.isEmpty ? "Awaiting invitation" : "Join a channel to grant access")
+            if !invitations.isEmpty {
+                Text("Invitations").font(m.font(.body, .semibold))
+            } else if !service.rooms.contains(where: AgentAccess.isEligibleChannel) {
+                Text(service.workspaces.isEmpty ? "Awaiting invitation" : "Join a channel to grant access")
+                if service.workspaces.isEmpty {
+                    copyRequest("Please invite \(id) to the workspace.")
                 }
-                copyID(id)
-                Spacer(minLength: 0)
-                Button("Join Channel…") { joinByAddress = true }.buttonStyle(.secondary)
             }
             ForEach(invitations, id: \.id) { room in
                 HStack {
                     Text(room.isSpace ? room.name : room.writtenName)
                     Spacer()
-                    Button("Join") {
+                    Button(room.isSpace ? "Join Workspace" : "Join Channel") {
                         joining = room.id
                         Task {
                             defer { joining = nil }
@@ -194,8 +298,6 @@ struct AccountSettings<CurrentActions: View>: View {
                     }.buttonStyle(.secondary).disabled(joining != nil)
                 }
             }
-        }.modal(isPresented: $joinByAddress) {
-            CreationSheet(matrix: service, kind: .join, onCreated: { _, _, _ in }, onClose: { joinByAddress = false })
         }
     }
 
@@ -208,13 +310,16 @@ struct AccountSettings<CurrentActions: View>: View {
         }.buttonStyle(.textLink)
     }
 
-    private func profile(_ user: ChatUser, service: MatrixService) -> some View {
+    private func profile(_ user: ChatUser, service: MatrixService?, detail: Bool = false) -> some View {
         HStack(spacing: m.sp12) {
             AvatarView(name: user.name, size: m.avatar, matrix: service, source: user.avatarURL)
             VStack(alignment: .leading, spacing: m.sp4) {
                 Text(user.name).font(m.font(.title3, .semibold))
-                Text(user.id).font(m.font(.caption)).foregroundStyle(colors.textSecondary)
-                    .lineLimit(2).truncationMode(.middle).help(user.id)
+                HStack(spacing: m.sp8) {
+                    Text(user.id).font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+                        .lineLimit(2).truncationMode(.middle).help(user.id)
+                    if detail { copyID(user.id).fixedSize() }
+                }
             }
             Spacer(minLength: 0)
         }
@@ -231,9 +336,9 @@ struct AccountSettings<CurrentActions: View>: View {
             }
             if let alias = accounts.activeAlias(for: service) {
                 let access = accounts.access(for: service)
-                let count = service.rooms.lazy.filter { access.permission(for: $0) != .off }.count
+                let counts = access.channelCounts(in: service.rooms)
                 Text(alias).font(m.font(.body, .medium)).lineLimit(1).truncationMode(.middle).help(alias)
-                if accounts.isAgent(service) && count == 0 {
+                if accounts.isAgent(service) && counts.allowed == 0 {
                     if service.rooms.contains(where: { $0.membership == "invite" && !$0.isDirect }) {
                         Text("Invitation received")
                     } else if service.rooms.contains(where: AgentAccess.isEligibleChannel) {
@@ -242,13 +347,11 @@ struct AccountSettings<CurrentActions: View>: View {
                         Text(service.workspaces.isEmpty ? "Awaiting invitation" : "Join a channel")
                     }
                 } else {
-                    let label = accounts.isAgent(service) ? "Ready" : "Agent access"
-                    Text(count == 1 ? "\(label) · 1 channel" : "\(label) · \(count) channels")
+                    let channels = counts.allowed == 1 ? "1 channel" : "\(counts.allowed) channels"
+                    Text("\(channels) · \(counts.writable) can send")
                 }
-            } else {
-                Text(
-                    service.agentStoreID == nil
-                        ? "Agent access unavailable" : accounts.isAgent(service) ? "Disabled" : "Agent access off")
+            } else if accounts.isAgent(service) {
+                Text(service.agentStoreID == nil ? "Agent access unavailable" : "Agent access off")
             }
         }.font(m.font(.caption)).foregroundStyle(colors.textSecondary)
     }
@@ -260,7 +363,7 @@ struct AccountSettings<CurrentActions: View>: View {
             if agents.isEmpty {
                 Text("No accounts with agent access in this channel").foregroundStyle(colors.textSecondary)
             } else {
-                group {
+                VStack(spacing: 0) {
                     ForEach(agents) { agent in
                         HStack(spacing: m.sp12) {
                             let service = accounts.services.first { $0.agentStoreID == agent.id }
@@ -301,9 +404,4 @@ struct AccountSettings<CurrentActions: View>: View {
         Image(systemName: "chevron.right").font(m.font(.caption, .medium)).foregroundStyle(colors.textSecondary)
     }
 
-    private func group(@ViewBuilder content: () -> some View) -> some View {
-        VStack(spacing: 0, content: content)
-            .background(colors.surfaceCard, in: RoundedRectangle(cornerRadius: m.radiusLarge))
-            .overlay(RoundedRectangle(cornerRadius: m.radiusLarge).strokeBorder(colors.border))
-    }
 }

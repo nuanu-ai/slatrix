@@ -56,6 +56,14 @@ import Testing
         let stored = try #require(credentials.agents().first)
         let preserved = stored.password == pending.password && !stored.password.isEmpty
         #expect(preserved)
+        accounts.add()
+        accounts.current.user = ChatUser(id: pending.userID, name: "Existing account")
+        #expect(!accounts.isAgent(accounts.current))
+        #expect(
+            accounts.settingsAccounts.contains {
+                if case .signedIn(let service) = $0.account { return service === accounts.current }
+                return false
+            })
         try accounts.forgetAgent(pending.id)
         #expect(try credentials.agents().isEmpty)
     }
@@ -127,11 +135,21 @@ import Testing
             homeserver: server.url, username: "waiting", displayName: "Owner · Claude", alias: "claude-agent")
         _ = try await accounts.createAgent(form)
         let pending = try #require(accounts.pendingAgents.first)
+        #expect(accounts.knownID(for: form) == nil)
+        #expect(pending.approvalRequest.contains(form.username))
+        #expect(pending.approvalRequest.contains(form.homeserver))
+        #expect(!pending.approvalRequest.contains(pending.userID))
+        var second = form
+        second.username = "waiting2"
+        second.alias = "second"
+        _ = try await accounts.createAgent(second)
+        let order = accounts.settingsAccounts.map(\.id)
         let result = try await accounts.resumeAgent(pending.id)
         let agent = try #require(result)
+        #expect(accounts.settingsAccounts.map(\.id) == order)
         #expect(agent.user?.id == "@waiting:localhost")
         #expect(accounts.isAgent(agent))
-        #expect(accounts.pendingAgents.isEmpty)
+        #expect(accounts.pendingAgents.map { $0.form.alias } == ["second"])
         await agent.stopForChecks()
     }
 

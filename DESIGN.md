@@ -109,6 +109,8 @@ Components inside message rows hug their content instead of stretching into half
 - `MessageToolbar` uses an `8 pt` corner radius (`m.radius`) on `colors.overlay` with `.elevation(.e1, cornerRadius: m.radius)`, easing in on initial hover with a `3 pt` upward lift over `Motion.overlayDuration` while snapping cleanly between adjacent rows. A `1px` vertical `colors.border` divider (`16 pt` tall) separates the three quick-reaction emojis from the monochrome SF Symbol actions.
 - Cards in side panes and settings (`PinnedMessagesView`, `PreferencesView`) sit on `colors.raised` with `m.radiusLarge` (`12 pt`) corners and a `1px` `colors.border` hairline.
 
+In Accounts & Agents, separate rows and sections with a single `colors.border` divider. Add Account and Create Agent use matching small secondary buttons. Reserve the primary button for the next step inside a task.
+
 ## Motion
 
 Motion stays quiet and respects macOS Reduce Motion. Every token in `Motion` uses a crisp exponential ease-out (`cubic-bezier(0.16, 1, 0.3, 1)`) and returns `nil` when `accessibilityDisplayShouldReduceMotion` is enabled:

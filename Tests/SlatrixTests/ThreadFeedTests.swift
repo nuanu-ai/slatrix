@@ -946,6 +946,12 @@ struct ThreadFeedDiscoveryTests {
             ])
         let client = FakeThreadClient(fakeRoom)
         await feed.open(client: client, rooms: [rooms[0]], workspaceID: nil) { _ in }
+        // A cold open can return while its preview timelines are still resolving.
+        try #require(
+            await eventually {
+                feed.preview(roomID: rooms[0].id, eventID: "$root").state == .ready
+                    && feed.preview(roomID: rooms[0].id, eventID: "$reply").state == .ready
+            })
         let firstSession = feed.sessionID
         feed.close()
 

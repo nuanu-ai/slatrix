@@ -4,19 +4,20 @@ struct AgentAccessView: View {
     let accountID: String
     let rooms: [ChatRoom]
     let access: AgentAccess
+    var onJoin: (() -> Void)?
     let identityError: (String) -> String?
     @Binding var error: String?
     let save: (AgentAccess) throws -> Void
-    @State private var edited: String?
+    @State private var editing = false
+    @State private var checking: String?
+    @State private var prompt: String?
     @State private var pendingEnable = false
     @State private var search = ""
-    @State private var copied: UUID?
-    @FocusState private var naming: Bool
     @Environment(\.metrics) private var m
     @ThemeColors private var colors
 
     private var alias: String {
-        edited ?? (access.alias.isEmpty ? MatrixID.localpart(accountID).lowercased() : access.alias)
+        access.alias.isEmpty ? MatrixID.localpart(accountID).lowercased() : access.alias
     }
     private var expanded: Bool { access.enabled || pendingEnable }
 
@@ -24,111 +25,144 @@ struct AgentAccessView: View {
         let channels = rooms.filter(AgentAccess.isEligibleChannel)
         let granted = Set(access.permissions.filter { $0.value != .off }.keys)
         let unavailable = granted.subtracting(channels.map(\.id))
-        let count = granted.count - unavailable.count
+        let counts = access.channelCounts(in: channels)
+        let searchEnabled = channels.count >= 8
+        let duplicates = Set(Dictionary(grouping: channels, by: \.name).filter { $0.value.count > 1 }.keys)
+        let hasChannels = !channels.isEmpty && (access.enabled || granted.count > unavailable.count)
         VStack(alignment: .leading, spacing: m.sp16) {
-            VStack(spacing: m.sp12) {
-                let title = "Allow agents to act as \(MatrixID.localpart(accountID))"
-                Toggle(isOn: Binding(get: { expanded }, set: toggle)) {
-                    Text(title).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .accessibilityLabel(title)
-                .font(m.font(.body, .semibold)).toggleStyle(.switch)
-                .controlSize(m.zoom > 1.2 ? .large : .regular)
-                if expanded {
-                    Divider().overlay(colors.border)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: m.sp12) {
-                            identity.frame(minWidth: m(180))
-                            identityButton(count).fixedSize()
-                        }
-                        VStack(alignment: .leading, spacing: m.sp8) {
-                            identity
-                            identityButton(count)
-                        }
-                    }
-                }
-            }.padding(m.sp16)
-                .background(colors.surfaceCard, in: RoundedRectangle(cornerRadius: m.radiusLarge))
-                .overlay(RoundedRectangle(cornerRadius: m.radiusLarge).strokeBorder(colors.border))
-            if !unavailable.isEmpty {
-                Text("Saved access to unavailable channels").font(m.font(.body, .semibold))
-                ForEach(unavailable.sorted(), id: \.self) { id in
-                    HStack(spacing: m.sp8) {
-                        Text(id).lineLimit(1).truncationMode(.middle).help(id)
-                        Spacer(minLength: 0)
-                        Text(access.permissions[id]?.title ?? "").foregroundStyle(colors.textSecondary)
-                        Button("Remove") { setPermission(.off, in: id) }
-                            .buttonStyle(.textLink).accessibilityLabel("Remove access to \(id)")
-                            .disabled(expanded && alias != access.alias)
-                    }
-                }
-            }
-            if access.enabled || count > 0 {
+            Divider().overlay(colors.border)
+            if let checking {
+                checkAccess(checking, channels: channels, duplicates: duplicates)
+            } else if let prompt {
                 HStack {
-                    Text(access.enabled ? "Channel access" : "Saved channel access").font(m.font(.body, .semibold))
+                    Text("Setup prompt copied").font(m.font(.body, .semibold))
                     Spacer()
-                    Text(count == 1 ? "1 channel" : "\(count) channels")
-                        .font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+                    Button("Done") { self.prompt = nil }.buttonStyle(.textLink)
                 }
-                SearchField(prompt: "Search channels", text: $search)
-                channelRows(channels).disabled(expanded && alias != access.alias)
+                Text("Paste this into your agent. Keep Slatrix open.")
+                Text(prompt).textSelection(.enabled).font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+            } else {
+                Toggle(isOn: Binding(get: { expanded }, set: toggle)) {
+                    Text("Agent access").frame(maxWidth: .infinity, alignment: .leading)
+                }.font(m.font(.body, .semibold)).toggleStyle(.switch)
+                    .controlSize(m.zoom > 1.2 ? .large : .regular)
+                if expanded {
+                    CLIIdentityRow(
+                        alias: alias, editing: $editing, validation: identityError, error: $error, commit: commitAlias)
+                }
+                if hasChannels || onJoin != nil {
+                    HStack(spacing: m.sp12) {
+                        Text(!access.enabled && hasChannels ? "Saved permissions" : "Channels").font(
+                            m.font(.body, .semibold))
+                        Spacer(minLength: 0)
+                        if let onJoin { Button("Join Channel…", action: onJoin).buttonStyle(.textLink).fixedSize() }
+                    }
+                }
+                if hasChannels {
+                    Text(
+                        access.enabled
+                            ? "\(counts.allowed) of \(channels.count) allowed · \(counts.writable) can send"
+                            : "Inactive"
+                    )
+                    .font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+                    // Keep setup reachable without scrolling past hundreds of channels.
+                    if searchEnabled {
+                        setup(channels, allowed: counts.allowed)
+                        SearchField(prompt: "Search channels", text: $search)
+                    }
+                    channelRows(channels, search: searchEnabled ? search : "", duplicates: duplicates).disabled(editing)
+                    if !searchEnabled { setup(channels, allowed: counts.allowed) }
+                }
+                if !unavailable.isEmpty {
+                    Text("Saved access to unavailable channels").font(m.font(.body, .semibold))
+                    ForEach(unavailable.sorted(), id: \.self) { id in
+                        HStack(spacing: m.sp8) {
+                            Text(id).lineLimit(1).truncationMode(.middle).help(id)
+                            Spacer(minLength: 0)
+                            Text(access.permissions[id]?.title ?? "").foregroundStyle(colors.textSecondary)
+                            Button("Remove") { setPermission(.off, in: id) }
+                                .buttonStyle(.textLink).accessibilityLabel("Remove access to \(id)")
+                                .disabled(editing)
+                        }
+                    }
+                }
             }
         }
         .font(m.font(.body))
-        .onChange(of: naming) { _, focused in if !focused { commitAlias() } }
-        .onDisappear { if edited != nil && identityError(alias) == nil { commitAlias() } }
-        .task(id: copied) {
-            guard copied != nil else { return }
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled { copied = nil }
+        .onChange(of: access) { _, _ in
+            prompt = nil
+            if !access.enabled { checking = nil }
         }
+        .onChange(of: editing) { _, active in if !active { pendingEnable = false } }
     }
 
-    private var identity: some View {
-        LabeledContent("Identity") {
-            TextField(
-                "Identity",
-                text: Binding(
-                    get: { alias },
-                    set: {
-                        edited = $0
-                        error = identityError($0)
-                        copied = nil
-                    })
-            ).labelsHidden().textFieldStyle(.field).focused($naming).onSubmit(commitAlias)
-        }
-    }
-
-    private func identityButton(_ count: Int) -> some View {
-        let saving = pendingEnable || alias != access.alias
-        let title = saving ? "Save Identity" : copied == nil ? "Copy Setup Prompt" : "Prompt copied"
-        return Button {
-            if saving {
-                commitAlias()
-                return
+    @ViewBuilder private func setup(_ channels: [ChatRoom], allowed: Int) -> some View {
+        if access.enabled, !editing, allowed > 0, identityError(alias) == nil {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: m.sp12) {
+                    Spacer(minLength: 0)
+                    setupActions(channels)
+                }
+                VStack(alignment: .leading, spacing: m.sp8) { setupActions(channels) }
             }
+        }
+    }
+
+    @ViewBuilder private func setupActions(_ channels: [ChatRoom]) -> some View {
+        Button("Check Access") {
+            checking = channels.first { access.permission(for: $0) != .off }?.id
+        }.buttonStyle(.textLink).fixedSize()
+        Button("Copy Setup Prompt") {
             guard let path = Bundle.main.executableURL?.path else { return }
-            let prompt = AgentCommand.prompt(alias: access.alias, executable: path)
+            let text = AgentCommand.prompt(alias: access.alias, executable: path)
             NSPasteboard.general.clearContents()
-            if NSPasteboard.general.setString(prompt, forType: .string) { copied = UUID() }
-        } label: {
-            ZStack {
-                Label("Copy Setup Prompt", systemImage: "doc.on.doc").hidden()
-                Label(title, systemImage: saving || copied != nil ? "checkmark" : "doc.on.doc")
+            if NSPasteboard.general.setString(text, forType: .string) {
+                prompt = text
+            } else {
+                error = "Couldn’t copy the setup prompt."
             }
-        }.buttonStyle(.primary)
-            .disabled(saving ? identityError(alias) != nil : !access.enabled || count == 0)
-            .help(!saving && count == 0 ? "Allow access to a channel first" : title)
+        }.buttonStyle(.primary).fixedSize()
     }
 
-    @ViewBuilder private func channelRows(_ channels: [ChatRoom]) -> some View {
+    @ViewBuilder private func checkAccess(_ id: String, channels: [ChatRoom], duplicates: Set<String>) -> some View {
+        HStack {
+            Text("Check Access").font(m.font(.body, .semibold))
+            Spacer()
+            Button("Done") { checking = nil }.buttonStyle(.textLink)
+        }
+        Text("CLI identity · --as \(access.alias)").textSelection(.enabled)
+        let room = channels.first { $0.id == id }
+        Picker("Channel", selection: Binding(get: { id }, set: { checking = $0 })) {
+            if room == nil { Text("Channel unavailable").tag(id) }
+            ForEach(channels) { item in
+                Text(duplicates.contains(item.name) ? "\(item.writtenName) · \(item.id)" : item.writtenName).tag(
+                    item.id)
+            }
+        }
+        if let reason = identityError(access.alias) {
+            Text(reason)
+        } else if let room {
+            if duplicates.contains(room.name) {
+                Text("Use the channel ID in the CLI to avoid matching another channel.").foregroundStyle(
+                    colors.textSecondary)
+                Text(room.id).textSelection(.enabled)
+            }
+            switch access.permission(for: room) {
+            case .off: Text("CLI access is off for this channel.")
+            case .read: Text("This agent can read messages but can’t send them.")
+            case .write: Text("This agent can read and send messages.")
+            }
+        }
+    }
+
+    @ViewBuilder private func channelRows(_ channels: [ChatRoom], search: String, duplicates: Set<String>) -> some View
+    {
         let query = search.hasPrefix("#") ? String(search.dropFirst()) : search
         let results = channels.filter {
             query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.contains(query)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        let duplicates = Set(Dictionary(grouping: channels, by: \.name).filter { $0.value.count > 1 }.keys)
         if results.isEmpty {
-            Text(channels.isEmpty ? "No joined channels" : "No matching channels").foregroundStyle(colors.textSecondary)
+            Text("No matching channels").foregroundStyle(colors.textSecondary)
         }
         LazyVStack(spacing: m.sp8) {
             ForEach(results) { room in
@@ -146,43 +180,48 @@ struct AgentAccessView: View {
                     AgentPermissionMenu(
                         label: duplicate ? "\(room.writtenName), \(room.id)" : room.writtenName,
                         permission: access.permissions[room.id] ?? .off, canPost: room.canPostMessages != false
-                    ) { level in setPermission(level, in: room.id) }
+                    ) { level in setPermission(level, in: room.id) }.disabled(!access.enabled)
+                    if !access.enabled, let saved = access.permissions[room.id], saved != .off {
+                        Button("Remove") { setPermission(.off, in: room.id) }
+                            .buttonStyle(.textLink).accessibilityLabel("Remove access to \(room.id)")
+                    }
                 }
             }
         }
     }
 
     private func setPermission(_ level: AgentPermission, in roomID: String) {
-        guard !expanded || alias == access.alias else { return }
+        guard !editing, access.enabled || level == .off else { return }
         var next = access
         next.permissions[roomID] = level == .off ? nil : level
         apply(next)
     }
 
     private func toggle(_ enabled: Bool) {
-        copied = nil
-        edited = nil
         error = nil
-        pendingEnable = enabled
         if enabled {
-            commitAlias()
-            naming = true
-        } else if access.enabled {
+            if let reason = identityError(alias) {
+                pendingEnable = true
+                editing = true
+                error = reason
+            } else {
+                _ = commitAlias(alias)
+            }
+        } else {
+            editing = false
+            pendingEnable = false
+            guard access.enabled else { return }
             var next = access
             next.enabled = false
             apply(next)
         }
     }
 
-    private func commitAlias() {
-        guard pendingEnable || (access.enabled && edited != nil) else { return }
+    private func commitAlias(_ value: String) -> Bool {
         var next = access
         next.enabled = true
-        next.alias = alias
-        if apply(next) {
-            pendingEnable = false
-            edited = nil
-        }
+        next.alias = value
+        return apply(next)
     }
 
     @discardableResult private func apply(_ value: AgentAccess) -> Bool {
@@ -206,7 +245,7 @@ struct AgentPermissionMenu: View {
     @ThemeColors private var colors
 
     var body: some View {
-        let title = permission == .write && !canPost ? "Read & send (currently read only)" : permission.title
+        let title = permission == .write && !canPost ? "Read only (server)" : permission.title
         let selection = Binding<AgentPermission>(
             get: { permission },
             set: { next in
@@ -227,7 +266,7 @@ struct AgentPermissionMenu: View {
             }
             .foregroundStyle(permission == .off ? colors.textSecondary : colors.textPrimary)
         }
-        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.secondary).controlSize(.small).fixedSize()
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.row).fixedSize()
         .accessibilityLabel(label).accessibilityValue(title)
     }
 }

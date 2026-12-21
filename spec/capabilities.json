@@ -18,8 +18,8 @@
     {"id": "auth.sign-out", "what": "Sign out.", "mac": "done", "android": "done"},
 
     {"id": "accounts.switch", "what": "Add a Matrix account and switch between signed-in accounts.", "mac": "done", "android": "missing"},
-    {"id": "agents.create", "what": "Register a Matrix agent, resume after approval and choose its local CLI identity.", "mac": "done", "android": "n/a: local Mac tools"},
-    {"id": "agents.access", "what": "Manage local agent access from either an account or a channel without changing the active sender.", "mac": "done", "android": "n/a: local Mac tools"},
+    {"id": "agents.create", "what": "Register a Matrix agent, copy an approval request, resume setup and choose its local CLI identity.", "mac": "done", "android": "n/a: local Mac tools"},
+    {"id": "agents.access", "what": "Manage local agent access from an account or channel and check effective permissions without changing the active sender.", "mac": "done", "android": "n/a: local Mac tools"},
     {"id": "agents.cli", "what": "List identities and channels, read messages and send text from a named account in the CLI.", "mac": "done", "android": "n/a: local Mac tools"},
 
     {"id": "home.workspace-switcher", "what": "Switch between workspaces, which are Matrix spaces.", "mac": "done", "android": "done"},
