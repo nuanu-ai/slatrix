@@ -13,7 +13,7 @@
     <array>
         <dict>
             <key>CFBundleTypeRole</key><string>Viewer</string>
-            <key>CFBundleURLName</key><string>org.matrix.uri</string>
+            <key>CFBundleURLName</key><string>ai.nuanu.slatrix.matrix</string>
             <key>CFBundleURLSchemes</key><array><string>matrix</string></array>
         </dict>
     </array>

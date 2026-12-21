@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 
@@ -34,6 +35,28 @@ struct MessagePermalinkTests {
         let (f, _, reply) = fixture()
         let target = try #require(f.service.captureMessagePermalink(message: reply, surface: .conversation))
         #expect(try await f.service.messagePermalink(for: target) == Self.replyLink)
+    }
+
+    // capability: message.copy-direct-link
+    @Test("A direct link copies the exact reply and routing hints as a URI and a clickable link")
+    func directReplyLink() async throws {
+        let (f, root, _) = fixture()
+        let reply = f.message("$reply/with#opaque", inThread: true)
+        f.service.threadMessages = [root, reply]
+        f.room.links[reply.id] =
+            "https://matrix.to/#/!actions:example.org/$reply%2Fwith%23opaque?via=route.example.org&via=another.example"
+        let target = try #require(f.service.captureMessagePermalink(message: reply, surface: .thread(rootID: root.id)))
+        let link = try await f.service.messagePermalink(for: target, format: .direct)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.writeDirectMatrixLink(link)
+        let expected =
+            "matrix:roomid/actions:example.org/e/reply%2Fwith%23opaque?via=route.example.org&via=another.example"
+        #expect(pasteboard.string(forType: .string) == expected)
+        #expect(
+            pasteboard.string(forType: .html)
+                == "<a href=\"matrix:roomid/actions:example.org/e/reply%2Fwith%23opaque?via=route.example.org&amp;via=another.example\">Matrix message</a>"
+        )
     }
 
     @Test("A deleted message can still be linked, though it can no longer be acted on")

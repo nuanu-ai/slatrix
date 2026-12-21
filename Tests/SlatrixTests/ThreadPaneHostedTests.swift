@@ -56,6 +56,7 @@ struct ThreadPaneHostedTests {
     func externalLinkOpensThreadReply() async throws {
         let link = try #require(URL(string: "matrix:roomid/switch2:example.org/e/external-reply"))
         let delegate: NSApplicationDelegate = SlatrixAppDelegate()
+        defer { _ = PlatformIntegration.shared.takeMatrixLink() }
         delegate.application?(NSApplication.shared, open: [link])
         let harness = try Harness()
         defer { harness.close() }

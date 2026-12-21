@@ -48,6 +48,7 @@ enum MatrixLinkError: LocalizedError {
 
 @MainActor
 enum MatrixLinkService {
+    private static let maxLinkBytes = 8_192
     private struct JoinKey: Hashable {
         let client: ObjectIdentifier
         let roomID: String
@@ -61,7 +62,7 @@ enum MatrixLinkService {
 
     static func parse(_ url: URL) throws -> MatrixEntity? {
         guard isMatrixCandidate(url) else { return nil }
-        guard clean(url.absoluteString, limit: 8_192),
+        guard clean(url.absoluteString, limit: maxLinkBytes),
             let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
             parts.user == nil, parts.password == nil, parts.port == nil
         else { throw MatrixLinkError.invalidLink }
@@ -82,6 +83,23 @@ enum MatrixLinkService {
         guard let entity = parseMatrixEntityFrom(uri: url.absoluteString) else { throw MatrixLinkError.invalidLink }
         try validateEntity(entity)
         return entity
+    }
+
+    static func directMessageLink(for permalink: String) throws -> String {
+        let segment = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:")
+        guard let url = URL(string: permalink), let entity = try parse(url),
+            case .eventOnRoomId(let roomID, let eventID) = entity.id,
+            let room = String(roomID.dropFirst()).addingPercentEncoding(withAllowedCharacters: segment),
+            let event = String(eventID.dropFirst()).addingPercentEncoding(withAllowedCharacters: segment)
+        else { throw MatrixLinkError.invalidLink }
+        var components = URLComponents()
+        components.scheme = "matrix"
+        components.percentEncodedPath = "roomid/\(room)/e/\(event)"
+        if !entity.via.isEmpty {
+            components.queryItems = entity.via.map { URLQueryItem(name: "via", value: $0) }
+        }
+        guard let link = components.string, link.utf8.count <= maxLinkBytes else { throw MatrixLinkError.invalidLink }
+        return link
     }
 
     static func resolve(

@@ -38,6 +38,10 @@ struct MessagePermalinkTarget: Identifiable {
     fileprivate let owner: MessageActionTarget.Context
 }
 
+enum MessagePermalinkFormat {
+    case web, direct
+}
+
 /// A room's channel, or one of its threads.
 struct Conversation: Hashable {
     let roomID: String
@@ -1703,7 +1707,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     func roomPermalink(_ roomID: String) async throws -> String {
         try await requireRoom(roomID).matrixToPermalink()
     }
-    func messagePermalink(for target: MessagePermalinkTarget) async throws -> String {
+    func messagePermalink(for target: MessagePermalinkTarget, format: MessagePermalinkFormat = .web) async throws
+        -> String
+    {
         @MainActor func validate() throws {
             try Task.checkCancellation()
             guard isCurrentMessagePermalink(target) else { throw CancellationError() }
@@ -1713,7 +1719,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             let room = try requireRoom(target.roomID)
             let link = try await room.matrixToEventPermalink(eventId: target.eventID)
             try validate()
-            return link
+            return format == .direct ? try MatrixLinkService.directMessageLink(for: link) : link
         } catch {
             try validate()
             throw error

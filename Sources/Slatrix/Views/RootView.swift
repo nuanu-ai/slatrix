@@ -590,6 +590,9 @@ struct RootView: View {
             .onReceive(platform.$incomingMatrixLink) { url in
                 if url != nil { Task { @MainActor in openPendingNotification() } }
             }
+            .onChange(of: switchingAccount) { _, switching in
+                if !switching, platform.incomingMatrixLink != nil { openPendingNotification() }
+            }
             .onChange(of: sendingComposers.values.contains(true)) { _, sending in
                 if !sending { openPendingNotification() }
             }
@@ -663,7 +666,9 @@ struct RootView: View {
                 openPendingNotification()
             }
             .onChange(of: editTarget?.id) { _, id in
-                if id == nil { openPendingNotification() }
+                if id == nil, platform.pendingNotification != nil || platform.incomingMatrixLink != nil {
+                    openPendingNotification()
+                }
             }
             .onChange(of: sidebarCollapsed) { _, _ in sidebarDrawer = false }
             // Saved here or merged from another device, it reaches the vault either way.
@@ -2473,9 +2478,9 @@ struct RootView: View {
     }
     private func openPendingNotification() {
         let canNavigate =
-            editTarget == nil && !bootstrapping && !switchingAccount && !hasModal && !hasNativeModal
+            editTarget == nil && !bootstrapping && !hasModal && !hasNativeModal
             && !matrix.verification.isPresented
-        if canNavigate, let url = platform.takeMatrixLink() {
+        if canNavigate, !switchingAccount, let url = platform.takeMatrixLink() {
             enqueueMatrixLink(url)
             return
         }

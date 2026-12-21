@@ -45,8 +45,12 @@ struct InlineErrorView: View {
 /// background already matches the theme, so the window neither jumps nor flashes dark in light mode.
 struct WindowConfiguration: NSViewRepresentable {
     var background: NSColor
+    var registerWindowPresentation: (OpenWindowAction) -> Void
 
-    func makeNSView(context: Context) -> ConfigurationView { ConfigurationView() }
+    func makeNSView(context: Context) -> ConfigurationView {
+        registerWindowPresentation(context.environment.openWindow)
+        return ConfigurationView()
+    }
     func updateNSView(_ view: ConfigurationView, context: Context) {
         view.background = background
         view.window?.backgroundColor = background

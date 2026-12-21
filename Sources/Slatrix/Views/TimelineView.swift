@@ -317,7 +317,7 @@ struct TimelineView: View {
             ConfirmModal(
                 title: "Couldn’t copy message link", message: linkCopy?.error ?? "Try again in a moment.",
                 action: "Retry", kind: .primary,
-                onConfirm: { [target = linkCopy?.target] in if let target { copyLink(target) } },
+                onConfirm: { [linkCopy] in if let linkCopy { copyLink(linkCopy.target, format: linkCopy.format) } },
                 onCancel: { linkCopy = nil })
         }
     }
@@ -462,8 +462,11 @@ struct TimelineView: View {
         context.onReact = { react($1, target: $0) }
         context.onRetrySend = { retrySend($0) }
         context.onCancelSend = { cancelling = $0 }
-        context.onCopyLink = { copyLink($0) }
-        context.isCopyingLink = { [linkCopy] in linkCopy?.attempt != nil && linkCopy?.target.eventID == $0 }
+        context.onCopyLink = { copyLink($0, format: $1) }
+        context.copyingLinkFormat = { [linkCopy] in
+            guard let linkCopy, linkCopy.attempt != nil, linkCopy.target.eventID == $0 else { return nil }
+            return linkCopy.format
+        }
         context.onShowReply = onShowReply
         context.onOpenProfile = onOpenProfile
         context.onTogglePin = onTogglePin
@@ -479,24 +482,29 @@ struct TimelineView: View {
     /// A link being copied, or the error that copying it ended with. Only the latest request writes the pasteboard.
     private struct LinkCopy {
         var target: MessagePermalinkTarget
+        var format: MessagePermalinkFormat
         var attempt: UUID?
         var error: String?
     }
 
-    private func copyLink(_ target: MessagePermalinkTarget) {
+    private func copyLink(_ target: MessagePermalinkTarget, format: MessagePermalinkFormat) {
         guard linkCopy?.attempt == nil || linkCopy?.target.eventID != target.eventID,
             matrix.isCurrentMessagePermalink(target)
         else { return }
         let attempt = UUID()
-        linkCopy = LinkCopy(target: target, attempt: attempt)
+        linkCopy = LinkCopy(target: target, format: format, attempt: attempt)
         Task {
             defer { if linkCopy?.attempt == attempt { linkCopy?.attempt = nil } }
             do {
-                let link = try await matrix.messagePermalink(for: target)
+                let link = try await matrix.messagePermalink(for: target, format: format)
                 guard !Task.isCancelled, linkCopy?.attempt == attempt, matrix.isCurrentMessagePermalink(target)
                 else { return }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(link, forType: .string)
+                if format == .direct {
+                    NSPasteboard.general.writeDirectMatrixLink(link)
+                } else {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(link, forType: .string)
+                }
                 linkCopy = nil
                 toasts?.show("Link copied")
             } catch is CancellationError {} catch {
@@ -1472,12 +1480,15 @@ extension TimelineRowContext {
                     perform: { onTogglePin(message) }))
         }
         let link = permalinkTarget(for: message)
-        let copying = isCopyingLink(message.eventID)
+        let copying = copyingLinkFormat(message.eventID)
         commands += [
             copyText,
             MessageMenuCommand(
-                id: "copy-link", title: copying ? "Copying link…" : "Copy link", isEnabled: link != nil && !copying,
-                perform: { if let link { self.onCopyLink(link) } }),
+                id: "copy-link", title: copying == .web ? "Copying link…" : "Copy link",
+                isEnabled: link != nil && copying == nil, perform: { if let link { self.onCopyLink(link, .web) } }),
+            MessageMenuCommand(
+                id: "copy-direct-link", title: copying == .direct ? "Copying link…" : "Copy direct link",
+                isEnabled: link != nil && copying == nil, perform: { if let link { self.onCopyLink(link, .direct) } }),
         ]
         if own && !message.isRedacted {
             commands.append(MessageMenuCommand(id: "edit-divider", title: "", isSeparator: true))
@@ -1559,7 +1570,7 @@ extension TimelineRowContext {
                         send(target)
                     }
                 } : nil,
-            copyLink: { if let link = self.permalinkTarget(for: message) { self.onCopyLink(link) } },
+            copyLink: { if let link = self.permalinkTarget(for: message) { self.onCopyLink(link, .web) } },
             inlineVideo: matrix.flatMap { matrix in inlineVideo?.slot(message, matrix: matrix, in: self) },
             inlineAudio: matrix.flatMap { matrix in inlineAudio?.slot(message, matrix: matrix, in: self) })
     }
@@ -1569,7 +1580,7 @@ extension TimelineRowContext {
             open: { self.onOpenMedia(message) },
             forward: ForwardMessageContent.supports(message)
                 ? target.flatMap { target in self.onForward.map { forward in { forward(target) } } } : nil,
-            copyLink: { if let link = self.permalinkTarget(for: message) { self.onCopyLink(link) } },
+            copyLink: { if let link = self.permalinkTarget(for: message) { self.onCopyLink(link, .web) } },
             inlineVideo: matrix.flatMap { matrix in inlineVideo?.slot(message, matrix: matrix, in: self) },
             inlineAudio: matrix.flatMap { matrix in inlineAudio?.slot(message, matrix: matrix, in: self) })
     }

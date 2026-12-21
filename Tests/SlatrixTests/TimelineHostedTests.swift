@@ -1914,6 +1914,7 @@ struct TimelineHostedTests {
         #expect(
             menu.items.map(\.title).filter { !$0.isEmpty } == [
                 "Add reaction…", "Reply in thread", "Reply", "Save for later", "Copy text", "Copy link",
+                "Copy direct link",
             ])
         #expect(
             host.accessibilityCustomActions()?.map(\.name) == ["Reply in thread", "Add reaction", "Save for later"])

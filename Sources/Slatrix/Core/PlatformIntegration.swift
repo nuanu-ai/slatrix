@@ -7,6 +7,15 @@ extension Notification.Name {
     static let menuAction = Notification.Name("ai.nuanu.slatrix.menuAction")
 }
 
+@MainActor extension NSPasteboard {
+    func writeDirectMatrixLink(_ link: String) {
+        let href = link.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
+        clearContents()
+        setString(link, forType: .string)
+        setString("<a href=\"\(href)\">Matrix message</a>", forType: .html)
+    }
+}
+
 @MainActor
 final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = PlatformIntegration()
