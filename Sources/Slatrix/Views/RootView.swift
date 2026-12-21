@@ -587,6 +587,9 @@ struct RootView: View {
             .onReceive(platform.$pendingNotification) { target in
                 if target != nil { Task { @MainActor in openPendingNotification() } }
             }
+            .onReceive(platform.$incomingMatrixLink) { url in
+                if url != nil { Task { @MainActor in openPendingNotification() } }
+            }
             .onChange(of: sendingComposers.values.contains(true)) { _, sending in
                 if !sending { openPendingNotification() }
             }
@@ -660,7 +663,7 @@ struct RootView: View {
                 openPendingNotification()
             }
             .onChange(of: editTarget?.id) { _, id in
-                if id == nil && PlatformIntegration.shared.pendingNotification != nil { openPendingNotification() }
+                if id == nil { openPendingNotification() }
             }
             .onChange(of: sidebarCollapsed) { _, _ in sidebarDrawer = false }
             // Saved here or merged from another device, it reaches the vault either way.
@@ -2469,11 +2472,15 @@ struct RootView: View {
         if let request = pendingThreadOpen, !isCurrentThreadOpen(request) { cancelThreadOpen() }
     }
     private func openPendingNotification() {
-        let platform = PlatformIntegration.shared
+        let canNavigate =
+            editTarget == nil && !bootstrapping && !switchingAccount && !hasModal && !hasNativeModal
+            && !matrix.verification.isPresented
+        if canNavigate, let url = platform.takeMatrixLink() {
+            enqueueMatrixLink(url)
+            return
+        }
         if resumeMatrixLink() { return }
-        guard editTarget == nil, !bootstrapping, !hasModal, !hasNativeModal, !matrix.verification.isPresented,
-            let target = platform.pendingNotification, !matrix.isPreview
-        else { return }
+        guard canNavigate, let target = platform.pendingNotification, !matrix.isPreview else { return }
         if matrix.user?.id != target.accountID {
             if let other = accounts?.services.first(where: { $0.user?.id == target.accountID }) {
                 switchAccount(to: other)
@@ -2998,7 +3005,9 @@ struct RootView: View {
             cancelReply()
         }
         openPendingNotification()
-        if route == .home && pendingRoomID == nil && invitationResponseID == nil && room == nil {
+        if route == .home && pendingMatrixLink == nil && pendingRoomID == nil && invitationResponseID == nil
+            && room == nil
+        {
             let preferred = rooms.first {
                 $0.id == preferredRoomID && ($0.isDirect || workspaceID == nil || $0.spaceIDs.contains(workspaceID!))
             }

@@ -11,6 +11,7 @@ extension Notification.Name {
 final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = PlatformIntegration()
     @Published private(set) var pendingNotification: MatrixNotificationTarget?
+    @Published private(set) var incomingMatrixLink: URL?
     private var notificationAccountConfigured = false
     weak var accounts: Accounts?
 
@@ -103,6 +104,14 @@ final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationC
 
     func consumeNotification(_ target: MatrixNotificationTarget) {
         if pendingNotification == target { pendingNotification = nil }
+    }
+
+    func receiveMatrixLink(_ url: URL) { incomingMatrixLink = url }
+
+    func takeMatrixLink() -> URL? {
+        guard let url = incomingMatrixLink else { return nil }
+        incomingMatrixLink = nil
+        return url
     }
 
     func setBadge(_ count: Int) {

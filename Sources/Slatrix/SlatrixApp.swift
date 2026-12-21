@@ -207,6 +207,11 @@ private struct RightPaneMenuItem: View {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.last(where: { $0.scheme?.lowercased() == "matrix" }) else { return }
+        PlatformIntegration.shared.receiveMatrixLink(url)
+        application.windows.first { $0.frameAutosaveName == "SlatrixMainWindow" }?.makeKeyAndOrderFront(nil)
+    }
     /// Keys a menu item cannot hold. Returns nil for a key it handled.
     private static func route(_ event: NSEvent) -> NSEvent? {
         // The media viewer handles in-document Find, Find-bar Esc, and zoom before window-wide shortcuts.
