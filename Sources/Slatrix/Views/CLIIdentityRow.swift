@@ -63,7 +63,9 @@ struct CLIIdentityRow: View {
                         value.fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                if !alias.isEmpty, validation(alias) == nil {
+                if !alias.isEmpty, let reason = validation(alias) {
+                    Text(reason).font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+                } else if !alias.isEmpty {
                     Text("--as \(alias)").font(m.font(.caption)).foregroundStyle(colors.textSecondary)
                 }
             }

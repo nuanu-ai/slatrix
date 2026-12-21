@@ -40,10 +40,10 @@ struct CreateAgentView: View {
     private var canSubmit: Bool {
         let draft = trimmedForm
         return !busy && !editing && !draft.homeserver.isEmpty && !draft.username.isEmpty
-            && !draft.displayName.isEmpty && !draft.alias.isEmpty
+            && !draft.displayName.isEmpty && validation(draft.alias) == nil
     }
     var body: some View {
-        let mxidPreview = alias.isEmpty || trim(username).isEmpty ? nil : preview(trimmedForm)
+        let mxidPreview = trim(username).isEmpty ? nil : preview(trimmedForm)
         let note = Text("Slatrix generates and saves the password.")
             .font(m.font(.caption)).foregroundStyle(colors.textSecondary)
         let actions = HStack(spacing: m.sp8) {
@@ -61,7 +61,8 @@ struct CreateAgentView: View {
                 GridRow {
                     Text("Username").font(m.font(.body, .semibold))
                     VStack(alignment: .leading, spacing: m.sp4) {
-                        field("Username", "alex-claude", $username, .username, .displayName).textContentType(.username)
+                        field("Username", "e.g. alex-claude", $username, .username, .displayName).textContentType(
+                            .username)
                         Text(mxidPreview ?? " ").font(m.font(.caption)).foregroundStyle(colors.textSecondary)
                             .lineLimit(1).truncationMode(.middle)
                             .opacity(mxidPreview == nil ? 0 : 1).accessibilityHidden(mxidPreview == nil)
@@ -69,7 +70,7 @@ struct CreateAgentView: View {
                 }
                 GridRow {
                     Text("Display name").font(m.font(.body, .semibold))
-                    field("Display name", "Alex · Claude", $displayName, .displayName, nil)
+                    field("Display name", "e.g. Alex · Claude", $displayName, .displayName, nil)
                 }
             }
             Divider().overlay(colors.border)

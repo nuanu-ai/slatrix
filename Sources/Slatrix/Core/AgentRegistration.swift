@@ -19,6 +19,14 @@ struct SavedAgent: Codable, Identifiable {
     var userID: String
     var phase: Phase
 
+    // Registration can be delegated to a host outside the account's Matrix domain.
+    var registrationAddress: String {
+        switch phase {
+        case .unconfirmed, .approval: "\(form.username) on \(form.homeserver)"
+        case .registered, .configured: userID
+        }
+    }
+
     func accepts(_ id: String) -> Bool {
         // With approval or a lost reply, the server hasn't told us its canonical domain yet.
         switch phase {

@@ -94,6 +94,7 @@ struct AccountSettingsHostedTests {
         try #require(pending.accessibilityPerformPress?() == true)
         try #require(await eventually { !accessible("Check Again", in: host).isEmpty })
         #expect(!accessible("Copy Request for Admin", in: host).isEmpty)
+        #expect(accessible("Copy ID", in: host).isEmpty)
         let check = try #require(accessible("Check Again", in: host).first)
         try #require(check.accessibilityPerformPress?() == true)
         try #require(await eventually { shows("Awaiting invitation", in: host) })
@@ -187,6 +188,12 @@ struct AccountSettingsHostedTests {
         try #require(await eventually { accessible("Copy Setup Prompt", in: host).isEmpty })
         #expect(accessible("#review", in: host).first?.isAccessibilityEnabled?() == false)
         #expect(accounts.activeAlias(for: bot) == nil)
+        let revoke = try #require(accessible("Remove access to !review:example.org", in: host).first)
+        try #require(revoke.accessibilityPerformPress?() == true)
+        try #require(await eventually { accounts.access(for: bot).permissions.isEmpty })
+        #expect(accounts.activeAlias(for: bot) == nil)
+        try accounts.save(
+            AgentAccess(alias: "new-name", enabled: false, permissions: ["!review:example.org": .write]), for: bot)
         bot.rooms = []
         try #require(await eventually { !accessible("Remove access to !review:example.org", in: host).isEmpty })
         let remove = try #require(accessible("Remove access to !review:example.org", in: host).first)

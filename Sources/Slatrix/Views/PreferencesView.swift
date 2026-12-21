@@ -4,6 +4,7 @@ import SwiftUI
 struct PreferencesView: View {
     private static let size = CGSize(width: 848, height: 660)
     private static let navWidth: CGFloat = 220
+    private var compactNavigation: Bool { m.zoom >= 1.5 }
     private static let miniatureHeight: CGFloat = 64
     private static let aboutIcon: CGFloat = 64
     private static let maxScopeTitleLength = 28
@@ -110,14 +111,14 @@ struct PreferencesView: View {
                             error = nil
                         } label: {
                             Group {
-                                if m.zoom >= 1.5 {
+                                if compactNavigation {
                                     Image(systemName: item.symbol).accessibilityLabel(item.title).help(item.title)
                                 } else {
                                     Label(item.title, systemImage: item.symbol).padding(.horizontal, m.sp12)
                                 }
                             }
                             .font(m.font(.body))
-                            .frame(maxWidth: .infinity, alignment: m.zoom >= 1.5 ? .center : .leading).frame(
+                            .frame(maxWidth: .infinity, alignment: compactNavigation ? .center : .leading).frame(
                                 height: m.control
                             )
                             .foregroundStyle(tab == item ? colors.textPrimary : colors.textSecondary)
@@ -125,7 +126,7 @@ struct PreferencesView: View {
                         }.buttonStyle(.row).accessibilityAddTraits(tab == item ? .isSelected : [])
                     }
                     Spacer()
-                }.padding(m.sp12).frame(width: m.zoom >= 1.5 ? m.control + m.sp24 : m(Self.navWidth)).background(
+                }.padding(m.sp12).frame(width: compactNavigation ? m.control + m.sp24 : m(Self.navWidth)).background(
                     colors.raised)
                 Divider().overlay(colors.border)
                 ScrollView {

@@ -4,6 +4,7 @@ struct AgentAccessView: View {
     let accountID: String
     let rooms: [ChatRoom]
     let access: AgentAccess
+    var onJoin: (() -> Void)?
     let identityError: (String) -> String?
     @Binding var error: String?
     let save: (AgentAccess) throws -> Void
@@ -26,10 +27,12 @@ struct AgentAccessView: View {
         let unavailable = granted.subtracting(channels.map(\.id))
         let counts = access.channelCounts(in: channels)
         let searchEnabled = channels.count >= 8
+        let duplicates = Set(Dictionary(grouping: channels, by: \.name).filter { $0.value.count > 1 }.keys)
+        let hasChannels = !channels.isEmpty && (access.enabled || granted.count > unavailable.count)
         VStack(alignment: .leading, spacing: m.sp16) {
             Divider().overlay(colors.border)
             if let checking {
-                checkAccess(checking, channels: channels)
+                checkAccess(checking, channels: channels, duplicates: duplicates)
             } else if let prompt {
                 HStack {
                     Text("Setup prompt copied").font(m.font(.body, .semibold))
@@ -47,28 +50,28 @@ struct AgentAccessView: View {
                     CLIIdentityRow(
                         alias: alias, editing: $editing, validation: identityError, error: $error, commit: commitAlias)
                 }
-                if access.enabled, !editing, counts.allowed > 0, identityError(alias) == nil {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: m.sp12) {
-                            Spacer(minLength: 0)
-                            setupActions(channels)
-                        }
-                        VStack(alignment: .leading, spacing: m.sp8) { setupActions(channels) }
+                if hasChannels || onJoin != nil {
+                    HStack(spacing: m.sp12) {
+                        Text(!access.enabled && hasChannels ? "Saved permissions" : "Channels").font(
+                            m.font(.body, .semibold))
+                        Spacer(minLength: 0)
+                        if let onJoin { Button("Join Channel…", action: onJoin).buttonStyle(.textLink).fixedSize() }
                     }
                 }
-                if !channels.isEmpty && (access.enabled || granted.count > unavailable.count) {
-                    HStack {
-                        Text(access.enabled ? "Channels" : "Saved permissions").font(m.font(.body, .semibold))
-                        Spacer()
-                        Text(
-                            access.enabled
-                                ? "\(counts.allowed) of \(channels.count) allowed · \(counts.writable) can send"
-                                : "Inactive"
-                        )
-                        .font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+                if hasChannels {
+                    Text(
+                        access.enabled
+                            ? "\(counts.allowed) of \(channels.count) allowed · \(counts.writable) can send"
+                            : "Inactive"
+                    )
+                    .font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+                    // Keep setup reachable without scrolling past hundreds of channels.
+                    if searchEnabled {
+                        setup(channels, allowed: counts.allowed)
+                        SearchField(prompt: "Search channels", text: $search)
                     }
-                    if searchEnabled { SearchField(prompt: "Search channels", text: $search) }
-                    channelRows(channels, search: searchEnabled ? search : "").disabled(!access.enabled || editing)
+                    channelRows(channels, search: searchEnabled ? search : "", duplicates: duplicates).disabled(editing)
+                    if !searchEnabled { setup(channels, allowed: counts.allowed) }
                 }
                 if !unavailable.isEmpty {
                     Text("Saved access to unavailable channels").font(m.font(.body, .semibold))
@@ -93,6 +96,18 @@ struct AgentAccessView: View {
         .onChange(of: editing) { _, active in if !active { pendingEnable = false } }
     }
 
+    @ViewBuilder private func setup(_ channels: [ChatRoom], allowed: Int) -> some View {
+        if access.enabled, !editing, allowed > 0, identityError(alias) == nil {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: m.sp12) {
+                    Spacer(minLength: 0)
+                    setupActions(channels)
+                }
+                VStack(alignment: .leading, spacing: m.sp8) { setupActions(channels) }
+            }
+        }
+    }
+
     @ViewBuilder private func setupActions(_ channels: [ChatRoom]) -> some View {
         Button("Check Access") {
             checking = channels.first { access.permission(for: $0) != .off }?.id
@@ -109,7 +124,7 @@ struct AgentAccessView: View {
         }.buttonStyle(.primary).fixedSize()
     }
 
-    @ViewBuilder private func checkAccess(_ id: String, channels: [ChatRoom]) -> some View {
+    @ViewBuilder private func checkAccess(_ id: String, channels: [ChatRoom], duplicates: Set<String>) -> some View {
         HStack {
             Text("Check Access").font(m.font(.body, .semibold))
             Spacer()
@@ -117,7 +132,6 @@ struct AgentAccessView: View {
         }
         Text("CLI identity · --as \(access.alias)").textSelection(.enabled)
         let room = channels.first { $0.id == id }
-        let duplicates = Set(Dictionary(grouping: channels, by: \.name).filter { $0.value.count > 1 }.keys)
         Picker("Channel", selection: Binding(get: { id }, set: { checking = $0 })) {
             if room == nil { Text("Channel unavailable").tag(id) }
             ForEach(channels) { item in
@@ -128,6 +142,11 @@ struct AgentAccessView: View {
         if let reason = identityError(access.alias) {
             Text(reason)
         } else if let room {
+            if duplicates.contains(room.name) {
+                Text("Use the channel ID in the CLI to avoid matching another channel.").foregroundStyle(
+                    colors.textSecondary)
+                Text(room.id).textSelection(.enabled)
+            }
             switch access.permission(for: room) {
             case .off: Text("CLI access is off for this channel.")
             case .read: Text("This agent can read messages but can’t send them.")
@@ -136,12 +155,12 @@ struct AgentAccessView: View {
         }
     }
 
-    @ViewBuilder private func channelRows(_ channels: [ChatRoom], search: String) -> some View {
+    @ViewBuilder private func channelRows(_ channels: [ChatRoom], search: String, duplicates: Set<String>) -> some View
+    {
         let query = search.hasPrefix("#") ? String(search.dropFirst()) : search
         let results = channels.filter {
             query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.contains(query)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        let duplicates = Set(Dictionary(grouping: channels, by: \.name).filter { $0.value.count > 1 }.keys)
         if results.isEmpty {
             Text("No matching channels").foregroundStyle(colors.textSecondary)
         }
@@ -161,7 +180,11 @@ struct AgentAccessView: View {
                     AgentPermissionMenu(
                         label: duplicate ? "\(room.writtenName), \(room.id)" : room.writtenName,
                         permission: access.permissions[room.id] ?? .off, canPost: room.canPostMessages != false
-                    ) { level in setPermission(level, in: room.id) }
+                    ) { level in setPermission(level, in: room.id) }.disabled(!access.enabled)
+                    if !access.enabled, let saved = access.permissions[room.id], saved != .off {
+                        Button("Remove") { setPermission(.off, in: room.id) }
+                            .buttonStyle(.textLink).accessibilityLabel("Remove access to \(room.id)")
+                    }
                 }
             }
         }
