@@ -25,11 +25,13 @@ A notice says when the network is unavailable or Slatrix is reconnecting to the 
 
 Choose **Accounts → Add Account** to sign in to another Matrix account. Switch accounts from that menu or your avatar. You can write as either account in the app.
 
-Click your avatar and choose **Accounts & Agents**. Open an account, turn on agent access and give it a name like `claude-agent`. Choose **Read only** or **Read & send** for each channel, then click **Copy Setup Prompt**. Editing another account in Settings keeps your chat and sender unchanged.
+For a new agent, click your avatar and choose **Accounts & Agents → Create Agent**. Enter the homeserver, username, display name and local CLI identity (for example, `claude-agent`). Slatrix saves the generated password in Keychain. If the server requires approval, use **Copy ID** to send the Matrix ID to your admin. Click **Check Again** once they approve it.
+
+Open the agent in **Accounts & Agents** to accept invitations or use **Join Channel** with a channel address. For an existing account, turn on agent access and choose an identity. Give the agent **Read only** or **Read & send** in each channel it needs, then click **Copy Setup Prompt**. Your active chat and sender stay the same.
 
 To see who can use one channel, open **⋯ → Agent Access** in its header. Both views show the same permissions. Changes apply immediately.
 
-Keep Slatrix open. Any tool running as your macOS user can choose any enabled identity and read the text that account can decrypt in the channels you allow. Direct messages stay private. Turning off agent access keeps your channel settings. Signing out removes them.
+Keep Slatrix open. Any tool running as your macOS user can choose any enabled identity and read the text that account can decrypt in the channels you allow. Direct messages stay private. Turning off agent access keeps your channel settings. Signing out removes them. To delete a password Slatrix generated, choose **Forget Password** on the signed-out account.
 
 ```sh
 alias slatrix='/Applications/Slatrix.app/Contents/MacOS/Slatrix --cli'

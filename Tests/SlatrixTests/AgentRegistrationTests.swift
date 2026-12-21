@@ -1,0 +1,158 @@
+import Foundation
+import Testing
+
+@testable import Slatrix
+
+@MainActor struct AgentRegistrationTests {
+    // capability: agents.create
+    @Test("Approval survives a restart without exposing an identity or changing the sender")
+    func approval() async throws {
+        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
+        let root = try TemporaryDirectory()
+        let credentials = SecureSessionStore(file: root.path("sessions"))
+        let roots = [root.path("data"), root.path("cache")]
+        let accounts = Accounts(credentials: credentials, roots: roots)
+        let owner = accounts.current
+        owner.user = ChatUser(id: "@owner:example.org", name: "Owner")
+        let form = AgentForm(
+            homeserver: server.url, username: "waiting", displayName: "Owner · Claude", alias: "claude-agent")
+        let result = try await accounts.createAgent(form)
+        #expect(result == nil)
+        #expect(accounts.current === owner)
+        let restarted = Accounts(credentials: credentials, roots: roots)
+        await restarted.restore()
+        let pending = try #require(restarted.pendingAgents.first)
+        #expect(pending.phase == .approval)
+        #expect(pending.form.alias == "claude-agent")
+        #expect(try await restarted.execute(["identities"]) == "[]")
+        await #expect(throws: (any Error).self) { try await restarted.createAgent(form) }
+        #expect(restarted.pendingAgents.map(\.id) == [pending.id])
+    }
+
+    @Test("The server can require a second dummy authentication step and assign its own Matrix ID")
+    func challenge() async throws {
+        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
+        let url = try #require(URL(string: server.url))
+        let result = try await AgentRegistration.register(homeserver: url, username: "me", password: "fixture")
+        #expect(result == .registered("@me:localhost"))
+    }
+
+    @Test("A definite refusal frees the identity, a lost response preserves the password for retry")
+    func recovery() async throws {
+        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
+        let root = try TemporaryDirectory()
+        let credentials = SecureSessionStore(file: root.path("sessions"))
+        let accounts = Accounts(credentials: credentials, roots: [root.path("data"), root.path("cache")])
+        accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
+        var form = AgentForm(
+            homeserver: server.url, username: "taken", displayName: "Owner · Claude", alias: "claude-agent")
+        await #expect(throws: (any Error).self) { try await accounts.createAgent(form) }
+        #expect(try credentials.agents().isEmpty)
+        form.username = "interrupted"
+        await #expect(throws: (any Error).self) { try await accounts.createAgent(form) }
+        let pending = try #require(accounts.pendingAgents.first)
+        #expect(pending.phase == .unconfirmed)
+        await #expect(throws: (any Error).self) { try await accounts.resumeAgent(pending.id, retryRegistration: true) }
+        let stored = try #require(credentials.agents().first)
+        let preserved = stored.password == pending.password && !stored.password.isEmpty
+        #expect(preserved)
+        try accounts.forgetAgent(pending.id)
+        #expect(try credentials.agents().isEmpty)
+    }
+
+    @Test("A generated account can sign back in after logout without regaining any CLI access")
+    func signInAgain() async throws {
+        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
+        let root = try TemporaryDirectory()
+        let accounts = Accounts(
+            credentials: SecureSessionStore(file: root.path("sessions")),
+            roots: [root.path("data"), root.path("cache")])
+        let owner = accounts.current
+        owner.user = ChatUser(id: "@owner:example.org", name: "Owner")
+        let form = AgentForm(
+            homeserver: server.url, username: "me", displayName: "Owner · Claude", alias: "claude-agent")
+        let result = try await accounts.createAgent(form)
+        let agent = try #require(result)
+        #expect(accounts.current === owner)
+        #expect(agent.user?.name == form.displayName)
+        #expect(accounts.pendingAgents.isEmpty)
+        #expect(accounts.activeAlias(for: agent) == form.alias)
+        #expect(accounts.access(for: agent).permissions.isEmpty)
+        accounts.select(agent)
+        try await agent.logoutLocally()
+        accounts.signedOut(agent)
+        let pending = try #require(accounts.pendingAgents.first)
+        // A normal login can reuse the last signed-out account's slot.
+        try agent.credentials.save(
+            StoredSession(
+                accessToken: "other", userId: "@someone:localhost", deviceId: "OTHER", homeserverUrl: server.url,
+                storeID: UUID().uuidString, storeKey: SecureSessionStore.generateStoreKey()))
+        let next = try await accounts.resumeAgent(pending.id)
+        let returned = try #require(next)
+        #expect(returned.user?.id == "@me:localhost")
+        #expect(try agent.credentials.load()?.userId == "@someone:localhost")
+        #expect(accounts.activeAlias(for: returned) == nil)
+        #expect(accounts.current === owner)
+        await returned.stopForChecks()
+    }
+
+    @Test("A login for another user never becomes the configured agent")
+    func wrongUser() async throws {
+        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
+        let root = try TemporaryDirectory()
+        let credentials = SecureSessionStore(file: root.path("sessions"))
+        let accounts = Accounts(credentials: credentials, roots: [root.path("data"), root.path("cache")])
+        accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
+        let form = AgentForm(
+            homeserver: server.url, username: "other", displayName: "Owner · Claude", alias: "claude-agent")
+        do {
+            _ = try await accounts.createAgent(form)
+            Issue.record("Unexpected sign-in")
+        } catch {
+            #expect(error.localizedDescription == "The server signed in a different account.")
+        }
+        #expect(try credentials.savedStores().active.isEmpty)
+        #expect(try await accounts.execute(["identities"]) == "[]")
+    }
+
+    @Test("Approval at a delegated homeserver uses the canonical ID returned by login")
+    func delegatedApproval() async throws {
+        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
+        let root = try TemporaryDirectory()
+        let accounts = Accounts(
+            credentials: SecureSessionStore(file: root.path("sessions")),
+            roots: [root.path("data"), root.path("cache")])
+        accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
+        let form = AgentForm(
+            homeserver: server.url, username: "waiting", displayName: "Owner · Claude", alias: "claude-agent")
+        _ = try await accounts.createAgent(form)
+        let pending = try #require(accounts.pendingAgents.first)
+        let result = try await accounts.resumeAgent(pending.id)
+        let agent = try #require(result)
+        #expect(agent.user?.id == "@waiting:localhost")
+        #expect(accounts.isAgent(agent))
+        #expect(accounts.pendingAgents.isEmpty)
+        await agent.stopForChecks()
+    }
+
+    @Test("Forgetting an agent never overwrites a newer registration in another app window")
+    func staleWindow() async throws {
+        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
+        let root = try TemporaryDirectory()
+        let credentials = SecureSessionStore(file: root.path("sessions"))
+        let roots = [root.path("data"), root.path("cache")]
+        let first = Accounts(credentials: credentials, roots: roots)
+        first.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
+        var form = AgentForm(
+            homeserver: server.url, username: "waiting", displayName: "Owner · Claude", alias: "claude-agent")
+        _ = try await first.createAgent(form)
+        let pending = try #require(first.pendingAgents.first)
+        let other = Accounts(credentials: SecureSessionStore(file: root.path("sessions")), roots: roots)
+        other.current.user = first.current.user
+        form.username = "waiting2"
+        form.alias = "second"
+        _ = try await other.createAgent(form)
+        try first.forgetAgent(pending.id)
+        #expect(try credentials.agents().map { $0.form.alias } == ["second"])
+    }
+}

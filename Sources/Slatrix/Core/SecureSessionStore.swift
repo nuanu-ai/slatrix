@@ -93,7 +93,7 @@ final class SecureSessionStore: @unchecked Sendable {
     /// The app's own: Keychain in release builds, a file in the development build's folder in debug ones.
     static let shared = SecureSessionStore(file: nil)
     private let lock: NSLock
-    private let slot: String
+    let slot: String
     private let file: URL?
 
     /// With `file`, the record lives in that file, as a test's does.
@@ -273,13 +273,46 @@ final class SecureSessionStore: @unchecked Sendable {
         #endif
     }
 
-    private func readData() throws -> Data? {
-        guard let fileURL else { return try Self.readKeychain() }
+    // Registration can outlive a login. Older builds that rewrite the session must leave passwords intact.
+    // A second app instance may be running without the CLI socket. Serialize the whole setup,
+    // including the server round trip, so an older request cannot resurrect a forgotten password.
+    func lockAgents() throws -> FileHandle {
+        let directory = fileURL?.deletingLastPathComponent() ?? AppPaths.applicationSupport
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        let url = directory.appendingPathComponent(".agent-accounts.lock")
+        let fd = open(url.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let lease = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            throw MatrixServiceError.request("Agent setup is already open in another window.")
+        }
+        return lease
+    }
+
+    func agents() throws -> [SavedAgent] {
+        try lock.withLock {
+            guard let data = try readData(agents: true) else { return [] }
+            return try JSONDecoder().decode([SavedAgent].self, from: data)
+        }
+    }
+
+    func saveAgents(_ agents: [SavedAgent]) throws {
+        try lock.withLock { try writeData(JSONEncoder().encode(agents), agents: true) }
+    }
+
+    private func readData(agents: Bool = false) throws -> Data? {
+        guard let fileURL = agents ? fileURL?.appendingPathExtension("agents") : fileURL else {
+            return try Self.readKeychain(agents: agents)
+        }
         do { return try Data(contentsOf: fileURL) } catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
-    private func writeData(_ data: Data) throws {
-        guard let fileURL else { return try Self.writeKeychain(data) }
+    private func writeData(_ data: Data, agents: Bool = false) throws {
+        guard let fileURL = agents ? fileURL?.appendingPathExtension("agents") : fileURL else {
+            return try Self.writeKeychain(data, agents: agents)
+        }
         let directory = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -293,14 +326,16 @@ final class SecureSessionStore: @unchecked Sendable {
         guard rename(staging.path, fileURL.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
-    private static let keychainItem: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "ai.nuanu.slatrix",
-        kSecAttrAccount as String: "matrix-session",
-    ]
+    private static func keychainItem(agents: Bool) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "ai.nuanu.slatrix",
+            kSecAttrAccount as String: agents ? "agent-accounts" : "matrix-session",
+        ]
+    }
 
-    private static func readKeychain() throws -> Data? {
-        var query = keychainItem
+    private static func readKeychain(agents: Bool) throws -> Data? {
+        var query = keychainItem(agents: agents)
         query[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
@@ -310,13 +345,14 @@ final class SecureSessionStore: @unchecked Sendable {
         return data
     }
 
-    private static func writeKeychain(_ data: Data) throws {
+    private static func writeKeychain(_ data: Data, agents: Bool) throws {
+        let keychainItem = Self.keychainItem(agents: agents)
         var status = SecItemUpdate(keychainItem as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
             var item = keychainItem
             item[kSecValueData as String] = data
             item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            item[kSecAttrLabel as String] = "Slatrix Matrix session"
+            item[kSecAttrLabel as String] = agents ? "Slatrix agents" : "Slatrix Matrix session"
             status = SecItemAdd(item as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw StoreError.keychain(status) }

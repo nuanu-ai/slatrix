@@ -120,7 +120,34 @@ final class FakeHomeserver: @unchecked Sendable {
     private func respond(_ method: String, _ target: String, _ payload: Data) -> (Int, Any)? {
         let path = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
         let segments = path.split(separator: "/").map { $0.removingPercentEncoding ?? String($0) }
-        if path == "/_matrix/client/versions" { return (200, ["versions": ["v1.11"]]) }
+        if method == "POST", path == "/_matrix/client/v3/register",
+            let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+            let password = body["password"] as? String, !password.isEmpty,
+            body["inhibit_login"] as? Bool == true, let auth = body["auth"] as? [String: String],
+            auth["type"] == "m.login.dummy", let username = body["username"] as? String
+        {
+            switch username {
+            case "waiting", "waiting2": return (403, ["errcode": "ORG.MATRIX.MSC3866_USER_AWAITING_APPROVAL"])
+            case "taken": return (400, ["errcode": "M_USER_IN_USE"])
+            case "interrupted": return (502, [:])
+            default:
+                if auth["session"] == "challenge" { return (200, ["user_id": "@\(username):localhost"]) }
+                return (401, ["flows": [["stages": ["m.login.dummy"]]], "session": "challenge"])
+            }
+        }
+        if path == "/_matrix/client/versions" {
+            return (
+                200, ["versions": ["v1.11", "v1.16"], "unstable_features": ["org.matrix.simplified_msc3575": true]]
+            )
+        }
+        if method == "POST", path.hasSuffix("/login") {
+            let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
+            let identifier = body?["identifier"] as? [String: String]
+            let id = identifier?["user"] == "waiting" ? "@waiting:localhost" : "@me:localhost"
+            return (200, ["access_token": "test", "user_id": id, "device_id": "TEST"])
+        }
+        if method == "POST", path.hasSuffix("/logout") { return (200, [:]) }
+        if method == "PUT", path.hasSuffix("/displayname") { return (200, [:]) }
         if path.hasSuffix("/sync") {
             syncCount += 1
             if rejectsToken { return (401, ["errcode": "M_UNKNOWN_TOKEN", "error": "Revoked"]) }

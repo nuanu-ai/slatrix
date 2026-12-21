@@ -13,6 +13,154 @@ import Observation
     private var previous: MatrixService?
     var isAdding: Bool { previous != nil && current.user == nil }
 
+    private var savedAgents: [SavedAgent] = []
+    private(set) var creatingAgent = false
+
+    var pendingAgents: [SavedAgent] {
+        savedAgents.filter { agent in
+            agent.phase != .configured || !services.contains { $0.user?.id == agent.userID }
+        }
+    }
+
+    func isAgent(_ service: MatrixService) -> Bool {
+        savedAgents.contains { $0.userID == service.user?.id }
+    }
+
+    private func updateAgent(_ agent: SavedAgent, remove: Bool = false) throws {
+        var next = savedAgents.filter { $0.id != agent.id }
+        if !remove { next.append(agent) }
+        try credentials.saveAgents(next)
+        savedAgents = next
+    }
+
+    private func beginSetup() throws -> FileHandle {
+        let lease = try credentials.lockAgents()
+        savedAgents = try credentials.agents()
+        return lease
+    }
+
+    func forgetAgent(_ id: UUID) throws {
+        let lease = try beginSetup()
+        defer { try? lease.close() }
+        guard !creatingAgent, let agent = pendingAgents.first(where: { $0.id == id }) else { return }
+        try updateAgent(agent, remove: true)
+    }
+
+    func createAgent(_ form: AgentForm) async throws -> MatrixService? {
+        guard !creatingAgent, !current.isPreview, current.user != nil else { throw MatrixServiceError.signedOut }
+        let server = try form.server()
+        guard form.username.first?.isLetter == true || form.username.first?.isNumber == true,
+            form.username.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || "-._".contains($0)) }),
+            !form.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw MatrixServiceError.request("Enter a display name and use a–z, 0–9, . _ or - in the username.") }
+        guard let host = server.host else { throw MatrixServiceError.invalidHomeserver }
+        var domain = host + (server.port.map { ":\($0)" } ?? "")
+        if let address = current.homeserverURL, let resolved = URL(string: address),
+            resolved.host == server.host, resolved.port == server.port,
+            let owner = current.user?.id, let separator = owner.firstIndex(of: ":")
+        {
+            domain = String(owner[owner.index(after: separator)...])
+        }
+        let userID = "@\(form.username):\(domain)"
+        guard userID.utf8.count <= 255 else { throw MatrixServiceError.request("Choose a shorter username.") }
+        let lease = try beginSetup()
+        defer { try? lease.close() }
+        if savedAgents.contains(where: { $0.userID == userID }) || services.contains(where: { $0.user?.id == userID }) {
+            throw MatrixServiceError.request("This account is already in Slatrix.")
+        }
+        if let reason = identityError(form.alias, for: nil) { throw MatrixServiceError.request(reason) }
+        creatingAgent = true
+        defer { creatingAgent = false }
+        let agent = SavedAgent(
+            id: UUID(), form: form, password: try SecureSessionStore.generateStoreKey().base64EncodedString(),
+            userID: userID, phase: .unconfirmed)
+        // Commit before the POST. A lost response can still mean the account exists.
+        try updateAgent(agent)
+        return try await register(agent, retry: false)
+    }
+
+    private func register(_ saved: SavedAgent, retry: Bool) async throws -> MatrixService? {
+        var agent = saved
+        let result: AgentRegistration.Result
+        do {
+            result = try await AgentRegistration.register(
+                homeserver: agent.form.server(),
+                username: agent.form.username, password: agent.password)
+        } catch {
+            throw MatrixServiceError.request("Couldn’t confirm registration. Check your connection and try again.")
+        }
+        switch result {
+        case .awaitingApproval:
+            agent.phase = .approval
+            try updateAgent(agent)
+            return nil
+        case .rejected(let message):
+            if !retry { try updateAgent(agent, remove: true) }
+            throw MatrixServiceError.request(message)
+        case .registered(let id):
+            agent.userID = id
+            agent.phase = .registered
+            try updateAgent(agent)
+            return try await connect(agent)
+        }
+    }
+
+    func resumeAgent(_ id: UUID, retryRegistration: Bool = false) async throws -> MatrixService? {
+        let lease = try beginSetup()
+        defer { try? lease.close() }
+        guard !creatingAgent, !current.isPreview, let agent = pendingAgents.first(where: { $0.id == id })
+        else { throw MatrixServiceError.signedOut }
+        creatingAgent = true
+        defer { creatingAgent = false }
+        if agent.phase == .unconfirmed && retryRegistration { return try await register(agent, retry: true) }
+        return try await connect(agent)
+    }
+
+    private func connect(_ saved: SavedAgent) async throws -> MatrixService {
+        var agent = saved
+        // After the last sign-out, the regular sign-in screen can reuse this slot for another person.
+        let occupant = try credentials.scoped(to: agent.slot).load()
+        if let occupant, !agent.accepts(occupant.userId) {
+            agent.slot = UUID().uuidString
+            try updateAgent(agent)
+        }
+        let service: MatrixService
+        if let existing = services.first(where: { $0.credentials.slot == agent.slot }) {
+            service = existing
+        } else {
+            let credentials = self.credentials.scoped(to: agent.slot)
+            service = MatrixService(credentials: credentials, storeRoots: roots)
+            if try credentials.load() != nil {
+                await service.restore()
+            } else {
+                try await service.login(
+                    homeserver: agent.form.homeserver, username: agent.form.username,
+                    password: agent.password, acceptUser: agent.accepts)
+            }
+            if service.user != nil { services.append(service) }
+        }
+        guard let user = service.user, agent.accepts(user.id), let storeID = service.agentStoreID else {
+            throw MatrixServiceError.request("Couldn’t restore the agent. Try again.")
+        }
+        // Signing back in must never restore revoked privileges.
+        guard agent.phase != .configured else { return service }
+        if agent.phase != .registered {
+            agent.phase = .registered
+            agent.userID = user.id
+            try updateAgent(agent)
+        }
+        if user.name != agent.form.displayName {
+            try await service.setProfile(name: agent.form.displayName)
+        }
+        guard service.agentStoreID == storeID else { throw MatrixServiceError.signedOut }
+        if grants[storeID] == nil {
+            try save(AgentAccess(alias: agent.form.alias, enabled: true), for: service)
+        }
+        agent.phase = .configured
+        try updateAgent(agent)
+        return service
+    }
+
     var senderName: String? {
         guard services.count > 1, let user = current.user else { return nil }
         return activeAlias(for: current) ?? user.id
@@ -103,6 +251,7 @@ import Observation
         } catch {
             current.errorMessage = MatrixService.safeError(error)
         }
+        do { savedAgents = try credentials.agents() } catch { current.errorMessage = MatrixService.safeError(error) }
         restored = true
     }
 
@@ -114,11 +263,15 @@ import Observation
         service.agentStoreID.flatMap { grants[$0] } ?? AgentAccess()
     }
 
-    func identityError(_ alias: String, for service: MatrixService) -> String? {
+    func identityError(_ alias: String, for service: MatrixService?) -> String? {
         guard AgentAccess(alias: alias).validAlias else {
             return "Start with a–z or 0–9. Use up to 32 characters including . _ -"
         }
-        if services.contains(where: { $0 !== service && access(for: $0).enabled && access(for: $0).alias == alias }) {
+        if services.contains(where: { $0 !== service && access(for: $0).enabled && access(for: $0).alias == alias })
+            || savedAgents.contains(where: {
+                $0.phase != .configured && $0.form.alias == alias && $0.slot != service?.credentials.slot
+            })
+        {
             return "Another account uses this identity."
         }
         return nil
