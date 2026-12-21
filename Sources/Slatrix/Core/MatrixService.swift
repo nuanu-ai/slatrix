@@ -1349,20 +1349,19 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     @discardableResult
     func markActivitySeen(fromReceipt: Bool = false, _ seen: (ActivityItem) -> Bool) -> [ActivityItem] {
         let opened = activity.markSeen(seen)
-        // A historical receipt can explain a decrease already reported by sync. Only the reader can
-        // acknowledge an item whose contribution to today's room count is unknown.
-        let counted = opened.filter { item in
-            guard item.hasMention else { return false }
-            if fromReceipt && activity.isBackfill(item.id) { return false }
-            guard let drop = syncedMentionDrops[item.roomID] else { return true }
-            syncedMentionDrops[item.roomID] = drop > 1 ? drop - 1 : nil
-            return !fromReceipt
-        }
+        let counted = opened.filter { $0.hasMention && (!fromReceipt || !activity.isBackfill($0.id)) }
         for (roomID, mentions) in Dictionary(grouping: counted, by: \.roomID) {
+            // Only server receipts can explain a prior server decrease. Local reads are independent.
+            var newlyRead = mentions.count
+            if fromReceipt, let drop = syncedMentionDrops[roomID] {
+                syncedMentionDrops[roomID] = drop > newlyRead ? drop - newlyRead : nil
+                newlyRead -= min(drop, newlyRead)
+                if newlyRead == 0 { continue }
+            }
             guard let index = rooms.firstIndex(where: { $0.id == roomID && $0.mentions > 0 }) else { continue }
             let room = rooms[index]
             let unseen = activity.items.count { $0.roomID == roomID && $0.hasMention && !$0.opened }
-            let remaining = max(unseen, room.mentions - mentions.count)
+            let remaining = max(unseen, room.mentions - newlyRead)
             guard remaining < room.mentions else { continue }
             let previous = acknowledgedRooms[roomID]
             acknowledgedRooms[roomID] = RoomAcknowledgement(

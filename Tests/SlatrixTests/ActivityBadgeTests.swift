@@ -592,6 +592,35 @@ struct ActivityBadgeTests {
     }
 
     // capability: activity.badge
+    @Test(
+        "An independent local read between a count and its receipt preserves the missing third mention",
+        arguments: [false, true])
+    func concurrentLocalAndRemoteReads(receiptFirst: Bool) async {
+        let room = FakeOpenRoom("!room-0", cached: [])
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        let remote = Self.reply(0, mention: true)
+        var local = Self.reply(1, mention: true)
+        local.threadRootID = "$another"
+        matrix.rooms = [ChatRoom(id: room.id(), name: "Project", mentions: 3)]
+        matrix.activity.record(remote)
+        matrix.rooms = [ChatRoom(id: room.id(), name: "Project", mentions: 2)]
+        room.receipts = [
+            .thread(threadRootEventId: "$root"): UserReceipt(
+                eventId: "$reply-0", receipt: Receipt(timestamp: 1_000))
+        ]
+        if receiptFirst { await matrix.reconcileActivityReceipts().value }
+        matrix.activity.record(local)
+        matrix.markActivitySeen { $0.id == local.id }
+        await matrix.reconcileActivityReceipts().value
+        #expect(matrix.activity.items.allSatisfy { $0.opened })
+        #expect(matrix.rooms.first?.mentions == 1)
+        #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == 1)
+    }
+
+    // capability: activity.badge
     @Test("Mark as read stays cleared through intermediate summaries")
     func manualReadSettlesInStages() async throws {
         let room = FakeOpenRoom("!room-0", cached: [])
