@@ -1270,7 +1270,7 @@ struct RootView: View {
                 }), directMessageSearch: $directMessageSearch,
             unreadDirectMessagesOnly: $unreadDirectMessagesOnly, draftRoomIDs: draftRoomIDs,
             draftCount: draftAddresses.count,
-            onSelect: selectRoom, onCreate: presentCreation,
+            onSelect: selectRoom, onOpenMention: openMention, onCreate: presentCreation,
             onPreferences: { handleMenu("preferences") },
             onProfile: {
                 if let me = matrix.user { profilePane = ProfileSelection(id: me.id, fallback: me) }
@@ -1751,7 +1751,7 @@ struct RootView: View {
         case .activity:
             ActivityFeedView(
                 matrix: matrix, activity: matrix.activity, workspaceID: $workspaceID, onOpenMessage: openActivity,
-                onOpenRoom: selectRoom, onOpenMention: openActivityMention,
+                onOpenRoom: selectRoom, onOpenMention: openMention,
                 onMarkRoomRead: { markReadState($0, unread: false) },
                 onMarkItemRead: { item in
                     guard item.kind != .invite else { return }
@@ -2620,11 +2620,13 @@ struct RootView: View {
         }
         navigationNotice = destination.warning
     }
-    private func openActivityMention(_ id: String) async {
+    private func openMention(_ id: String) async {
         let navigation = navigationGeneration
         let session = matrix.notificationSessionID
+        let source = route
+        let workspace = workspaceID
         let item = await matrix.unreadMention(in: id)
-        guard !Task.isCancelled, route == .activity, navigation == navigationGeneration,
+        guard !Task.isCancelled, route == source, workspaceID == workspace, navigation == navigationGeneration,
             session == matrix.notificationSessionID,
             matrix.rooms.contains(where: { $0.id == id && $0.membership == "join" && $0.mentions > 0 })
         else { return }

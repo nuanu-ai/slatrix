@@ -28,6 +28,7 @@
     {"id": "home.channels", "what": "Home lists channels and conversations one to a line, channels by name, with the newest message kept for the DMs list.", "mac": "n/a: the sidebar lists channels by name alone, as Slack's does", "android": "done"},
     {"id": "home.swipe-tabs", "what": "Swipe sideways between Home, DMs, Activity and Later.", "mac": "n/a: the Mac shows these in its sidebar, not as tabs", "android": "done"},
     {"id": "home.unread-badges", "what": "Unread conversations show in bold, and mentions show a count.", "mac": "done", "android": "done"},
+    {"id": "home.open-mention", "what": "Click a channel’s mention count to open the message or thread reply.", "mac": "done", "android": "missing"},
     {"id": "home.starred", "what": "Starred conversations sit in their own section at the top.", "mac": "done", "android": "done"},
     {"id": "home.star-toggle", "what": "Star or unstar a conversation.", "mac": "done", "android": "done"},
     {"id": "home.sections-collapse", "what": "Collapse a section, keeping its open and unread conversations in view.", "mac": "done", "android": "done"},

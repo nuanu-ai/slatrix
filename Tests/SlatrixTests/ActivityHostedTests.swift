@@ -136,6 +136,33 @@ struct ActivityHostedTests {
             })
     }
 
+    // capability: home.open-mention
+    @Test("The channel count opens the exact reply and clears the mention once visible")
+    func channelMentionButton() async throws {
+        let root = FakeTimelineItem(textEvent("$root", body: "Root"))
+        let room = FakeOpenRoom("!activity:example.org", cached: [root])
+        room.threadRoots = ["$target": "$root"]
+        room.threadItems = [root, FakeTimelineItem(textEvent("$target", body: "Target"))]
+        let (matrix, hosting, window) = host(
+            room, item: item("$target", body: "Target", mention: true, root: "$root"), mentions: 1, key: true)
+        VoiceOver.listen()
+        defer {
+            VoiceOver.done()
+            window.contentView = nil
+            window.close()
+        }
+        let label = "Go to mention in activity"
+        try #require(await eventually { !accessible(label, in: hosting).isEmpty })
+        try #require(accessible(label, in: hosting).contains { $0.accessibilityPerformPress?() == true })
+        #expect(
+            await eventually {
+                matrix.threadReadIdentity?.rootID == "$root" && matrix.shownThreadReport?.newestInView == "$target"
+                    && matrix.activity.items.first?.opened == true
+            })
+        #expect(matrix.rooms.first?.mentions == 0)
+        #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == 0)
+    }
+
     // capability: activity.open-item
     @Test("An unread summary opens the known thread mention and leaves a missing mention unread")
     func openUnreadSummary() async throws {
