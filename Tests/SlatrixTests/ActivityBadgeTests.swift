@@ -359,6 +359,50 @@ struct ActivityBadgeTests {
     }
 
     // capability: activity.badge
+    @Test("A room receipt arriving before the thread receipt cannot bring back a mention just opened in Activity")
+    func partialSyncAfterOpeningMention() async throws {
+        let matrix = MatrixService.scratch()
+        let item = Self.reply(0, mention: true)
+        var room = ChatRoom(id: item.roomID, name: "Project", unread: 2, unreadMessages: 3, mentions: 1)
+        room.latest = LatestMessage(body: "Later", timestamp: Date(timeIntervalSince1970: 2), isOwn: false)
+        matrix.rooms = [room]
+        matrix.activity.record(item)
+        matrix.markActivitySeen { $0.id == item.id }
+        try #require(matrix.rooms.first?.mentions == 0)
+
+        room.unread = 1
+        room.unreadMessages = 1
+        matrix.rooms = [room]
+        #expect(UnreadBadge.combined(matrix.rooms) == .bold)
+        #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == 0)
+        #expect(matrix.rooms.first?.unreadMessages == 1)
+    }
+
+    // capability: activity.badge
+    @Test("Thread receipts clear the matching mention in each channel even while the room counts lag")
+    func receiptsBeforeRoomCounts() async {
+        let matrix = MatrixService.scratch()
+        let rooms = (0...1).map { FakeOpenRoom("!room-\($0)", cached: []) }
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: rooms), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        matrix.rooms = rooms.map { ChatRoom(id: $0.id(), name: "Project", mentions: 1) }
+        for (index, room) in rooms.enumerated() {
+            var item = Self.reply(index, mention: true)
+            item.roomID = room.id()
+            matrix.activity.record(item)
+            room.receipts = [
+                .thread(threadRootEventId: "$root"): UserReceipt(
+                    eventId: "$reply-\(index)", receipt: Receipt(timestamp: 1_000))
+            ]
+        }
+        await matrix.reconcileActivityReceipts().value
+        #expect(matrix.activity.items.allSatisfy { $0.opened })
+        #expect(UnreadBadge.combined(matrix.rooms) == .none)
+        #expect(ActivityBadge.count(rooms: matrix.rooms, items: matrix.activity.items) == 0)
+    }
+
+    // capability: activity.badge
     @Test("A newer thread mention arriving before the room list refreshes still counts")
     func mentionAfterLocalRead() async throws {
         let room = FakeOpenRoom("!room-0", cached: [])

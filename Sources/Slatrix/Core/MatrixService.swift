@@ -1130,7 +1130,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
     var errorMessage: String?
     private struct RoomAcknowledgement {
-        let snapshot: RoomUnreadSnapshot
+        var snapshot: RoomUnreadSnapshot
         /// A targeted read leaves other mentions and all conversation messages alone.
         let wholeRoom: Bool
         let through: Date
@@ -1145,9 +1145,16 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 var retained: [String: RoomAcknowledgement] = [:]
                 for index in next.indices {
                     let room = next[index]
-                    guard room.membership == "join", let read = acknowledgedRooms[room.id],
-                        read.snapshot == RoomUnreadSnapshot(room)
-                    else { continue }
+                    guard room.membership == "join", var read = acknowledgedRooms[room.id] else { continue }
+                    let synced = RoomUnreadSnapshot(room)
+                    // Room receipts can reduce ordinary unread counts before the thread receipt catches up.
+                    if read.snapshot != synced {
+                        guard !read.wholeRoom, synced.latest == read.snapshot.latest,
+                            synced.marked == read.snapshot.marked, synced.mentions == read.snapshot.mentions,
+                            synced.unread <= read.snapshot.unread, synced.messages <= read.snapshot.messages
+                        else { continue }
+                        read.snapshot = synced
+                    }
                     retained[room.id] = read
                     if read.wholeRoom { next[index].clearUnread() }
                     next[index].mentions = read.remainingMentions
@@ -1360,21 +1367,19 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     @discardableResult
     func markActivitySeen(_ seen: (ActivityItem) -> Bool) -> [ActivityItem] {
         let opened = activity.markSeen(seen)
-        guard let roomID = opened.first?.roomID else { return opened }
-        let mentions = opened.count { $0.roomID == roomID && $0.hasMention }
-        guard mentions > 0, let index = rooms.firstIndex(where: { $0.id == roomID && $0.mentions > 0 }) else {
-            return opened
+        for (roomID, mentions) in Dictionary(grouping: opened.filter(\.hasMention), by: \.roomID) {
+            guard let index = rooms.firstIndex(where: { $0.id == roomID && $0.mentions > 0 }) else { continue }
+            let room = rooms[index]
+            let unseen = activity.items.count { $0.roomID == roomID && $0.hasMention && !$0.opened }
+            let remaining = max(unseen, room.mentions - mentions.count)
+            guard remaining < room.mentions else { continue }
+            let previous = acknowledgedRooms[roomID]
+            acknowledgedRooms[roomID] = RoomAcknowledgement(
+                snapshot: previous?.snapshot ?? RoomUnreadSnapshot(room), wholeRoom: previous?.wholeRoom ?? false,
+                through: max(previous?.through ?? .distantPast, mentions.map(\.timestamp).max() ?? .distantPast),
+                remainingMentions: remaining)
+            displayedRooms[index].mentions = remaining
         }
-        let room = rooms[index]
-        let unseen = activity.items.count { $0.roomID == roomID && $0.hasMention && !$0.opened }
-        let remaining = max(unseen, room.mentions - mentions)
-        guard remaining < room.mentions else { return opened }
-        let previous = acknowledgedRooms[roomID]
-        acknowledgedRooms[roomID] = RoomAcknowledgement(
-            snapshot: previous?.snapshot ?? RoomUnreadSnapshot(room), wholeRoom: previous?.wholeRoom ?? false,
-            through: max(previous?.through ?? .distantPast, opened.map(\.timestamp).max() ?? .distantPast),
-            remainingMentions: remaining)
-        displayedRooms[index].mentions = remaining
         return opened
     }
 
@@ -6681,7 +6686,7 @@ extension MatrixService {
                 if !result.seenIDs.isEmpty {
                     let seenIDs = result.seenIDs
                     let withdrawKeys = result.withdrawKeys
-                    let openedNow = self.activity.markSeen { seenIDs.contains($0.id) }
+                    let openedNow = self.markActivitySeen { seenIDs.contains($0.id) }
                     for item in openedNow {
                         if let rootID = item.threadRootID {
                             self.threadFeed.markThreadRead(
