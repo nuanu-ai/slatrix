@@ -274,6 +274,23 @@ final class SecureSessionStore: @unchecked Sendable {
     }
 
     // Registration can outlive a login. Older builds that rewrite the session must leave passwords intact.
+    // A second app instance may be running without the CLI socket. Serialize the whole setup,
+    // including the server round trip, so an older request cannot resurrect a forgotten password.
+    func lockAgents() throws -> FileHandle {
+        let directory = fileURL?.deletingLastPathComponent() ?? AppPaths.applicationSupport
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        let url = directory.appendingPathComponent(".agent-accounts.lock")
+        let fd = open(url.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let lease = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            throw MatrixServiceError.request("Agent setup is already open in another window.")
+        }
+        return lease
+    }
+
     func agents() throws -> [SavedAgent] {
         try lock.withLock {
             guard let data = try readData(agents: true) else { return [] }

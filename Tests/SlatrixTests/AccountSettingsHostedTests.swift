@@ -40,6 +40,45 @@ struct AccountSettingsHostedTests {
         #expect(!accounts.isAdding)
     }
 
+    @Test("An approved agent can join channels in Settings without taking over the owner's chat")
+    func completeRegistration() async throws {
+        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
+        let root = try TemporaryDirectory()
+        let accounts = Accounts(
+            credentials: SecureSessionStore(file: root.path("sessions")),
+            roots: [root.path("data"), root.path("cache")])
+        let owner = accounts.current
+        owner.user = ChatUser(id: "@owner:example.org", name: "Owner")
+        _ = try await accounts.createAgent(
+            AgentForm(
+                homeserver: server.url, username: "waiting",
+                displayName: "Owner · Claude", alias: "claude-agent"))
+        _ = NSApplication.shared
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let view = PreferencesView(
+            matrix: owner, onClose: {}, onLogout: {}, onRecovery: {}, onEditProfile: {},
+            tab: .accounts
+        ).environmentObject(AppearanceStore()).environment(accounts)
+        let host = NSHostingView(rootView: view)
+        let window = offscreenWindow(NSSize(width: 880, height: 720))
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        try #require(await eventually { !accessible("Check Again", in: host).isEmpty })
+        let check = try #require(accessible("Check Again", in: host).first)
+        try #require(check.accessibilityPerformPress?() == true)
+        try #require(await eventually { !accessible("Copy Setup Prompt", in: host).isEmpty })
+        #expect(accessible("Copy Setup Prompt", in: host).first?.isAccessibilityEnabled?() == false)
+        #expect(!accessible("Join Channel", in: host).isEmpty)
+        #expect(accounts.current === owner)
+        let bot = try #require(accounts.services.first { $0 !== owner })
+        await bot.stopForChecks()
+    }
+
     // capability: agents.access
     @Test("Opening a background account’s access in Settings leaves the owner in their chat")
     func manageAgent() async throws {

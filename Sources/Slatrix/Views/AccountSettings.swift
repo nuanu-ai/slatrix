@@ -14,6 +14,7 @@ struct AccountSettings<CurrentActions: View>: View {
     @State private var creating = false
     @State private var forgetting: SavedAgent?
     @State private var joining: String?
+    @State private var joinByAddress = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: m.sp16) {
@@ -50,7 +51,8 @@ struct AccountSettings<CurrentActions: View>: View {
             } else if creating {
                 back("Accounts") { creating = false }.disabled(accounts.creatingAgent)
                 Text("Create Agent").font(m.font(.title3, .semibold))
-                CreateAgentView(ownerID: accounts.current.user?.id ?? "", busy: accounts.creatingAgent) { form in
+                CreateAgentView(homeserver: accounts.current.homeserverURL ?? "", busy: accounts.creatingAgent) {
+                    form in
                     run { try await accounts.createAgent(form) }
                 }.disabled(accounts.creatingAgent)
             } else {
@@ -63,7 +65,8 @@ struct AccountSettings<CurrentActions: View>: View {
                     actions
                 }
                 ForEach(accounts.pendingAgents) { agent in pending(agent) }
-                let signedIn = accounts.services.filter { $0.user != nil }
+                let pendingIDs = Set(accounts.pendingAgents.filter { $0.phase == .registered }.map(\.userID))
+                let signedIn = accounts.services.filter { $0.user.map { !pendingIDs.contains($0.id) } ?? false }
                 group {
                     ForEach(signedIn, id: \.notificationSessionID) { service in
                         if let user = service.user {
@@ -131,6 +134,7 @@ struct AccountSettings<CurrentActions: View>: View {
                 HStack {
                     Text(agent.form.displayName).font(m.font(.body, .semibold))
                     Spacer()
+                    DelayedProgress(active: accounts.creatingAgent).frame(width: m.sp16)
                     Menu {
                         if agent.phase == .unconfirmed {
                             Button("Retry Registration") {
@@ -141,7 +145,8 @@ struct AccountSettings<CurrentActions: View>: View {
                     } label: {
                         Image(systemName: "ellipsis")
                     }
-                    .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("More actions")
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: m.iconButton).accessibilityLabel(
+                        "More actions")
                 }
                 HStack {
                     Text(agent.userID).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
@@ -166,19 +171,17 @@ struct AccountSettings<CurrentActions: View>: View {
     private func invitation(_ service: MatrixService, id: String) -> some View {
         let invitations = service.rooms.filter { $0.membership == "invite" && !$0.isDirect }
         return VStack(alignment: .leading, spacing: m.sp8) {
-            if invitations.isEmpty && !service.rooms.contains(where: AgentAccess.isEligibleChannel) {
-                HStack {
-                    Text(
-                        service.rooms.contains { $0.isSpace && $0.membership == "join" }
-                            ? "Switch to this account to join channels."
-                            : "Awaiting invitation · Invite this ID to your workspace.")
-                    Spacer()
-                    copyID(id)
+            HStack {
+                if invitations.isEmpty && !service.rooms.contains(where: AgentAccess.isEligibleChannel) {
+                    Text(service.workspaces.isEmpty ? "Awaiting invitation" : "Join a channel to grant access")
                 }
+                copyID(id)
+                Spacer(minLength: 0)
+                Button("Join Channel…") { joinByAddress = true }.buttonStyle(.secondary)
             }
             ForEach(invitations, id: \.id) { room in
                 HStack {
-                    Text(room.writtenName)
+                    Text(room.isSpace ? room.name : room.writtenName)
                     Spacer()
                     Button("Join") {
                         joining = room.id
@@ -191,6 +194,8 @@ struct AccountSettings<CurrentActions: View>: View {
                     }.buttonStyle(.secondary).disabled(joining != nil)
                 }
             }
+        }.modal(isPresented: $joinByAddress) {
+            CreationSheet(matrix: service, kind: .join, onCreated: { _, _, _ in }, onClose: { joinByAddress = false })
         }
     }
 
@@ -229,11 +234,13 @@ struct AccountSettings<CurrentActions: View>: View {
                 let count = service.rooms.lazy.filter { access.permission(for: $0) != .off }.count
                 Text(alias).font(m.font(.body, .medium)).lineLimit(1).truncationMode(.middle).help(alias)
                 if accounts.isAgent(service) && count == 0 {
-                    Text(
-                        service.rooms.contains { $0.membership == "invite" && !$0.isDirect }
-                            ? "Invitation received"
-                            : service.rooms.contains(where: AgentAccess.isEligibleChannel)
-                                ? "Choose channels" : "Awaiting invitation")
+                    if service.rooms.contains(where: { $0.membership == "invite" && !$0.isDirect }) {
+                        Text("Invitation received")
+                    } else if service.rooms.contains(where: AgentAccess.isEligibleChannel) {
+                        Text("Choose channels")
+                    } else {
+                        Text(service.workspaces.isEmpty ? "Awaiting invitation" : "Join a channel")
+                    }
                 } else {
                     let label = accounts.isAgent(service) ? "Ready" : "Agent access"
                     Text(count == 1 ? "\(label) · 1 channel" : "\(label) · \(count) channels")

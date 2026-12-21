@@ -27,7 +27,7 @@ Choose **Accounts → Add Account** to sign in to another Matrix account. Switch
 
 For a new agent, click your avatar and choose **Accounts & Agents → Create Agent**. Enter the homeserver, username, display name and local CLI identity (for example, `claude-agent`). Slatrix saves the generated password in Keychain. If the server requires approval, use **Copy ID** to send the Matrix ID to your admin. Click **Check Again** once they approve it.
 
-Open the agent in **Accounts & Agents** to accept invitations. For an existing account, turn on agent access and choose an identity. Give the agent **Read only** or **Read & send** in each channel it needs, then click **Copy Setup Prompt**. Your active chat and sender stay the same.
+Open the agent in **Accounts & Agents** to accept invitations or use **Join Channel** with a channel address. For an existing account, turn on agent access and choose an identity. Give the agent **Read only** or **Read & send** in each channel it needs, then click **Copy Setup Prompt**. Your active chat and sender stay the same.
 
 To see who can use one channel, open **⋯ → Agent Access** in its header. Both views show the same permissions. Changes apply immediately.
 

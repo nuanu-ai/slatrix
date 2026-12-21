@@ -1929,9 +1929,12 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let value = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
         guard let url = URLComponents(string: value), let host = url.host, !host.isEmpty,
-            url.scheme == "https" || (_isDebugAssertConfiguration() && url.scheme == "http" && host == "127.0.0.1"),
             url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
         else { throw MatrixServiceError.invalidHomeserver }
+        #if DEBUG
+        if url.scheme == "http", host == "127.0.0.1" { return value }
+        #endif
+        guard url.scheme == "https" else { throw MatrixServiceError.invalidHomeserver }
         return value.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
@@ -1967,7 +1970,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 versionBuilder: .discoverNative)
     }
 
-    func login(homeserver: String, username: String, password: String, expectedID: String? = nil) async throws {
+    func login(homeserver: String, username: String, password: String, acceptUser: (String) -> Bool = { _ in true })
+        async throws
+    {
         guard canChangeAuthentication else {
             throw MatrixServiceError.request(
                 sessionCleanupPending
@@ -1991,7 +1996,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password,
                 initialDeviceName: "Slatrix · macOS", deviceId: nil)
             let session = try newClient.session()
-            if let expectedID, expectedID != session.userId {
+            guard acceptUser(session.userId) else {
                 try? await newClient.logout()
                 throw MatrixServiceError.request("The server signed in a different account.")
             }

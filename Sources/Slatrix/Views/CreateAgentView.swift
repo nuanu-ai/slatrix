@@ -13,14 +13,10 @@ struct CreateAgentView: View {
 
     private enum Field: Hashable { case homeserver, username, displayName, alias }
 
-    init(ownerID: String, busy: Bool, submit: @escaping (AgentForm) -> Void) {
+    init(homeserver: String, busy: Bool, submit: @escaping (AgentForm) -> Void) {
         self.busy = busy
         self.submit = submit
-        let server =
-            ownerID.firstIndex(of: ":").map {
-                ownerID[ownerID.index(after: $0)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            } ?? ""
-        _homeserver = State(initialValue: server.isEmpty ? "" : "https://\(server)")
+        _homeserver = State(initialValue: homeserver)
     }
 
     private var alias: String { customAlias ?? username }
@@ -41,22 +37,21 @@ struct CreateAgentView: View {
 
     var body: some View {
         let aliasBinding = Binding(get: { alias }, set: { if $0 != alias { customAlias = $0 } })
-        let note = Text("Slatrix saves the password in Keychain.")
+        let note = Text("Slatrix generates and saves the password.")
             .font(m.font(.caption)).foregroundStyle(colors.textSecondary)
         let action = Button(action: send) {
-            Text("Create Agent").overlay(alignment: .leading) {
-                DelayedProgress(active: busy).offset(x: -m.sp32)
-            }
+            Text("Create Agent")
         }.buttonStyle(.primary).disabled(!canSubmit)
+            .padding(.leading, m.sp24).overlay(alignment: .leading) { DelayedProgress(active: busy) }
 
         VStack(alignment: .leading, spacing: m.sp16) {
             field(
                 "Homeserver URL", prompt: "https://matrix.example.org", text: $homeserver,
                 focus: .homeserver, next: .username
             ).textContentType(.URL)
-            field("Username", prompt: "dmitry-claude", text: $username, focus: .username, next: .displayName)
+            field("Username", prompt: "alex-claude", text: $username, focus: .username, next: .displayName)
                 .textContentType(.username)
-            field("Display name", prompt: "Dmitry · Claude", text: $displayName, focus: .displayName, next: .alias)
+            field("Display name", prompt: "Alex · Claude", text: $displayName, focus: .displayName, next: .alias)
             field("Identity", prompt: "claude-agent", text: aliasBinding, focus: .alias, next: nil)
             Divider().overlay(colors.border)
             ViewThatFits(in: .horizontal) {

@@ -12,11 +12,20 @@ struct AgentForm: Codable {
 
 struct SavedAgent: Codable, Identifiable {
     enum Phase: String, Codable { case unconfirmed, approval, registered, configured }
-    var id: UUID
+    let id: UUID
+    var slot = UUID().uuidString
     let form: AgentForm
     let password: String
     var userID: String
     var phase: Phase
+
+    func accepts(_ id: String) -> Bool {
+        // With approval or a lost reply, the server hasn't told us its canonical domain yet.
+        switch phase {
+        case .unconfirmed, .approval: MatrixID.isUser(id) && MatrixID.localpart(id) == form.username
+        case .registered, .configured: userID == id
+        }
+    }
 }
 
 enum AgentRegistration {
