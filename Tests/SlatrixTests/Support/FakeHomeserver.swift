@@ -120,6 +120,21 @@ final class FakeHomeserver: @unchecked Sendable {
     private func respond(_ method: String, _ target: String, _ payload: Data) -> (Int, Any)? {
         let path = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
         let segments = path.split(separator: "/").map { $0.removingPercentEncoding ?? String($0) }
+        if method == "POST", path == "/_matrix/client/v3/register",
+            let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+            let password = body["password"] as? String, !password.isEmpty,
+            body["inhibit_login"] as? Bool == true, let auth = body["auth"] as? [String: String],
+            auth["type"] == "m.login.dummy", let username = body["username"] as? String
+        {
+            switch username {
+            case "waiting": return (403, ["errcode": "ORG.MATRIX.MSC3866_USER_AWAITING_APPROVAL"])
+            case "taken": return (400, ["errcode": "M_USER_IN_USE"])
+            case "interrupted": return (502, [:])
+            default:
+                if auth["session"] == "challenge" { return (200, ["user_id": "@me:localhost"]) }
+                return (401, ["flows": [["stages": ["m.login.dummy"]]], "session": "challenge"])
+            }
+        }
         if path == "/_matrix/client/versions" { return (200, ["versions": ["v1.11"]]) }
         if path.hasSuffix("/sync") {
             syncCount += 1

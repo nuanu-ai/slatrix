@@ -11,6 +11,10 @@ struct AccountSettings<CurrentActions: View>: View {
     @Environment(\.metrics) private var m
     @ThemeColors private var colors
 
+    @State private var creating = false
+    @State private var forgetting: SavedAgent?
+    @State private var joining: String?
+
     var body: some View {
         VStack(alignment: .leading, spacing: m.sp16) {
             if let selected {
@@ -20,6 +24,7 @@ struct AccountSettings<CurrentActions: View>: View {
                         profile(user, service: selected)
                         if selected === accounts.current { active }
                     }
+                    if accounts.isAgent(selected) { invitation(selected, id: user.id) }
                     if let store = selected.agentStoreID {
                         let access = accounts.access(for: selected)
                         AgentAccessView(
@@ -42,12 +47,22 @@ struct AccountSettings<CurrentActions: View>: View {
             } else if let roomID {
                 back("All accounts") { self.roomID = nil }
                 channel(roomID)
+            } else if creating {
+                back("Accounts") { creating = false }.disabled(accounts.creatingAgent)
+                Text("Create Agent").font(m.font(.title3, .semibold))
+                CreateAgentView(ownerID: accounts.current.user?.id ?? "", busy: accounts.creatingAgent) { form in
+                    run { try await accounts.createAgent(form) }
+                }.disabled(accounts.creatingAgent)
             } else {
-                HStack {
-                    Text("Accounts").font(m.font(.title3, .semibold))
-                    Spacer()
-                    Button(action: onAdd) { Label("Add Account…", systemImage: "plus") }.buttonStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Text("Accounts").font(m.font(.title3, .semibold))
+                        Spacer()
+                        actions.fixedSize()
+                    }
+                    actions
                 }
+                ForEach(accounts.pendingAgents) { agent in pending(agent) }
                 let signedIn = accounts.services.filter { $0.user != nil }
                 group {
                     ForEach(signedIn, id: \.notificationSessionID) { service in
@@ -67,6 +82,116 @@ struct AccountSettings<CurrentActions: View>: View {
                 }
             }
         }.font(m.font(.body)).foregroundStyle(colors.textPrimary)
+            .modal(item: $forgetting) { agent in
+                ConfirmModal(
+                    title: "Forget the password for \(agent.userID)?",
+                    message: "The server account will remain. You may lose access to it.",
+                    action: "Forget Password",
+                    onConfirm: {
+                        forgetting = nil
+                        do { try accounts.forgetAgent(agent.id) } catch { self.error = MatrixService.safeError(error) }
+                    }, onCancel: { forgetting = nil })
+            }
+    }
+
+    private func run(_ operation: @escaping @MainActor () async throws -> MatrixService?) {
+        error = nil
+        let previous = Set(accounts.pendingAgents.map(\.id))
+        Task {
+            do {
+                selected = try await operation()
+                creating = false
+            } catch {
+                if accounts.pendingAgents.contains(where: { !previous.contains($0.id) }) { creating = false }
+                self.error = MatrixService.safeError(error)
+            }
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: m.sp12) {
+            Button(action: onAdd) { Label("Add Account…", systemImage: "plus") }.buttonStyle(.secondary)
+            Button("Create Agent…") {
+                error = nil
+                creating = true
+            }.buttonStyle(.secondary)
+        }.disabled(accounts.creatingAgent)
+    }
+
+    private func copyID(_ id: String) -> some View {
+        Button("Copy ID") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(id, forType: .string)
+        }.buttonStyle(.textLink).help(id)
+    }
+
+    private func pending(_ agent: SavedAgent) -> some View {
+        group {
+            VStack(alignment: .leading, spacing: m.sp8) {
+                HStack {
+                    Text(agent.form.displayName).font(m.font(.body, .semibold))
+                    Spacer()
+                    Menu {
+                        if agent.phase == .unconfirmed {
+                            Button("Retry Registration") {
+                                run { try await accounts.resumeAgent(agent.id, retryRegistration: true) }
+                            }
+                        }
+                        Button("Forget Password…", role: .destructive) { forgetting = agent }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                    .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("More actions")
+                }
+                HStack {
+                    Text(agent.userID).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
+                    copyID(agent.userID)
+                }
+                HStack {
+                    switch agent.phase {
+                    case .approval: Text("Awaiting approval · Send this ID to your admin.")
+                    case .unconfirmed: Text("Registration unconfirmed")
+                    case .registered: Text("Finish account setup")
+                    case .configured: Text("Signed out")
+                    }
+                    Spacer()
+                    Button(agent.phase == .approval ? "Check Again" : "Sign In") {
+                        run { try await accounts.resumeAgent(agent.id) }
+                    }.buttonStyle(.secondary)
+                }
+            }.padding(m.sp12).foregroundStyle(colors.textSecondary)
+        }.disabled(accounts.creatingAgent)
+    }
+
+    private func invitation(_ service: MatrixService, id: String) -> some View {
+        let invitations = service.rooms.filter { $0.membership == "invite" && !$0.isDirect }
+        return VStack(alignment: .leading, spacing: m.sp8) {
+            if invitations.isEmpty && !service.rooms.contains(where: AgentAccess.isEligibleChannel) {
+                HStack {
+                    Text(
+                        service.rooms.contains { $0.isSpace && $0.membership == "join" }
+                            ? "Switch to this account to join channels."
+                            : "Awaiting invitation · Invite this ID to your workspace.")
+                    Spacer()
+                    copyID(id)
+                }
+            }
+            ForEach(invitations, id: \.id) { room in
+                HStack {
+                    Text(room.writtenName)
+                    Spacer()
+                    Button("Join") {
+                        joining = room.id
+                        Task {
+                            defer { joining = nil }
+                            do { _ = try await service.acceptInvitation(room.id) } catch {
+                                self.error = MatrixService.safeError(error)
+                            }
+                        }
+                    }.buttonStyle(.secondary).disabled(joining != nil)
+                }
+            }
+        }
     }
 
     private func back(_ title: String, action: @escaping () -> Void) -> some View {
@@ -103,9 +228,20 @@ struct AccountSettings<CurrentActions: View>: View {
                 let access = accounts.access(for: service)
                 let count = service.rooms.lazy.filter { access.permission(for: $0) != .off }.count
                 Text(alias).font(m.font(.body, .medium)).lineLimit(1).truncationMode(.middle).help(alias)
-                Text(count == 1 ? "Agent access · 1 channel" : "Agent access · \(count) channels")
+                if accounts.isAgent(service) && count == 0 {
+                    Text(
+                        service.rooms.contains { $0.membership == "invite" && !$0.isDirect }
+                            ? "Invitation received"
+                            : service.rooms.contains(where: AgentAccess.isEligibleChannel)
+                                ? "Choose channels" : "Awaiting invitation")
+                } else {
+                    let label = accounts.isAgent(service) ? "Ready" : "Agent access"
+                    Text(count == 1 ? "\(label) · 1 channel" : "\(label) · \(count) channels")
+                }
             } else {
-                Text(service.agentStoreID == nil ? "Agent access unavailable" : "Agent access off")
+                Text(
+                    service.agentStoreID == nil
+                        ? "Agent access unavailable" : accounts.isAgent(service) ? "Disabled" : "Agent access off")
             }
         }.font(m.font(.caption)).foregroundStyle(colors.textSecondary)
     }

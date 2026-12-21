@@ -1928,7 +1928,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     static func validatedHomeserver(_ input: String) throws -> String {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let value = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
-        guard let url = URLComponents(string: value), url.scheme == "https", let host = url.host, !host.isEmpty,
+        guard let url = URLComponents(string: value), let host = url.host, !host.isEmpty,
+            url.scheme == "https" || (_isDebugAssertConfiguration() && url.scheme == "http" && host == "127.0.0.1"),
             url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
         else { throw MatrixServiceError.invalidHomeserver }
         return value.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -1966,7 +1967,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 versionBuilder: .discoverNative)
     }
 
-    func login(homeserver: String, username: String, password: String) async throws {
+    func login(homeserver: String, username: String, password: String, expectedID: String? = nil) async throws {
         guard canChangeAuthentication else {
             throw MatrixServiceError.request(
                 sessionCleanupPending
@@ -1990,6 +1991,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password,
                 initialDeviceName: "Slatrix · macOS", deviceId: nil)
             let session = try newClient.session()
+            if let expectedID, expectedID != session.userId {
+                try? await newClient.logout()
+                throw MatrixServiceError.request("The server signed in a different account.")
+            }
             let stored = StoredSession(
                 accessToken: session.accessToken, refreshToken: session.refreshToken, userId: session.userId,
                 deviceId: session.deviceId, homeserverUrl: session.homeserverUrl, oidcData: session.oauthData,
@@ -6570,6 +6575,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         if (error as? URLError)?.code == .timedOut { return Self.connectionErrorText }
         let raw = String(describing: error).lowercased()
+        if raw.contains("awaiting_approval") || raw.contains("awaiting approval") || raw.contains("not been approved") {
+            return "Still waiting for admin approval."
+        }
         if raw.contains("invalid username or password") { return "Wrong username or password." }
         if raw.contains("forbidden") { return "You don’t have permission to do that." }
         if raw.contains("unknown_token") || raw.contains("unknowntoken") || raw.contains("softlogout") {
