@@ -1347,9 +1347,21 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
     /// Only newly seen mentions count against the current summary. Old opened rows can predate it.
     @discardableResult
-    func markActivitySeen(_ seen: (ActivityItem) -> Bool) -> [ActivityItem] {
+    func markActivitySeen(fromReceipt: Bool = false, _ seen: (ActivityItem) -> Bool) -> [ActivityItem] {
         let opened = activity.markSeen(seen)
-        for (roomID, mentions) in Dictionary(grouping: opened.filter(\.hasMention), by: \.roomID) {
+        // A historical receipt can explain a decrease already reported by sync. Only the reader can
+        // acknowledge an item whose contribution to today's room count is unknown.
+        let counted = opened.filter { item in
+            guard item.hasMention else { return false }
+            if fromReceipt && activity.isBackfill(item.id) { return false }
+            guard var drop = syncedMentionDrops[item.roomID], drop.candidates.remove(item.id) != nil else {
+                return true
+            }
+            drop.count -= 1
+            syncedMentionDrops[item.roomID] = drop.count > 0 && !drop.candidates.isEmpty ? drop : nil
+            return !fromReceipt
+        }
+        for (roomID, mentions) in Dictionary(grouping: counted, by: \.roomID) {
             guard let index = rooms.firstIndex(where: { $0.id == roomID && $0.mentions > 0 }) else { continue }
             let room = rooms[index]
             let unseen = activity.items.count { $0.roomID == roomID && $0.hasMention && !$0.opened }
@@ -1381,12 +1393,16 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         displayedRooms[index].mentions = count
     }
 
+    /// Each decrease can account for at most that many subsequent receipts, and only for pending events.
+    @ObservationIgnored private var syncedMentionDrops: [String: (count: Int, candidates: Set<String>)] = [:]
+
     private func withdrawReadRooms(from previous: [ChatRoom], to current: [ChatRoom]) {
         guard client != nil, connectionStopTask == nil, !previous.isEmpty else { return }
         let currentByID = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var cleared = Set<String>()
         var resolvedInvites = Set<String>()
         var clearedMentions = Set<String>()
+        var reducedMentions: [String: Int] = [:]
         var decreased = Set<String>()
         for old in previous {
             let now = currentByID[old.id]
@@ -1400,14 +1416,26 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 cleared.insert(old.id)
                 resolvedInvites.insert(old.id)
             }
-            if old.membership == "join", old.mentions > 0, now?.membership == "join", now?.mentions == 0 {
-                clearedMentions.insert(old.id)
+            if old.membership == "join", let now, now.membership == "join", now.mentions < old.mentions {
+                reducedMentions[old.id] = old.mentions - now.mentions
+                if now.mentions == 0 { clearedMentions.insert(old.id) }
             }
             if old.membership == "join", let now, now.membership == "join",
                 now.unread < old.unread || now.unreadMessages < old.unreadMessages || now.mentions < old.mentions
                     || now.fullyReadEventID != old.fullyReadEventID || (old.isMarkedUnread && !now.isMarkedUnread)
             {
                 decreased.insert(old.id)
+            }
+        }
+        if !reducedMentions.isEmpty {
+            let pending = Dictionary(
+                grouping: activity.items.filter { $0.hasMention && !$0.opened && !activity.isBackfill($0.id) },
+                by: \.roomID)
+            syncedMentionDrops = syncedMentionDrops.filter { pending[$0.key] != nil }
+            for (roomID, decrease) in reducedMentions {
+                guard let items = pending[roomID] else { continue }
+                let count = decrease + (syncedMentionDrops[roomID]?.count ?? 0)
+                syncedMentionDrops[roomID] = (min(count, items.count), Set(items.map(\.id)))
             }
         }
         // Permanently mark non-thread items read (bounded by the room's latest event when known) so a later message
@@ -2277,6 +2305,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         queuedMarkAllThreadsPlans = []
         participatedThreadKeys = []
         acknowledgedRooms = [:]
+        syncedMentionDrops = [:]
         locallyMarkedUnreadRooms = []
         activity.clear()
         roomSubscriptions.attach(nil)
@@ -6664,16 +6693,17 @@ extension MatrixService {
                 if !result.seenIDs.isEmpty {
                     let seenIDs = result.seenIDs
                     let withdrawKeys = result.withdrawKeys
-                    let openedNow = self.markActivitySeen { seenIDs.contains($0.id) }
+                    let openedNow = self.markActivitySeen(fromReceipt: true) { seenIDs.contains($0.id) }
                     let replies = Dictionary(grouping: openedNow.filter { $0.threadRootID != nil }, by: \.roomID)
                     for (roomID, items) in replies {
-                        let roots = items.compactMap { item -> (String, Date, String?)? in
-                            guard let rootID = item.threadRootID else { return nil }
+                        var roots: [(rootID: String, cutoff: Date, eventID: String?)] = []
+                        for item in items {
+                            guard let rootID = item.threadRootID else { continue }
                             let eventID = item.receiptEventID ?? item.eventID
                             self.threadFeed.markThreadRead(
                                 roomID: roomID, rootID: rootID, eventID: eventID,
                                 acknowledgedAt: item.timestamp, deferPublish: true)
-                            return (rootID, item.timestamp, eventID)
+                            roots.append((rootID, item.timestamp, eventID))
                         }
                         self.markLocalThreadRootsRead(roomID: roomID, roots: roots, clearVisibleRoots: true)
                     }
@@ -7010,28 +7040,30 @@ extension MatrixService {
         if let item = known() { return item }
         let session = sessionGeneration
         guard let client, !isPreview,
-            let entries = await Self.fetchServerNotifications(client: client, knownIDs: [], highlightsOnly: true),
+            let entries = await Self.fetchServerNotifications(
+                client: client, knownIDs: activity.knownHighlights, highlightRoom: roomID),
             session == sessionGeneration, !Task.isCancelled,
             rooms.contains(where: { $0.id == roomID && $0.membership == "join" && $0.mentions > 0 })
         else { return nil }
-        await ingestServerNotifications(entries.filter { $0.roomID == roomID && $0.hasHighlight })
+        await ingestServerNotifications(entries)
         return session == sessionGeneration && !Task.isCancelled ? known() : nil
     }
 
     private nonisolated static func fetchServerNotifications(
-        client: Client, knownIDs: Set<String>, highlightsOnly: Bool = false
+        client: Client, knownIDs: Set<String>, highlightRoom: String? = nil
     ) async -> [ServerNotificationEntry]? {
         guard let session = try? client.session(), var baseURL = URL(string: session.homeserverUrl) else { return nil }
         baseURL.append(path: "_matrix/client/v3/notifications")
-        // shortcut: caps offline backfill at 3 pages (150 notifications) so cold launch stays bounded.
-        let maxPages = 3
+        // Keep launch bounded. An explicit jump may need to look beyond the entire Activity window.
+        let maxPages = highlightRoom == nil ? 3 : 24
+        var tokens = Set<String>()
         var allEntries: [ServerNotificationEntry] = []
         var nextToken: String?
         for _ in 0..<maxPages {
             guard !Task.isCancelled else { return nil }
             guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
             var query = [URLQueryItem(name: "limit", value: "50")]
-            if highlightsOnly { query.append(URLQueryItem(name: "only", value: "highlight")) }
+            if highlightRoom != nil { query.append(URLQueryItem(name: "only", value: "highlight")) }
             if let nextToken { query.append(URLQueryItem(name: "from", value: nextToken)) }
             components.queryItems = query
             guard let targetURL = components.url else { return nil }
@@ -7043,13 +7075,23 @@ extension MatrixService {
                 (response as? HTTPURLResponse)?.statusCode == 200
             else { return allEntries.isEmpty ? nil : allEntries }
             let page = ActivityService.parseServerNotificationsPage(data)
-            allEntries.append(contentsOf: page.entries)
+            if let highlightRoom {
+                let candidates = page.entries.filter {
+                    $0.roomID == highlightRoom && $0.hasHighlight
+                        && !knownIDs.contains(ActivityService.key(roomID: $0.roomID, eventID: $0.eventID))
+                }
+                if !candidates.isEmpty { return candidates }
+            } else {
+                allEntries.append(contentsOf: page.entries)
+            }
             let allPageKnown =
-                !page.entries.isEmpty
+                highlightRoom == nil && !page.entries.isEmpty
                 && page.entries.allSatisfy {
                     knownIDs.contains(ActivityService.key(roomID: $0.roomID, eventID: $0.eventID))
                 }
-            guard let token = page.nextToken, page.hasRawItems, !allPageKnown else { break }
+            guard let token = page.nextToken, page.hasRawItems, !allPageKnown, tokens.insert(token).inserted else {
+                break
+            }
             nextToken = token
         }
         return allEntries

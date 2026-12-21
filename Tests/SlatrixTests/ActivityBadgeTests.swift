@@ -475,6 +475,103 @@ struct ActivityBadgeTests {
     }
 
     // capability: activity.badge
+    @Test("An old reply found during backfill cannot pay off a newer mention missing from Activity")
+    func historicalReceiptAndNewHighlight() async {
+        let room = FakeOpenRoom("!room-0", cached: [])
+        room.receipts = [
+            .thread(threadRootEventId: "$root"): UserReceipt(
+                eventId: "$old", receipt: Receipt(timestamp: 1_000))
+        ]
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        matrix.rooms = [
+            ChatRoom(
+                id: room.id(), name: "Project", mentions: 1,
+                latest: LatestMessage(body: "Newer", timestamp: Date(timeIntervalSince1970: 8), isOwn: false))
+        ]
+        await matrix.ingestServerNotifications([
+            ServerNotificationEntry(
+                eventID: "$old", roomID: room.id(), senderID: "@alice:example.org",
+                eventType: "m.room.message", timestampMs: 1_000, read: true, hasHighlight: true,
+                body: "Yesterday", threadRootID: "$root")
+        ])
+        #expect(matrix.activity.items.first?.opened == true)
+        #expect(matrix.rooms.first?.mentions == 1)
+    }
+
+    // capability: home.open-mention
+    @Test("The last unread mention can still open after it fell out of a busy Activity feed")
+    func recoverEvictedMention() async throws {
+        let room = FakeOpenRoom("!room-0", cached: [])
+        let messages: [[String: any Sendable]] = (0...ActivityService.maximumItems).reversed().map { index in
+            [
+                "event_id": "$reply-\(index)", "type": "m.room.message", "sender": "@alice:example.org",
+                "origin_server_ts": (index + 1) * 1000, "content": ["body": "Target", "msgtype": "m.text"],
+            ]
+        }
+        let indices = messages.indices
+        let server = try await FakeHomeserver(room: room.id(), messages: messages, highlightsRead: false)
+        defer { withExtendedLifetime(server) {} }
+        let client = FakeClient(rooms: [room])
+        client.homeserver = server.url
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: client, roomList: FakeRoomListService(), user: ChatUser(id: "@me:example.org", name: "Me"))
+        matrix.rooms = [ChatRoom(id: room.id(), name: "Project", mentions: indices.count)]
+        for index in indices {
+            var item = Self.reply(index, mention: true)
+            item.id = ActivityService.key(roomID: room.id(), eventID: "$reply-\(index)")
+            item.timestamp = Date(timeIntervalSince1970: Double(index + 1))
+            item.threadRootID = nil
+            matrix.activity.record(item)
+        }
+        matrix.markActivitySeen { $0.eventID != "$reply-0" }
+        try #require(matrix.rooms.first?.mentions == 1)
+        #expect(await matrix.unreadMention(in: room.id())?.eventID == "$reply-0")
+    }
+
+    // capability: activity.badge
+    @Test(
+        "A receipt following its room count cannot also clear an uncached mention in a different thread",
+        arguments: [1, 2])
+    func countsBeforeReceipt(covered: Int) async {
+        let room = FakeOpenRoom("!room-0", cached: [])
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        matrix.rooms = [ChatRoom(id: room.id(), name: "Project", mentions: covered + 1)]
+        for index in 0..<covered {
+            var item = Self.reply(index, mention: true)
+            let root = "$root-\(index)"
+            item.threadRootID = root
+            matrix.activity.record(item)
+            room.receipts[.thread(threadRootEventId: root)] = UserReceipt(
+                eventId: "$reply-\(index)", receipt: Receipt(timestamp: 1_000))
+        }
+        matrix.rooms = [ChatRoom(id: room.id(), name: "Project", mentions: covered)]
+        await matrix.reconcileActivityReceipts().value
+        #expect(matrix.activity.items.allSatisfy { $0.opened })
+        #expect(matrix.rooms.first?.mentions == 1)
+    }
+
+    // capability: activity.badge
+    @Test("Mark as read stays cleared through intermediate summaries")
+    func manualReadSettlesInStages() async throws {
+        let room = FakeOpenRoom("!room-0", cached: [])
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+        matrix.rooms = [ChatRoom(id: room.id(), name: "Project", unreadMessages: 3, mentions: 1)]
+        try await matrix.setMarkedUnread(room.id(), value: false)
+        matrix.rooms = [ChatRoom(id: room.id(), name: "Project", unreadMessages: 1, mentions: 1)]
+        #expect(UnreadBadge.combined(matrix.rooms) == .none)
+    }
+
+    // capability: activity.badge
     @Test("A newer thread mention arriving before the room list refreshes still counts")
     func mentionAfterLocalRead() async throws {
         let room = FakeOpenRoom("!room-0", cached: [])

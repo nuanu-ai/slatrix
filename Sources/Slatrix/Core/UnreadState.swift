@@ -27,16 +27,17 @@ struct RoomAcknowledgement {
     mutating func apply(to room: inout ChatRoom) -> Bool {
         guard room.membership == "join" else { return false }
         let synced = RoomUnreadSnapshot(room)
+        guard synced.latest == snapshot.latest, !synced.marked || snapshot.marked,
+            synced.unread <= snapshot.unread, synced.messages <= snapshot.messages,
+            synced.mentions <= snapshot.mentions
+        else { return false }
         if wholeRoom {
-            guard snapshot == synced else { return false }
+            guard room.hasUnread || room.mentions > 0 else { return false }
             room.clearUnread()
-        } else {
-            guard synced.latest == snapshot.latest, synced.marked == snapshot.marked,
-                synced.unread <= snapshot.unread, synced.messages <= snapshot.messages,
-                synced.mentions <= snapshot.mentions, synced.mentions > remainingMentions
-            else { return false }
-            snapshot = synced
+        } else if synced.mentions <= remainingMentions {
+            return false
         }
+        snapshot = synced
         room.mentions = remainingMentions
         return true
     }
