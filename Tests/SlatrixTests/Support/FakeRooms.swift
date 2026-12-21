@@ -126,6 +126,7 @@ final class FakeClient: Client, @unchecked Sendable {
         return roomList
     }
     override func getRoom(roomId: String) throws -> Room? { roomList.first { $0.id() == roomId } }
+    override func userId() throws -> String { "@me:example.org" }
     override func spaceService() async -> SpaceService { spaces }
     override func addRecentEmoji(emoji: String) async throws {}
     /// Coming back to the app asks for your profile; the server doesn't answer.

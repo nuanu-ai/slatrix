@@ -218,6 +218,12 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     }
     required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
     override func id() -> String { identifier }
+    override func isSpace() -> Bool { false }
+    override func roomInfo() async throws -> RoomInfo {
+        var info = SlatrixTests.roomInfo(id: identifier)
+        info.creators = ["@me:example.org"]
+        return info
+    }
     /// Joined unless the test invites you.
     var joined = true
     let markedReceipts = Recorder<ReceiptType>()

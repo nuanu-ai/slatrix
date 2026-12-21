@@ -72,7 +72,11 @@ struct SlatrixApp: App {
             .environmentObject(appearance)
             .environment(\.metrics, metrics)
             .preferredColorScheme(appearance.preferredColorScheme)
-            .background(WindowConfiguration(background: NSColor(appearance.colors.canvas).withAlphaComponent(1)))
+            .background(
+                WindowConfiguration(background: NSColor(appearance.colors.canvas).withAlphaComponent(1)) { openWindow in
+                    appDelegate.presentMainWindow = { openWindow(id: "main") }
+                }
+            )
             .frame(
                 minWidth: minimumSize.width, minHeight: minimumSize.height)
         }
@@ -198,6 +202,8 @@ private struct RightPaneMenuItem: View {
 }
 
 @MainActor final class SlatrixAppDelegate: NSObject, NSApplicationDelegate {
+    var presentMainWindow: (() -> Void)?
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         _ = PlatformIntegration.shared
         _ = AppUpdater.shared
@@ -206,6 +212,11 @@ private struct RightPaneMenuItem: View {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { Self.route($0) }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+    }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.last(where: { $0.scheme?.lowercased() == "matrix" }) else { return }
+        PlatformIntegration.shared.receiveMatrixLink(url)
+        presentMainWindow?()
     }
     /// Keys a menu item cannot hold. Returns nil for a key it handled.
     private static func route(_ event: NSEvent) -> NSEvent? {

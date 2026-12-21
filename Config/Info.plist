@@ -9,6 +9,14 @@
     <key>CFBundleName</key><string>Slatrix</string>
     <key>CFBundleDisplayName</key><string>Slatrix</string>
     <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>CFBundleURLName</key><string>ai.nuanu.slatrix.matrix</string>
+            <key>CFBundleURLSchemes</key><array><string>matrix</string></array>
+        </dict>
+    </array>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>0.1.0</string>
     <key>CFBundleIconFile</key><string>Slatrix</string>

@@ -51,6 +51,33 @@ struct ThreadPaneHostedTests {
         return rows
     }
 
+    // capability: message.open-native-matrix-link
+    @Test("A Matrix link received before the window opens jumps to the exact reply in its thread")
+    func externalLinkOpensThreadReply() async throws {
+        let link = try #require(URL(string: "matrix:roomid/switch2:example.org/e/external-reply"))
+        let delegate: NSApplicationDelegate = SlatrixAppDelegate()
+        defer { _ = PlatformIntegration.shared.takeMatrixLink() }
+        delegate.application?(NSApplication.shared, open: [link])
+        let harness = try Harness()
+        defer { harness.close() }
+        let workspace = Workspace(id: "!links:example.org", name: "Links")
+        harness.matrix.workspaces = [workspace]
+        for index in harness.matrix.rooms.indices { harness.matrix.rooms[index].spaceIDs = [workspace.id] }
+        let room = harness.rooms[2]
+        let root = "$s2-39"
+        room.threadRoots["$external-reply"] = root
+        room.threadItems = [FakeTimelineItem(textEvent("$external-reply", body: "Linked reply"))]
+        room.threadStartReached = true
+        room.pageGate.release()
+        #expect(
+            await eventually {
+                harness.matrix.threadOpening?.rootID == root
+                    && threadRows(harness)["$external-reply"] != nil
+            },
+            "Room \(harness.matrix.selectedRoomID ?? "none"), thread \(harness.matrix.threadOpening?.rootID ?? "none"), error \(harness.matrix.errorMessage ?? "none")"
+        )
+    }
+
     @Test("A thread's failed page shows beside the conversation without moving the thread's rows")
     func failureMovesNothing() async throws {
         let harness = try Harness()

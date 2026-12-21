@@ -93,9 +93,8 @@ struct TimelineMessageEntry: Hashable {
     var onReact: (MessageActionTarget, String) -> Void = { _, _ in }
     var onRetrySend: (ChatMessage) -> Void = { _ in }
     var onCancelSend: (ChatMessage) -> Void = { _ in }
-    var onCopyLink: (MessagePermalinkTarget) -> Void = { _ in }
-    /// Whether a link to this event is being copied.
-    var isCopyingLink: (String) -> Bool = { _ in false }
+    var onCopyLink: (MessagePermalinkTarget, MessagePermalinkFormat) -> Void = { _, _ in }
+    var copyingLinkFormat: (String) -> MessagePermalinkFormat? = { _ in nil }
     /// Opens the emoji picker for a reaction.
     var onPickEmoji: (EmojiPick) -> Void = { _ in }
     /// A displayed row whose height no longer matches its measurement, after state of its own changed.

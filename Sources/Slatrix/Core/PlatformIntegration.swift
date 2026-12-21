@@ -7,10 +7,21 @@ extension Notification.Name {
     static let menuAction = Notification.Name("ai.nuanu.slatrix.menuAction")
 }
 
+@MainActor extension NSPasteboard {
+    func writeDirectMatrixLink(_ link: String) {
+        let href = link.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
+        clearContents()
+        setString(link, forType: .string)
+        setString("<a href=\"\(href)\">Matrix message</a>", forType: .html)
+    }
+}
+
 @MainActor
 final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = PlatformIntegration()
     @Published private(set) var pendingNotification: MatrixNotificationTarget?
+    @Published private(set) var incomingMatrixLink: URL?
+    private(set) var latestMessageLinkCopy: UUID?
     private var notificationAccountConfigured = false
     weak var accounts: Accounts?
 
@@ -105,6 +116,23 @@ final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationC
         if pendingNotification == target { pendingNotification = nil }
     }
 
+    func beginMessageLinkCopy() -> UUID {
+        let id = UUID()
+        latestMessageLinkCopy = id
+        return id
+    }
+
+    func receiveMatrixLink(_ url: URL) {
+        pendingNotification = nil
+        incomingMatrixLink = url
+    }
+
+    func takeMatrixLink() -> URL? {
+        guard let url = incomingMatrixLink else { return nil }
+        incomingMatrixLink = nil
+        return url
+    }
+
     func setBadge(_ count: Int) {
         let count = max(0, count)
         NSApp.dockTile.badgeLabel = count > 0 ? (count > 999 ? "999+" : String(count)) : nil
@@ -164,6 +192,7 @@ final class PlatformIntegration: NSObject, ObservableObject, UNUserNotificationC
     /// A notification clicked: the window opens its message once it can, if it is the account's.
     func open(_ target: MatrixNotificationTarget) {
         guard !notificationAccountConfigured || signedIn(target.accountID) else { return }
+        incomingMatrixLink = nil
         pendingNotification = target
     }
 }
