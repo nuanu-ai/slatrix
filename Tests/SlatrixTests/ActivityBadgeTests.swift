@@ -502,6 +502,38 @@ struct ActivityBadgeTests {
     }
 
     // capability: home.open-mention
+    @Test("A full page of unusable highlights cannot hide a mention from another channel beyond that page")
+    func pagePastUnusableHighlights() async throws {
+        let room = FakeOpenRoom("!room-0", cached: [])
+        let messages: [[String: any Sendable]] = (0...50).map { index in
+            [
+                "event_id": "$reply-\(index)", "type": "m.room.message",
+                "sender": index == 50 ? "@alice:example.org" : "@me:example.org",
+                "origin_server_ts": (51 - index) * 1000, "content": ["body": "Target", "msgtype": "m.text"],
+            ]
+        }
+        let server = try await FakeHomeserver(room: room.id(), messages: messages, highlightsRead: false)
+        defer { withExtendedLifetime(server) {} }
+        let client = FakeClient(rooms: [room])
+        client.homeserver = server.url
+        let matrix = MatrixService.scratch()
+        matrix.configureRoomOpenForChecks(
+            client: client, roomList: FakeRoomListService(), user: ChatUser(id: "@me:example.org", name: "Me"))
+        matrix.rooms = [ChatRoom(id: room.id(), name: "Project", mentions: 1)]
+        let target = Self.reply(50, mention: true)
+        var old = target
+        old.id = ActivityService.key(roomID: room.id(), eventID: "$reply-50")
+        matrix.activity.record(old)
+        for index in 0..<ActivityService.maximumItems {
+            var newer = Self.reply(index, mention: true)
+            newer.roomID = "!other"
+            newer.timestamp = Date(timeIntervalSince1970: 100)
+            matrix.activity.record(newer)
+        }
+        #expect(await matrix.unreadMention(in: room.id())?.eventID == "$reply-50")
+    }
+
+    // capability: home.open-mention
     @Test("The last unread mention can still open after it fell out of a busy Activity feed")
     func recoverEvictedMention() async throws {
         let room = FakeOpenRoom("!room-0", cached: [])
@@ -535,14 +567,16 @@ struct ActivityBadgeTests {
     // capability: activity.badge
     @Test(
         "A receipt following its room count cannot also clear an uncached mention in a different thread",
-        arguments: [1, 2])
-    func countsBeforeReceipt(covered: Int) async {
+        arguments: [1, 2], [false, true])
+    func countsBeforeReceipt(covered: Int, delayed: Bool) async {
         let room = FakeOpenRoom("!room-0", cached: [])
         let matrix = MatrixService.scratch()
         matrix.configureRoomOpenForChecks(
             client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
             user: ChatUser(id: "@me:example.org", name: "Me"))
         matrix.rooms = [ChatRoom(id: room.id(), name: "Project", mentions: covered + 1)]
+        let reduced = ChatRoom(id: room.id(), name: "Project", mentions: covered)
+        if delayed { matrix.rooms = [reduced] }
         for index in 0..<covered {
             var item = Self.reply(index, mention: true)
             let root = "$root-\(index)"
@@ -551,7 +585,7 @@ struct ActivityBadgeTests {
             room.receipts[.thread(threadRootEventId: root)] = UserReceipt(
                 eventId: "$reply-\(index)", receipt: Receipt(timestamp: 1_000))
         }
-        matrix.rooms = [ChatRoom(id: room.id(), name: "Project", mentions: covered)]
+        if !delayed { matrix.rooms = [reduced] }
         await matrix.reconcileActivityReceipts().value
         #expect(matrix.activity.items.allSatisfy { $0.opened })
         #expect(matrix.rooms.first?.mentions == 1)

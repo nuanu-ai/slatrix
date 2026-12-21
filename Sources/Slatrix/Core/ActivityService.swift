@@ -205,7 +205,6 @@ struct ServerNotificationEntry: Equatable, Sendable {
     private var backfilledOnlyIDs = Set<String>()
     /// Delivery deduplication outlives the displayed rows. An evicted unread mention is still a jump target.
     private var evictedMentions = Set<String>()
-    var knownHighlights: Set<String> { seenIDs.subtracting(evictedMentions).union(removedIDs) }
 
     func isBackfill(_ id: String) -> Bool { backfilledOnlyIDs.contains(id) }
     static let maximumItems = 300
@@ -594,7 +593,10 @@ struct ServerNotificationEntry: Equatable, Sendable {
             {
                 items.remove(at: discard)
             } else {
-                let dropped = items.removeLast()
+                // If every row is unread, make room for the requested highlight and keep the
+                // displaced mention recoverable in turn.
+                let restoring = items.last?.id == item.id && item.hasMention && !item.opened
+                let dropped = items.remove(at: items.count - (restoring ? 2 : 1))
                 if dropped.hasMention && !dropped.opened { evictedMentions.insert(dropped.id) }
             }
         }
