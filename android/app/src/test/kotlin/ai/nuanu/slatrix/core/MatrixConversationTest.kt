@@ -1176,6 +1176,20 @@ class MatrixConversationTest {
         conversation.close()
     }
 
+    // capability: message.image
+    @Test fun anImageKeepsTheBlurredColorsItsEventGives() = runTest {
+        fun image(blurhash: String?) = TimelineItemContent.MsgLike(MsgLikeContent(MsgLikeKind.Message(MessageContent(
+            MessageType.Image(ImageMessageContent("photo.jpg", null, null, TestMediaSource("mxc://example.org/photo"),
+                ImageInfo(600u, 800u, "image/jpeg", 8_192u, null, null, blurhash, false))), "photo.jpg", false, null)), null, null, null))
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "photo.jpg", content = image("00TI:j")),
+            conversationItem("b", "\$b", "photo.jpg", content = image("<script>"))))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val messages = conversation.state.first { it.rows.messages.size == 2 }.rows.messages
+        assertEquals(listOf(BlurHash.decode("00TI:j"), null), messages.map { it.attachment?.blur })
+        assertNotNull(messages.first().attachment?.blur)
+        conversation.close()
+    }
+
     @Test fun stickerMessageMapsToInlineImageAttachment() = runTest {
         val source = TestMediaSource("mxc://example.org/sticker")
         val info = ImageInfo(128u, 128u, "image/webp", 8_192u, null, null, null, false)

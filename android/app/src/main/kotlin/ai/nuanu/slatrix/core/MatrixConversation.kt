@@ -1843,7 +1843,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             },
             replyTo = content.inReplyTo?.let { replyPreview(it, eventId) },
             repliedToThread = content.threadRoot == null && content.inReplyTo?.let { quotesOwnWords(event.sender, content.kind, it) } == true,
-        ).also { it.runs }
+        ).also { it.runs; it.attachment?.blur }
     }
 }
 
@@ -1887,7 +1887,8 @@ private fun shown(kind: MsgLikeKind): Shown = when (kind) {
             is MessageType.Image -> type.content.run { attached(caption ?: filename, html(formattedCaption), MessageAttachment(
                 MessageAttachment.Kind.Image, filename, info?.mimetype, info?.size?.long, info?.width?.int, info?.height?.int,
                 source, info?.thumbnailSource, info?.thumbnailInfo?.size?.long,
-                animated = info?.isAnimated == true || info?.mimetype?.equals("image/gif", ignoreCase = true) == true)) }
+                animated = info?.isAnimated == true || info?.mimetype?.equals("image/gif", ignoreCase = true) == true,
+                blurhash = info?.blurhash)) }
             is MessageType.Video -> type.content.run { attached(caption ?: filename, html(formattedCaption), MessageAttachment(
                 MessageAttachment.Kind.Video, filename, info?.mimetype, info?.size?.long, info?.width?.int, info?.height?.int,
                 source, info?.thumbnailSource, info?.thumbnailInfo?.size?.long, info?.duration?.toMillis())) }
