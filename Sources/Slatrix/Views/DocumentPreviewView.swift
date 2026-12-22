@@ -260,6 +260,7 @@ enum DocumentPreviewRenderer {
         if hasCodeBlock {
             MessageBlocks.padCodeBlocks(result, in: NSRange(location: 0, length: result.length), fontSize: fontSize)
         }
+        PillLayoutManager.makeRoom(result, in: NSRange(location: 0, length: result.length))
         return result
     }
 

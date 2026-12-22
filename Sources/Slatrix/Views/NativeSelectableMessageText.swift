@@ -18,8 +18,8 @@ extension NSAttributedString.Key {
 }
 
 /// Draws `.mentionPill` and `.codeSpan` runs as Slack's inline mentions and code: a rounded fill as tall as the font,
-/// whatever the line holds, around the letters and a little past them. It is only paint: no text moves for it. A
-/// mention that fits on the next line wraps there whole.
+/// whatever the line holds, around the letters and a little past them. The fill is only paint; `makeRoom` widens the
+/// spaces beside it. A mention that fits on the next line wraps there whole.
 class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     static let keys: [NSAttributedString.Key] = [.mentionPill, .codeSpan]
 
@@ -51,24 +51,45 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     /// How far a fill reaches past its letters into adjacent whitespace, scaled with the font so pills track zoom.
     static func padding(_ font: NSFont) -> CGFloat { font.pointSize * 0.20 }
 
-    /// Side padding adapts to what borders the pill: generous into whitespace or line edges, tight against adjacent
-    /// punctuation (`@Alexey:`), and halved before a neighboring pill so back-to-back pills never collide.
-    private static func sidePadding(at adjacentIndex: Int, direction: Int, storage: NSTextStorage, font: NSFont)
-        -> CGFloat
-    {
+    /// Widens each space in `range` that touches a pill, so the word or pill on its other side keeps a clear gap to
+    /// the fill. Only spaces carry the kerning, so no letter moves away from another, and the text stays as written.
+    static func makeRoom(_ text: NSMutableAttributedString, in range: NSRange) {
+        let string = text.string as NSString
+        let pillFont = { (index: Int) -> NSFont? in
+            guard index >= 0, index < string.length,
+                keys.contains(where: { text.attribute($0, at: index, effectiveRange: nil) != nil })
+            else { return nil }
+            return text.attribute(.font, at: index, effectiveRange: nil) as? NSFont
+        }
+        var search = range
+        while search.length > 0 {
+            let space = string.range(of: " ", options: .literal, range: search)
+            guard space.location != NSNotFound else { return }
+            let index = space.location
+            search = NSRange(location: index + 1, length: NSMaxRange(range) - index - 1)
+            guard pillFont(index) == nil else { continue }
+            let fills = [pillFont(index - 1), pillFont(index + 1)].compactMap { $0 }
+            let current = text.attribute(.kern, at: index, effectiveRange: nil) as? CGFloat
+            guard !fills.isEmpty, let font = text.attribute(.font, at: index, effectiveRange: nil) as? NSFont else {
+                // The composer's space, whose pill went.
+                if let current, current > 0 { text.removeAttribute(.kern, range: space) }
+                continue
+            }
+            let width = (" " as NSString).size(withAttributes: [.font: font]).width
+            let kern = max(0, font.pointSize * 3 / 14 + fills.reduce(0) { $0 + padding($1) } - width)
+            // An unchanged space must not count as edited, or the caret jumps to its end.
+            if current != kern { text.addAttribute(.kern, value: kern, range: space) }
+        }
+    }
+
+    /// Side padding adapts to what borders the pill: generous into whitespace or line edges, and tight against adjacent
+    /// punctuation (`@Alexey:`).
+    private static func sidePadding(at adjacentIndex: Int, storage: NSTextStorage, font: NSFont) -> CGFloat {
         guard adjacentIndex >= 0, adjacentIndex < storage.length else { return font.pointSize * 0.24 }
         let text = storage.string as NSString
         let ch = text.character(at: adjacentIndex)
         if ch == 0x0A || ch == 0x0D { return font.pointSize * 0.24 }
-        if ch == 0x20 || ch == 0x09 {
-            let beyond = adjacentIndex + direction
-            if beyond >= 0, beyond < storage.length,
-                Self.keys.contains(where: { storage.attribute($0, at: beyond, effectiveRange: nil) != nil })
-            {
-                return font.pointSize * 0.11
-            }
-            return Self.padding(font)
-        }
+        if ch == 0x20 || ch == 0x09 { return Self.padding(font) }
         return font.pointSize * 0.08
     }
 
@@ -105,8 +126,8 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                         withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
                     ) { rect, _ in box = box.union(rect) }
                     guard !box.isNull else { continue }
-                    let leading = Self.sidePadding(at: words.location - 1, direction: -1, storage: storage, font: font)
-                    let trailing = Self.sidePadding(at: NSMaxRange(words), direction: 1, storage: storage, font: font)
+                    let leading = Self.sidePadding(at: words.location - 1, storage: storage, font: font)
+                    let trailing = Self.sidePadding(at: NSMaxRange(words), storage: storage, font: font)
                     let startGlyph = glyphIndexForCharacter(at: words.location)
                     let endGlyph = glyphIndexForCharacter(at: NSMaxRange(words) - 1)
                     let isRTL: Bool =
@@ -270,7 +291,11 @@ struct NativeSelectableMessageText: NSViewRepresentable {
                 prefixLength = prefix.length
                 attributed.insert(prefix, at: 0)
             }
-            if let suffix { attributed.append(suffix) }
+            if let suffix {
+                attributed.append(suffix)
+                PillLayoutManager.makeRoom(
+                    attributed, in: NSRange(location: attributed.length - suffix.length, length: suffix.length))
+            }
             let oldText = view.string as NSString
             let oldPrefix = min(view.senderPrefixLength, oldText.length)
             let newText = attributed.string as NSString
@@ -400,6 +425,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         var paragraph = NSParagraphStyle()
         var lineStart = true
         var hasCodeBlock = false
+        var hasPill = false
         var hasParagraphBreak = false
         for run in runs {
             let base = run.block.heading > 0 ? MessageBlocks.headingSize(run.block.heading, fontSize) : fontSize
@@ -432,6 +458,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
                 hasCodeBlock = true
                 attributes[.codeBlock] = textColor.withAlphaComponent(0.04)
             } else if run.style.contains(.code) {
+                hasPill = true
                 attributes[.codeSpan] = textColor.withAlphaComponent(0.055)
             }
             if run.block.quote > 0 { attributes[.quoteBar] = textColor.withAlphaComponent(0.18) }
@@ -443,6 +470,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
                 let own = mention == mentions.me || mention == "@room"
                 attributes[.foregroundColor] = own ? mentions.ownText : mentions.text
                 attributes[.underlineStyle] = nil
+                hasPill = true
                 attributes[.mentionPill] = own ? mentions.ownFill : mentions.fill
             }
             let style = { (marker: CGFloat) in
@@ -463,6 +491,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             }
             if lineStart { paragraph = style(0) }
             attributes[.paragraphStyle] = paragraph
+            if run.endsParagraph { attributes[.paragraphEnd] = true }
             // The run's later lines are lines of their own, which never start with a marker.
             let text = run.text as NSString
             let firstBreak = text.range(of: "\n")
@@ -480,12 +509,13 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             }
             lineStart = run.text.hasSuffix("\n")
         }
-        if hasCodeBlock {
-            MessageBlocks.padCodeBlocks(result, in: NSRange(location: 0, length: result.length), fontSize: fontSize)
-        }
+        let all = NSRange(location: 0, length: result.length)
+        if hasCodeBlock { MessageBlocks.padCodeBlocks(result, in: all, fontSize: fontSize) }
         if hasParagraphBreak {
+            MessageBlocks.spaceLines(result, in: all, fontSize: fontSize)
             MessageBlocks.shrinkBlankLines(result, fontSize: fontSize)
         }
+        if hasPill { PillLayoutManager.makeRoom(result, in: all) }
         return result
     }
 
