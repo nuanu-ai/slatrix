@@ -3,6 +3,10 @@ package ai.nuanu.slatrix.core
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +21,8 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.CoroutineContext
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1571,12 +1577,14 @@ class MatrixConversationTest {
         assertTrue(conversation.goTo("\$old"))
         runCurrent()
         assertEquals(before.rows, conversation.state.value.rows)
+        assertEquals("It says what it is looking for", "\$old", conversation.state.value.finding)
         live.emit(listOf(TimelineDiff.PushBack(conversationItem("newer", "\$newer", "Just came"))))
         conversation.state.first { it.rows.messages.last().body == "Just came" }
         checkNotNull(room.aroundReady).complete(Unit)
         val there = conversation.state.first { it.focused }
         assertEquals(listOf("Earlier"), there.rows.messages.map { it.body })
         assertEquals("The rows and what to light up come together", "\$old" to before.jump + 1, there.highlight to there.jump)
+        assertNull(there.finding)
         assertTrue("Never empty or loading: $seen", seen.all { it.rows.isNotEmpty() && !it.loading && !it.preview })
 
         conversation.close()
@@ -1608,6 +1616,7 @@ class MatrixConversationTest {
         conversation.goTo("\$old")
         runCurrent()
         conversation.goTo("\$new")
+        assertNull("Nothing is being looked for any more", conversation.state.value.finding)
         checkNotNull(room.aroundReady).complete(Unit)
         advanceUntilIdle()
         assertEquals("\$new" to false, conversation.state.value.let { it.highlight to it.focused })
@@ -1615,13 +1624,40 @@ class MatrixConversationTest {
     }
 
     // capability: conversation.jump-to-message
-    @Test fun goingToTheNewestOrSendingGivesUpAJumpStillLoading() = runTest {
-        val message = ComposerMessage("On it", null, emptyList(), false)
+    @Test fun aJumpThatArrivesAsItStartsIsNoLongerLookedFor() = runBlocking {
+        val reader = Thread.currentThread()
+        val arrived = CountDownLatch(1)
+        val tapped = CountDownLatch(1)
+        var tapping = false
+        // Off this thread, which the tap holds until the message has arrived.
+        val work = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                Dispatchers.Default.dispatch(context, block)
+                if (tapping && Thread.currentThread() === reader) arrived.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val room = JumpRoom(ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest"))),
+            ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"))))
+        val scope = CoroutineScope(Job())
+        val conversation = MatrixConversation(scope, room, work = work)
+        conversation.state.first { !it.loading }
+        // Runs as the message arrives, and holds its load back from ending until the tap is done.
+        scope.launch(Dispatchers.Unconfined) { conversation.state.first { it.focused }; arrived.countDown(); tapped.await(5, TimeUnit.SECONDS) }
+        tapping = true
+        conversation.goTo("\$old")
+        tapping = false
+        tapped.countDown()
+        assertEquals("\$old" to null, conversation.state.value.let { it.highlight to it.finding })
+        conversation.close()
+        scope.cancel()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun goingToTheNewestOrSendingAFileGivesUpAJumpStillLoading() = runTest {
         val file: suspend () -> OutgoingAttachment = { OutgoingAttachment("/cache/a.txt", "a.txt", "text/plain", 1, null, null) }
         for ((what, act) in listOf<Pair<String, suspend (MatrixConversation) -> Unit>>("The newest" to { it.showNewest() },
-            "A message" to { it.send(message) }, "A file" to { it.sendAttachments(listOf(file)) })) {
+            "A file" to { it.sendAttachments(listOf(file)) })) {
             val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
-            live.sendResults.send(Result.success(object : SendHandle(NoHandle) {}))
             val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))).apply { aroundReady = CompletableDeferred() }
             val conversation = MatrixConversation(backgroundScope, room, work = work)
             conversation.state.first { !it.loading }
@@ -1718,9 +1754,11 @@ class MatrixConversationTest {
         val seen = mutableListOf<ConversationState>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { conversation.state.collect { seen += it } }
         assertTrue(conversation.goTo("\$r7"))
+        assertEquals("\$r7", conversation.state.value.finding)
         gate.complete(Unit)
         val there = conversation.state.first { it.highlight == "\$r7" }
         assertEquals(before.jump + 1, there.jump)
+        assertNull(there.finding)
         assertTrue("The replies on screen stay: $seen", seen.all { state -> !state.preview && state.rows.messages.any { it.eventId == "\$r9" } })
         conversation.goTo("\$gone")
         assertEquals("Couldn’t open this message.", conversation.state.first { it.notice != null }.notice)
@@ -2415,13 +2453,6 @@ class MatrixConversationTest {
         }
     }
 
-    private fun counted(body: String, replies: ULong) = TimelineItemContent.MsgLike(MsgLikeContent(
-        MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent(body, null)), body, false, null)), null, null,
-        object : ThreadSummary(NoHandle) {
-            override fun numReplies(): ULong = replies
-            override fun latestEvent(): EmbeddedEventDetails = EmbeddedEventDetails.Unavailable
-        }))
-
     /** A thread as the server's list of the room's threads has it. */
     private fun listed(root: String, replies: UInt) = ThreadListItem(ThreadListItemEvent(root, 1_700_000_000_000u, "@mira:example.org",
         ProfileDetails.Unavailable, false, null), null, replies)
@@ -2655,6 +2686,13 @@ internal val quotedParent = EmbeddedEventDetails.Ready(
     "@sam:example.org", ProfileDetails.Ready("Sam Okafor", false, null, null, null), 1_700_000_000_000u, EventOrTransactionId.EventId("\$p"))
 
 /** A reply, "Yes", with what the SDK holds of its parent. */
+internal fun counted(body: String, replies: ULong) = TimelineItemContent.MsgLike(MsgLikeContent(
+    MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent(body, null)), body, false, null)), null, null,
+    object : ThreadSummary(NoHandle) {
+        override fun numReplies(): ULong = replies
+        override fun latestEvent(): EmbeddedEventDetails = EmbeddedEventDetails.Unavailable
+    }))
+
 internal fun quoting(parent: EmbeddedEventDetails, id: String = "b", parentId: String = "\$p") = conversationItem(id, "\$$id", "Yes", content = TimelineItemContent.MsgLike(MsgLikeContent(
     MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Yes", null)), "Yes", false, null)),
     object : InReplyToDetails(NoHandle) {

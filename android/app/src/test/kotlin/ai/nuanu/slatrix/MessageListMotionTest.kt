@@ -380,7 +380,7 @@ class MessageListMotionTest {
     }
 
     private fun drag(by: Float) = list.performTouchInput { down(center); moveBy(Offset(0f, by / 2)); moveBy(Offset(0f, by / 2)) }
-    private val wayBack get() = compose.onAllNodes(hasContentDescription("Jump to recent messages")).fetchSemanticsNodes().isNotEmpty()
+    private val wayBack get() = compose.onAllNodes(hasContentDescription("jump to recent", substring = true, ignoreCase = true)).fetchSemanticsNodes().isNotEmpty()
 
     @Test fun aReaderWhoDragsAwayAsAMessageRidesInIsLeftThere() {
         show((1..60).map { say(it) })

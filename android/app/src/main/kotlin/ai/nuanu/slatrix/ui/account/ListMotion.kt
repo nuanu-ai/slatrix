@@ -1,10 +1,12 @@
 package ai.nuanu.slatrix.ui.account
 
+import ai.nuanu.slatrix.core.ReadState
 import ai.nuanu.slatrix.ui.designsystem.Motion
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
@@ -25,7 +27,11 @@ import kotlinx.coroutines.flow.first
 // runs from its root down. Both have an item without height at the newest end.
 
 /** The room between the header and the composer, where all of a message shows. */
-private val LazyListLayoutInfo.clear get() = viewportEndOffset - afterContentPadding
+internal val LazyListLayoutInfo.clear get() = viewportEndOffset - afterContentPadding
+
+/** Whether any of [item] shows there, so it has been seen: behind the header or the composer it hasn't. */
+internal fun LazyListLayoutInfo.sees(item: LazyListItemInfo) =
+    ReadState.seen(item.offset.toFloat(), (item.offset + item.size).toFloat(), 0f, clear.toFloat())
 
 /** Whether all of the item at [index] shows between the header and the composer. */
 internal fun LazyListState.shows(index: Int) =

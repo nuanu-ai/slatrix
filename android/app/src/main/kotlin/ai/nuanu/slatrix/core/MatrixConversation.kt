@@ -192,6 +192,8 @@ data class ConversationState(
     val highlight: String? = null,
     /** Counts jumps within the open conversation, so a second one to the same message shows it again. */
     val jump: Int = 0,
+    /** The message a jump is on its way to, while these rows stay: looked up or loading. */
+    val finding: String? = null,
     /** Loaded around an older message rather than live, until the reader reaches the newest and it turns live. */
     val focused: Boolean = false,
     /** The first message after the read marker, which Slack's New line goes above; a thread has none, as on the Mac. */
@@ -298,7 +300,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private val outbox: Outbox? = null,
     /** What the account's session sends, which goes on when only its screen closes. */
     sends: Job? = null,
-    private val work: CoroutineDispatcher = Dispatchers.Default) {
+    private val work: CoroutineDispatcher = Dispatchers.Default,
+    private val trip: Trip = Trip()) {
     @Volatile private var target = at
     /** The event an unread conversation opened at; it places the New line until the SDK's marker arrives, this visit only. */
     @Volatile private var anchor = at.takeIf { resume }
@@ -589,7 +592,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         preview = inPreview,
                         hasMore = it.hasMore || reset || swapped,
                         focused = source.focused, highlight = arrivedAt ?: foundHighlight, firstUnread = unread,
-                        jump = if (arrivedAt == null) it.jump else it.jump + 1, landed = it.landed && arrivedAt == null,
+                        jump = if (arrivedAt == null) it.jump else it.jump + 1, finding = it.finding.takeIf { arrivedAt == null }, landed = it.landed && arrivedAt == null,
                         startsAtUnread = it.startsAtUnread && arrivedAt == null,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
                         seekingTarget = stillSeeking,
@@ -837,7 +840,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** Takes a conversation opened at an older message to its newest, live, as Slack's jump to recent messages does. */
     fun showNewest() {
-        stay()
+        trip.end()
         operations.launch {
             pageLock.withLock {
                 try {
@@ -952,7 +955,6 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     suspend fun send(message: ComposerMessage): Boolean {
         if (!lifetime.isActive || message.body.isBlank()) return false
-        if (message.target !is ComposerTarget.Edit) stay()
         val task = operations.async {
             if (!sendLock.tryLock()) return@async false
             try {
@@ -1082,7 +1084,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** Sends the files picked with the system's pickers; the outbox keeps them until the send queue has them. */
     fun attach(uris: List<Uri>) {
         val outbox = outbox ?: return
-        stay()
+        trip.end()
         sending.launch {
             val picks = quietly { outbox.pick(ownUserId, room.id(), threadRoot, uris) } ?: return@launch announce("Couldn’t send this file.")
             queueInTurn(picks.map { pick -> {
@@ -1099,7 +1101,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** Prepares and sends each in turn, so they arrive in the order picked, even once the conversation has closed. */
     internal fun sendAttachments(attachments: List<suspend () -> OutgoingAttachment>) {
-        stay()
+        trip.end()
         sending.launch { queueInTurn(attachments) }
     }
 
@@ -1251,7 +1253,6 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     /** Clears per-visit jump/unread state when parking a conversation in cache so Frame 1 of reuse never flashes it. */
     internal fun clearVisit() {
-        stay()
         target = null
         forgetAnchor()
         visitCleared = true
@@ -1321,7 +1322,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 state
             } else {
                 matched = true
-                state.copy(highlight = eventId, jump = state.jump + 1, startsAtUnread = false, landed = false)
+                state.copy(highlight = eventId, jump = state.jump + 1, finding = null, startsAtUnread = false, landed = false)
             }
         }
         return matched
@@ -1332,11 +1333,11 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * it has loaded, and until then what is on screen stays. False when nothing is loaded yet to stay on.
      */
     fun goTo(eventId: String): Boolean {
-        stay()
+        trip.end()
         if (show(eventId)) return true
         val state = mutableState.value
         if (stopped || view != ConversationView.Timeline || state.loading || state.preview || state.failed || state.seekingTarget) return false
-        finding = operations.launch {
+        val load = operations.launch(start = CoroutineStart.LAZY) {
             val found = try {
                 pageLock.withLock { if (threadRoot == null) goAround(eventId) else findReply(eventId) }
             } catch (cancelled: CancellationException) {
@@ -1345,14 +1346,19 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 currentCoroutineContext().ensureActive()
                 false
             }
+            if (found) return@launch
+            currentCoroutineContext().ensureActive()
+            mutableState.update { it.copy(finding = null) }
             // On its own, so the next jump doesn't leave the notice up.
-            if (!found) operations.launch { announce("Couldn’t open this message.") }
+            operations.launch { announce("Couldn’t open this message.") }
         }
+        finding = load
+        trip.start(load, this, eventId)
         return true
     }
 
-    /** Gives up a jump still loading: whatever the reader did last is where they go. */
-    fun stay() { finding?.cancel() }
+    /** Shows that the reader is on the way to [eventId] while [trip] looks it up or loads it, and with null no longer. */
+    internal fun looksFor(eventId: String?) = mutableState.update { it.copy(finding = eventId) }
 
     /** Waits out a jump still loading. False when it went elsewhere, where a page asked for here isn't wanted. */
     private suspend fun afterJump(): Boolean {

@@ -1,5 +1,8 @@
 package ai.nuanu.slatrix.core
 
+import ai.nuanu.slatrix.push.NotificationTarget
+import ai.nuanu.slatrix.ui.account.openNotification
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CoroutineScope
@@ -356,7 +359,7 @@ class MatrixWorkspaceTest {
         val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
         val alpha = workspaceRoom("!alpha:example.org", "Alpha")
 
-        workspace.jumpTo(alpha, "\$plain", threadRoot = null)
+        workspace.jump(alpha, "\$plain", threadRoot = null, threads = null)
         runCurrent()
         assertEquals("\$plain", workspace.selected.value?.at)
         // A caller that doesn't know, such as a search result, asks first.
@@ -365,7 +368,7 @@ class MatrixWorkspaceTest {
         assertNull(workspace.threadRootOf(alpha.id, "\$plain"))
         workspace.back()
         runCurrent()
-        workspace.jumpTo(alpha, "\$reply", root)
+        workspace.jump(alpha, "\$reply", root, threads = null)
         runCurrent()
         assertEquals("\$root", workspace.selected.value?.at)
         workspace.close()
@@ -382,14 +385,104 @@ class MatrixWorkspaceTest {
         client.emit(listOf(TimelineDiff.PushBack(conversationItem("a", "\$a", "Plan"))))
         conversation.state.first { state -> state.rows.any { (it as? ConversationMessage)?.eventId == "\$a" } }
 
-        workspace.jumpTo(alpha, "\$a", threadRoot = null)
+        workspace.jump(alpha, "\$a", threadRoot = null, threads = null)
         runCurrent()
         assertSame(conversation, workspace.selected.value?.conversation)
         assertEquals("\$a", conversation.state.value.highlight)
         // One that isn't loaded takes the open conversation there too, so what is on screen and the draft stay.
-        workspace.jumpTo(alpha, "\$old", threadRoot = null)
+        workspace.jump(alpha, "\$old", threadRoot = null, threads = null)
         runCurrent()
         assertSame(conversation, workspace.selected.value?.conversation)
+        workspace.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun leavingAConversationThatIsNotKeptGivesUpTheMessageItLooksFor() = runTest {
+        val client = WorkspaceClient().apply { eventReady = CompletableDeferred() }
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+        val alpha = workspaceRoom("!alpha:example.org", "Alpha")
+        workspace.open(alpha, at = "\$plain")
+        val conversation = requireNotNull(workspace.selected.first { it?.conversation != null }?.conversation)
+        runCurrent()
+        assertFalse(conversation.canKeep)
+        workspace.follow(conversation, alpha, "\$reply") { _, id, _ -> throw AssertionError("Went to $id after leaving") }
+        client.eventAsked.await()
+        workspace.back()
+        client.eventGivenUp.await()
+        workspace.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun sendingGivesUpAMessageLookedForAtTheTap() = runTest {
+        val client = WorkspaceClient().apply { eventReady = CompletableDeferred() }
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+        val alpha = workspaceRoom("!alpha:example.org", "Alpha")
+        workspace.open(alpha)
+        val open = requireNotNull(workspace.selected.first { it?.composer != null })
+        val composer = requireNotNull(open.composer)
+        composer.state.first { !it.loading }
+        composer.edit("On it")
+        workspace.follow(open.conversation, alpha, "\$plain") { _, id, _ -> throw AssertionError("Went to $id after sending") }
+        client.eventAsked.await()
+        composer.editMessage(ComposerTarget.Edit("\$one", "Hello"))
+        composer.send()
+        assertEquals("Saving an edit posts nothing", "\$plain", requireNotNull(open.conversation).state.value.finding)
+        composer.state.first { !it.sending }
+        composer.cancelTarget()
+        // Found, but not yet gone to as Send is tapped.
+        checkNotNull(client.eventReady).complete(Unit)
+        composer.send()
+        runCurrent()
+        assertNull(requireNotNull(open.conversation).state.value.finding)
+        workspace.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aJumpElsewhereGivesUpTheMessageLookedFor() = runTest {
+        val client = WorkspaceClient().apply { eventReady = CompletableDeferred() }
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+        workspace.follow(null, workspaceRoom("!alpha:example.org", "Alpha"), "\$reply") { _, id, _ -> throw AssertionError("Went to $id after another") }
+        client.eventAsked.await()
+        workspace.jump(workspaceRoom("!beta:example.org", "Beta"), "\$plain", threadRoot = null, threads = null)
+        client.eventGivenUp.await()
+        assertEquals("\$plain", workspace.selected.value?.at)
+        workspace.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aJumpIsOnItsWayStillAsItOpensOrClosesTheThread() = runTest {
+        val trip = Trip()
+        val client = WorkspaceClient()
+        val work = StandardTestDispatcher(testScheduler)
+        val workspace = MatrixWorkspace(backgroundScope, client, work, trip = trip)
+        val threads = MatrixWorkspace(backgroundScope, client, work, trip = trip)
+        val alpha = workspaceRoom("!alpha:example.org", "Alpha")
+        workspace.open(alpha)
+        val conversation = requireNotNull(workspace.selected.first { it?.conversation != null }?.conversation)
+        conversation.state.first { !it.loading }
+        for ((id, root) in listOf("\$reply" to "\$root", "\$old" to null)) {
+            workspace.jump(alpha, id, root, threads)
+            assertEquals(root ?: id, conversation.state.value.finding)
+        }
+        workspace.open(alpha, threadRoot = "\$other")
+        assertNull("Opening anything else ends it", conversation.state.value.finding)
+        threads.close()
+        workspace.close()
+    }
+
+    // capability: thread.from-notification
+    @Test fun whatTheReaderOpensWhileANotificationIsLookedUpStaysOpen() = runTest {
+        val client = WorkspaceClient().apply { eventReady = CompletableDeferred() }
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+        val alpha = workspaceRoom("!alpha:example.org", "Alpha")
+        val opening = launch { openNotification(NotificationTarget("@me:example.org", alpha.id, "\$plain", null), alpha, workspace, null) }
+        client.eventAsked.await()
+        val beta = workspaceRoom("!beta:example.org", "Beta")
+        workspace.open(beta)
+        checkNotNull(client.eventReady).complete(Unit)
+        opening.join()
+        assertFalse("It has been dealt with", opening.isCancelled)
+        assertEquals(beta.id, workspace.selected.value?.room?.id)
         workspace.close()
     }
 
@@ -404,7 +497,7 @@ class MatrixWorkspaceTest {
         assertTrue(workspace.selected.value?.resume == true)
         workspace.back()
         runCurrent()
-        workspace.jumpTo(alpha, "\$plain", threadRoot = null)
+        workspace.jump(alpha, "\$plain", threadRoot = null, threads = null)
         runCurrent()
         assertEquals("\$plain", workspace.selected.value?.at)
         assertFalse(workspace.selected.value?.resume == true)
@@ -504,7 +597,7 @@ class MatrixWorkspaceTest {
             requireNotNull(workspace.selected.value).waiting().rows.filterIsInstance<ConversationMessage>().map { it.body })
 
         // An explicit jump to an older event must not flash the bottom-of-room snapshot.
-        workspace.jumpTo(alpha, "\$old", threadRoot = null)
+        workspace.jump(alpha, "\$old", threadRoot = null, threads = null)
         assertTrue(requireNotNull(workspace.selected.value).waiting().rows.isEmpty())
         unreadGate.complete(Unit)
         workspace.close()
@@ -576,7 +669,7 @@ class MatrixWorkspaceTest {
         assertTrue(cached.state.value.preview)
         assertFalse("show() must reject cached preview rows so jumps open properly", cached.show("\$m1"))
 
-        workspace.jumpTo(alpha, "\$m1", threadRoot = null)
+        workspace.jump(alpha, "\$m1", threadRoot = null, threads = null)
         assertEquals("Jump must not short-circuit against cached preview rows", "\$m1", workspace.selected.value?.at)
         assertNotSame(cached, workspace.selected.value?.conversation)
         openGate.complete(Unit)
@@ -803,6 +896,10 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
     val focuses = mutableListOf<TimelineFocus>()
     var failSaves = false
     var failLoads = false
+    /** Holds an event asked for back until it completes, as a slow server does. */
+    var eventReady: CompletableDeferred<Unit>? = null
+    val eventAsked = CompletableDeferred<Unit>()
+    val eventGivenUp = CompletableDeferred<Unit>()
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<TimelineListener>()
     fun emit(diff: List<TimelineDiff>) = listeners.forEach { it.onUpdate(diff) }
     private val queueListeners =java.util.concurrent.CopyOnWriteArrayList<SendQueueListener>()
@@ -853,8 +950,10 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
             check(!uniffiIsDestroyed) { "The room was closed before its draft was saved" }
             drafts["$roomId $threadRoot"] = draft
         }
-        override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent = object : TimelineEvent(NoHandle) {
-            override fun threadRootEventId(): String? = threadRoots[eventId]
+        override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent {
+            eventAsked.complete(Unit)
+            try { eventReady?.await() } catch (cancelled: CancellationException) { eventGivenUp.complete(Unit); throw cancelled }
+            return object : TimelineEvent(NoHandle) { override fun threadRootEventId(): String? = threadRoots[eventId] }
         }
         override suspend fun clearComposerDraft(threadRoot: String?) { drafts.remove("$roomId $threadRoot") }
         override suspend fun subscribeToSendQueueUpdates(listener: SendQueueListener): TaskHandle {
