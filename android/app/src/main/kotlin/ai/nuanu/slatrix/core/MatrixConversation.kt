@@ -192,6 +192,8 @@ data class ConversationState(
      * so: m.fully_read can trail a read receipt.
      */
     val startsAtUnread: Boolean = false,
+    /** Whether this visit already went to its [highlight] or New line, so a screen built again leaves the reader where they are. */
+    val landed: Boolean = false,
     /** Everyone in the room by name, for mentions and reactions. */
     val names: Map<String, String> = emptyMap(),
     /** The pictures of those who have one, for the faces on reactions. */
@@ -976,6 +978,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** The screen shows the newest messages, what the reader sent among them. */
     fun sendShown() = mutableState.update { it.copy(sendToShow = false) }
 
+    fun landed() = mutableState.update { it.copy(landed = true) }
+
     /**
      * The channel's copy of a thread reply, sent once the reply has an event ID to quote. The send queue only takes
      * replies that stay in the replied-to event's thread, so the copy goes out directly.
@@ -1209,7 +1213,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     internal fun clearVisit() {
         target = null
         visitCleared = true
-        mutableState.update { it.copy(highlight = null, startsAtUnread = false, seekingTarget = false) }
+        mutableState.update { it.copy(highlight = null, startsAtUnread = false, landed = false, seekingTarget = false) }
         operations.launch { readLock.withLock { heldUnread = false; lastRead = null } }
     }
 
@@ -1241,7 +1245,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 if (current != null && merged != null && merged != current) state.rows.toMutableList().apply { this[rootIndex] = merged }
                 else state.rows
             } else state.rows
-            state.copy(rows = updatedRows, highlight = null, startsAtUnread = false, seekingTarget = false).counted()
+            state.copy(rows = updatedRows, highlight = null, startsAtUnread = false, landed = false, seekingTarget = false).counted()
         }
         if (needsReset) operations.launch { readLock.withLock { heldUnread = false; lastRead = null } }
         if (threadRoot == null && view == ConversationView.Timeline) updates.trySend(Update.RefreshThreadUnread)
@@ -1274,7 +1278,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 state
             } else {
                 matched = true
-                state.copy(highlight = eventId, jump = state.jump + 1, startsAtUnread = false)
+                state.copy(highlight = eventId, jump = state.jump + 1, startsAtUnread = false, landed = false)
             }
         }
         return matched

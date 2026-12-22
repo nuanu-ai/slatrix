@@ -134,7 +134,9 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     /** Told once a jumped-to highlighted message is decrypted and visible in the viewport. */
     onHighlightSeen: (ConversationMessage) -> Unit = {},
     /** Told whether the reader is looking at the newest messages, where one that arrives is seen. */
-    onWatching: (Boolean) -> Unit = {}) {
+    onWatching: (Boolean) -> Unit = {},
+    /** Told once the conversation is where it opens, at a jump or the New line. */
+    onLanded: () -> Unit = {}) {
     val colors = SlatrixTheme.colors
     val context = LocalContext.current
     val list = rememberLazyListState()
@@ -163,19 +165,20 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             var back: Pair<String, Int>? = null
         }
     }
+    val landed = remember(state.highlight, state.jump) { state.landed }
     // Decided as it opens: nothing that arrives while it's open, read as it comes, adds a line.
     if (!newLine.decided && ready && state.rows.any { it is ConversationMessage && it.eventId != null && it.eventId == state.firstUnread }) {
         newLine.at = state.firstUnread
     }
     if (!newLine.decided && ready && state.rows.any { it is ConversationMessage }) {
         newLine.decided = true
-        newLine.start = newLine.at.takeIf { !isThread && state.startsAtUnread && state.highlight == null }
-        newLine.back = place?.takeIf { (id) -> newLine.start == null && state.highlight == null && state.rows.any { it.id == id } }
+        newLine.start = newLine.at.takeIf { !isThread && state.startsAtUnread && state.highlight == null && !landed }
+        newLine.back = place?.takeIf { (id) -> newLine.start == null && (state.highlight == null || landed) && state.rows.any { it.id == id } }
     }
     val line = newLine.at
     // Threads lay out top-down (`reverseLayout = false`) with root at index 0, so only jumps or restored scroll offsets
     // need an opening scroll.
-    val opensAt = state.highlight ?: newLine.start ?: newLine.back?.first
+    val opensAt = state.highlight?.takeUnless { landed } ?: newLine.start ?: newLine.back?.first
     fun opens(row: ConversationRow) = row.id == opensAt || (row as? ConversationMessage)?.eventId == opensAt
     var jumped by remember(opensAt, state.jump, newLine.decided) { mutableStateOf(opensAt == null) }
     val latest = (state.rows.lastOrNull { it is ConversationMessage && it.eventId != null } as ConversationMessage?)
@@ -267,6 +270,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     // A jump shows its message a third of the way up and highlights it briefly, then fades the wash out smoothly.
     var lit by remember(opensAt, state.jump) { mutableStateOf<String?>(null) }
     val highlightAlpha = remember(opensAt, state.jump) { Animatable(0f) }
+    val land by rememberUpdatedState(onLanded)
     LaunchedEffect(opensAt, state.jump, newLine.decided, isThread) {
         val target = opensAt ?: return@LaunchedEffect
         val index = snapshotFlow {
@@ -278,7 +282,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         }.first { it >= 0 }
         try {
             val listIndex = if (isThread) index + 1 else rows.size - index
-            if (state.highlight == null) {
+            if (target != state.highlight) {
                 newLine.back?.takeIf { it.first == target }?.let { (_, offset) ->
                     following = false
                     list.scrollToItem(listIndex, offset)
@@ -301,6 +305,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                             if (delta != 0) list.scrollBy(delta.toFloat())
                         }
                     }
+                    land()
                     return@LaunchedEffect
                 }
             }
@@ -316,6 +321,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 list.scrollBy(-list.layoutInfo.viewportSize.height / 3f)
             }
             jumped = true
+            land()
             lit = target
             highlightAlpha.snapTo(1f)
             delay(UiMetrics.HighlightMillis)

@@ -45,6 +45,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.hasText
@@ -685,6 +686,33 @@ class LiveChannelScreenTest {
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         compose.runOnIdle { state.value = state.value.copy(focused = true) }
         compose.runOnIdle { assertEquals("At the end of what is loaded around an old message", false, watching) }
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aJumpLandsOnceThoughThePhoneTurns() = staysWhereTheReaderWentWhenThePhoneTurns(
+        ConversationState((1..80).map { message("Message $it", minutes = it) }, loading = false, highlight = "\$Message 20"))
+
+    // capability: conversation.unread-line
+    @Test fun theNewLineIsGoneToOnceThoughThePhoneTurns() = staysWhereTheReaderWentWhenThePhoneTurns(
+        ConversationState((1..80).map { message("Message $it", minutes = it) }, loading = false,
+            firstUnread = "\$Message 20", startsAtUnread = true))
+
+    private fun staysWhereTheReaderWentWhenThePhoneTurns(opened: ConversationState) {
+        val state = mutableStateOf(opened)
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {},
+                    onLanded = { state.value = state.value.copy(landed = true) })
+            }
+        }
+        compose.onNodeWithText("Message 20").assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        compose.onNodeWithText("Message 59").assertIsDisplayed()
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Message 59").assertIsDisplayed()
+        compose.onNodeWithText("Message 20").assertDoesNotExist()
     }
 
     // capability: conversation.jump-to-message

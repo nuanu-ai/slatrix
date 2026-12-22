@@ -668,6 +668,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 // A thread over its channel may already have taken over.
                 else if (PushNotifications.watched == here) PushNotifications.watched = null
             },
+            onLanded = { conversation?.landed() },
             onHighlightSeen = { seenRow ->
                 val eventId = seenRow.eventId
                 if (eventId != null) {
