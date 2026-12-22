@@ -441,10 +441,10 @@ struct TimelineTable: NSViewRepresentable {
                 nil
             }
         if settingsChanged { stopTravel() }
-        // A jump on its way shows the way itself.
+        // A jump that lands with the change shows the way itself.
+        let jumps = pendingFocus != nil && next.contains { $0.anchorEventID == pendingFocus }
         let before =
-            !settingsChanged && pendingFocus == nil && (keeping == nil || position() == .bottom)
-                && watched(difference, next)
+            !settingsChanged && !jumps && (keeping == nil || position() == .bottom) && watched(difference, next)
             ? places() : nil
         var changed = IndexSet()
         var crossing = Set<String>()
@@ -1194,8 +1194,8 @@ struct TimelineTable: NSViewRepresentable {
             && inserted.allSatisfy { next[$0].sentAt.map { $0.timeIntervalSinceNow > -Self.justSent } ?? false }
     }
 
-    /// Where the rows on screen are, from the pane's top, how far from there they are still drawn, and whether the
-    /// reader follows the newest message.
+    /// Where the rows on screen are, from the pane's top, how far from there at most they are still drawn, and whether
+    /// the reader follows the newest message.
     private func places() -> (tops: [String: CGFloat], left: ClosedRange<CGFloat>, following: Bool) {
         let top = scrollView.contentView.bounds.minY
         var tops: [String: CGFloat] = [:]
@@ -1205,13 +1205,29 @@ struct TimelineTable: NSViewRepresentable {
         var left: ClosedRange<CGFloat> = 0...0
         if table.travel != left {
             table.enumerateAvailableRowViews { rowView, _ in
-                guard let layer = rowView.layer, let drawn = layer.presentation() else { return }
-                let lag = drawn.position.y - layer.position.y
-                left = min(left.lowerBound, lag)...max(left.upperBound, lag)
+                guard let lag = rowView.layer.map(Self.left) else { return }
+                left = min(left.lowerBound, lag.lowerBound)...max(left.upperBound, lag.upperBound)
             }
         }
-        // A row view the table has just moved to another message is still drawn at the last one's place.
-        return (tops, left.clamped(to: table.travel), position() == .bottom)
+        return (tops, left, position() == .bottom)
+    }
+
+    /// How far from its place at most a row's animations still draw it.
+    private static func left(of layer: CALayer) -> ClosedRange<CGFloat> {
+        let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+        var above: CGFloat = 0
+        var below: CGFloat = 0
+        for key in layer.animationKeys() ?? [] where key.hasPrefix(travelKey) {
+            guard let animation = layer.animation(forKey: key) as? CABasicAnimation,
+                let way = animation.fromValue as? CGFloat
+            else { continue }
+            // It starts with the frame it is first drawn in. `Motion.curve` is never behind a straight line.
+            let done = animation.beginTime == 0 ? 0 : (now - animation.beginTime) / animation.duration
+            let rest = way * (1 - min(1, max(0, done)))
+            above += min(0, rest)
+            below += max(0, rest)
+        }
+        return above...below
     }
 
     private var travels = 0
@@ -1911,6 +1927,8 @@ extension TimelineEntry {
     fileprivate func crosses(to next: TimelineEntry) -> Bool {
         guard case .message(var old) = kind, case .message(let new) = next.kind else { return false }
         old.message.reactions = new.message.reactions
+        // The row shows them only as `seenBy`.
+        old.message.readBy = new.message.readBy
         old.highlighted = new.highlighted
         return old != new
     }

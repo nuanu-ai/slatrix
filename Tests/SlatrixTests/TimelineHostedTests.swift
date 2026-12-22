@@ -2262,6 +2262,30 @@ struct TimelineHostedTests {
         #expect(await finish(harness))
     }
 
+    @Test("Changes within one frame count together")
+    func arrivalsInOneFrame() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.service.messages += arriving(0..<7)
+        harness.layout()
+        harness.service.messages += arriving(7..<14)
+        harness.layout()
+        #expect(harness.still)
+        #expect(harness.rowCount > 14)
+        #expect(await finish(harness))
+    }
+
+    @Test("A jump to a message that isn't here leaves the rest moving")
+    func jumpElsewhereKeepsMotion() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Elsewhere")
+        harness.layout()
+        harness.service.messages += arriving(0..<1)
+        #expect(!harness.still)
+        #expect(await finish(harness))
+    }
+
     @Test("A change adds only to what is left of the one before")
     func arrivalAfterMostOfAnother() async throws {
         let harness = try await conversation()
@@ -2347,6 +2371,19 @@ struct TimelineHostedTests {
         pin([])
         try #require(harness.animating == ["Message-38"])
         harness.scroll(toTop: harness.clip.bounds.minY - 10)
+        #expect(harness.animating.isEmpty)
+    }
+
+    @Test("Someone reading on past messages that show no ticks fades nothing")
+    func readingOnFadesNothing() async throws {
+        var messages = Self.messages(0..<40)
+        for index in 36..<40 { messages[index].senderID = "@other:example.org" }
+        messages[37].readBy = ["@third:example.org"]
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        messages[37].readBy = []
+        messages[39].readBy = ["@third:example.org"]
+        harness.service.messages = messages
         #expect(harness.animating.isEmpty)
     }
 
