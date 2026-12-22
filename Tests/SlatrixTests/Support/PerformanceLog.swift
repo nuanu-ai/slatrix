@@ -42,10 +42,17 @@ private func readPerformanceLog(after mark: PerformanceMark, where match: (Strin
     return nil
 }
 
+/// Puts `event` in the performance log, to tell what was logged before it from what came after. The log's own times
+/// can't: they drift tens of milliseconds from `Date()`.
+func markPerformanceLog(_ event: String) {
+    Logger(subsystem: "ai.nuanu.slatrix", category: "performance").log("event=test.\(event, privacy: .public)")
+}
+
 /// Every performance log message from `date` on, with its time, once the log has caught up with the call.
 func performanceMessages(since date: Date) async -> [(date: Date, message: String)] {
-    let sentinel = "event=test.sentinel id=\(UUID().uuidString)"
-    Logger(subsystem: "ai.nuanu.slatrix", category: "performance").log("\(sentinel, privacy: .public)")
+    let id = UUID().uuidString
+    let sentinel = "event=test.sentinel id=\(id)"
+    markPerformanceLog("sentinel id=\(id)")
     return await withCheckedContinuation { continuation in
         Thread.detachNewThread {
             let predicate = NSPredicate(format: "subsystem == 'ai.nuanu.slatrix' AND category == 'performance'")

@@ -227,7 +227,11 @@ struct ConversationSwitchHostedTests {
             let observer = CFRunLoopObserverCreateWithHandler(
                 nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max
             ) { [weak self] _, _ in
-                MainActor.assumeIsolated { if let self { self.frames.append(self.sample()) } }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.frames.append(self.sample())
+                    markPerformanceLog("frame")
+                }
             }
             self.observer = observer
             CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
@@ -242,16 +246,15 @@ struct ConversationSwitchHostedTests {
             observer = nil
             let start = clickDate
             frames.removeAll { $0.date < start }
-            let messages = await performanceMessages(since: start)
-            log = messages.map(\.message)
-            let measures = messages.filter { $0.message.hasPrefix("interval=rows.measure ") }
-            var previous = start
-            for index in frames.indices {
-                frames[index].header = header(frames[index].headerPixels)
-                frames[index].measured = measures.filter { $0.date > previous && $0.date <= frames[index].date }
-                    .compactMap { $0.message.split(separator: " ").first { $0.hasPrefix("rows=") } }
+            let messages = await performanceMessages(since: start - 1).map(\.message)
+            log = Array(messages[(messages.lastIndex(of: "event=test.click") ?? 0)...])
+            let passes = log.split(separator: "event=test.frame", omittingEmptySubsequences: false)
+            #expect(passes.count > frames.count, "The log lacks some of the frames")
+            for index in frames.indices { frames[index].header = header(frames[index].headerPixels) }
+            for (index, pass) in zip(frames.indices, passes) {
+                frames[index].measured = pass.filter { $0.hasPrefix("interval=rows.measure ") }
+                    .compactMap { $0.split(separator: " ").first { $0.hasPrefix("rows=") } }
                     .compactMap { Int($0.dropFirst(5)) }.reduce(0, +)
-                previous = frames[index].date
             }
             return frames
         }
@@ -264,6 +267,7 @@ struct ConversationSwitchHostedTests {
                 MainActor.assumeIsolated {
                     self.clicked = .now
                     self.clickDate = Date()
+                    markPerformanceLog("click")
                     NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": action])
                 }
             }
