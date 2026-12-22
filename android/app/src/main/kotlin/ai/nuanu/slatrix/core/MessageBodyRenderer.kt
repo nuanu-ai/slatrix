@@ -1,5 +1,8 @@
 package ai.nuanu.slatrix.core
 
+import android.icu.lang.UCharacter
+import android.icu.lang.UProperty
+import android.icu.text.BreakIterator
 import java.net.URI
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -16,6 +19,7 @@ data class MessageBlock(
     val codeBlockId: Int = 0,
     val codeLanguage: String? = null,
     val heading: Int = 0,
+    val cell: TableCell? = null,
 )
 
 data class MessageRun(
@@ -25,8 +29,10 @@ data class MessageRun(
     /** The user ID a mention names, or "@room". */
     val mention: String? = null,
     val block: MessageBlock = MessageBlock(),
-    /** A list item's "• " or "3. ". */
+    /** A list item's "• " or "3. ", or what sets a table's cell apart from the one before it. */
     val marker: Boolean = false,
+    /** The line break at a `<p>`'s edge, which leaves the room a blank line does. The shared cases leave it out. */
+    val endsParagraph: Boolean = false,
 )
 
 /** Matrix HTML as styled runs, by the rule in spec/message-format.json that the Mac's MessageBodyRenderer follows too. */
@@ -36,6 +42,7 @@ object MessageBodyRenderer {
     private const val MAX_NODES = 4_096
     private const val MAX_DEPTH = 50
     private const val MAX_CACHED = 2_048
+    private const val MAX_LARGE_EMOJI = 23
     private const val SPOILER = "[Spoiler hidden]"
     private val dropped = setOf("script", "style", "iframe", "object", "embed", "link", "meta", "base", "head", "title",
         "form", "input", "button", "textarea", "select", "option", "svg", "video", "audio", "source", "mx-reply")
@@ -43,6 +50,10 @@ object MessageBodyRenderer {
     private val containers = headings + setOf("p", "div", "span", "li", "html", "body", "table", "thead", "tbody",
         "tfoot", "tr", "td", "th", "font")
     private val blocks = headings + setOf("p", "div", "pre", "blockquote", "li", "table", "tr")
+    private val sections = setOf("thead", "tbody", "tfoot")
+    private val cells = setOf("td", "th")
+    /** What a table's cell can't hold. */
+    private val unfit = headings + setOf("table", "ul", "ol", "blockquote", "pre", "hr")
     // A typed address takes balanced parentheses but not the punctuation or parenthesis that ends a sentence.
     private const val PART = """(?:\([^\s<>"()]*\)|[^\s<>"()])"""
     private const val END = """(?:\([^\s<>"()]*\)|[^\s<>"().,;:!?'\]])"""
@@ -65,6 +76,30 @@ object MessageBodyRenderer {
         if (body.length + (html?.length ?: 0) <= MAX_OUTPUT / 4) synchronized(cache) { cache[key] = runs }
         return runs
     }
+
+    /** Whether the message is nothing but emoji, few enough to show large, by the rule in spec/large-emoji.json. */
+    fun isLargeEmoji(runs: List<MessageRun>): Boolean {
+        var count = 0
+        for (run in runs) {
+            if (run.link != null || run.mention != null || MessageTextStyle.Code in run.styles || run.block != MessageBlock()) return false
+            // Most messages open with a letter, and end here before anything is split.
+            val first = run.text.indexOfFirst { !it.isWhitespace() }
+            if (first >= 0 && !UCharacter.hasBinaryProperty(run.text.codePointAt(first), UProperty.EMOJI)) return false
+            val breaks = BreakIterator.getCharacterInstance().apply { setText(run.text) }
+            var start = 0
+            while (breaks.next() != BreakIterator.DONE) {
+                val character = run.text.substring(start, breaks.current())
+                start = breaks.current()
+                if (character.isBlank()) continue
+                if (++count > MAX_LARGE_EMOJI || !isEmoji(character)) return false
+            }
+        }
+        return count > 0
+    }
+
+    /** Drawn as an emoji, as by default or by a variation selector or keycap, unlike a digit or ©. */
+    private fun isEmoji(character: String) = UCharacter.hasBinaryProperty(character.codePointAt(0), UProperty.EMOJI) &&
+        character.codePoints().anyMatch { it == 0xFE0F || it == 0x20E3 || UCharacter.hasBinaryProperty(it, UProperty.EMOJI_PRESENTATION) }
 
     private fun fallback(body: String, html: String?): List<MessageRun> =
         listOf(MessageRun(if (html?.contains("data-mx-spoiler", ignoreCase = true) == true) SPOILER else bounded(body)))
@@ -99,6 +134,7 @@ object MessageBodyRenderer {
         private var output = 0
         private var visited = 0
         private var nextCodeBlockId = 0
+        private var nextTableId = 0
         private val last: Char? get() = runs.lastOrNull()?.text?.lastOrNull()
 
         fun append(value: String, style: MessageRun, literal: Boolean = false) {
@@ -106,7 +142,7 @@ object MessageBodyRenderer {
             var previous = last
             for (character in value) {
                 if (!literal && !style.block.code && character in " \n\r\t\u000C") {
-                    if (previous != null && previous != ' ' && previous != '\n') { normalized.append(' '); previous = ' ' }
+                    if (previous != null && previous !in " \n\t") { normalized.append(' '); previous = ' ' }
                 } else {
                     normalized.append(character)
                     previous = character
@@ -121,14 +157,14 @@ object MessageBodyRenderer {
         }
 
         /** A line break belongs to the line it ends, so a quote's or list's lines stay one block. */
-        fun newline(force: Boolean = false) {
+        fun newline(force: Boolean = false, endsParagraph: Boolean = false) {
             // A paragraph that opens a list item stays on its bullet's line.
             if (runs.lastOrNull()?.style?.marker == true) return
             trimEnd(spacesOnly = true)
             val tail = runs.lastOrNull() ?: return
             // A heading ends at its text, and a structural break after <pre> sits outside the code block.
             val block = tail.style.block.copy(code = false, codeBlockId = 0, codeLanguage = null, heading = 0)
-            if (force || last != '\n') append("\n", MessageRun("", block = block), literal = true)
+            if (force || last != '\n') append("\n", MessageRun("", block = block, endsParagraph = endsParagraph), literal = true)
         }
 
         fun trimEnd(spacesOnly: Boolean = false) {
@@ -136,6 +172,8 @@ object MessageBodyRenderer {
                 val lastRun = runs.last()
                 // Preserve literal whitespace inside code blocks; only trim prose and synthetic block breaks.
                 if (lastRun.style.block.code && MessageTextStyle.Code in lastRun.style.styles) break
+                // An empty cell keeps its place in its table.
+                if (lastRun.style.marker && lastRun.style.block.cell != null) break
                 val text = lastRun.text
                 while (text.isNotEmpty() && (text.last() == ' ' || !spacesOnly && text.last() in "\n\r")) text.setLength(text.length - 1)
                 if (text.isEmpty()) runs.removeAt(runs.lastIndex) else break
@@ -179,20 +217,57 @@ object MessageBodyRenderer {
                 "hr" -> { newline(); append("—", style); return newline() }
                 "img" -> return node.attr("alt").takeIf { it.isNotEmpty() }?.let { append(it, style) } ?: Unit
                 "ul", "ol" -> return list(node, next, depth)
+                "table" -> if (table(node, next, depth)) return
                 in containers -> {}
                 else -> throw Failure()
             }
             val block = name in blocks
-            if (block) newline()
+            if (block) newline(endsParagraph = name == "p")
             if (name in headings) {
                 next = next.styled(MessageTextStyle.Bold).copy(block = next.block.copy(heading = name.substring(1).toIntOrNull() ?: 0))
-            } else if (name == "th") {
+            } else if (name == "th" && style.block.cell?.header != true) {
                 next = next.styled(MessageTextStyle.Bold)
             }
+            // A table that shows as text is a line per row.
+            if (name in cells && style.block.cell == null && node.previousElementSibling() != null) {
+                append(" · ", MessageRun("", block = style.block), literal = true)
+            }
             for (child in node.childNodes()) walk(child, next, depth + 1)
-            if (name == "td" || name == "th") append("\t", MessageRun(""), literal = true)
-            if (block) newline()
+            if (block) newline(endsParagraph = name == "p")
         }
+
+        /** A table's cells, each opened by its marker, or false for one that shows as text by the rule in spec/message-tables.json. */
+        private fun table(node: Element, style: MessageRun, depth: Int): Boolean {
+            val children = node.children()
+            val rows = children.flatMap { if (it.normalName() == "tr") listOf(it) else it.children() }
+            val columns = rows.maxOfOrNull { it.childrenSize() } ?: 0
+            val headed = rows.firstOrNull()?.let { row ->
+                row.parent()?.normalName() == "thead" || row.childrenSize() > 0 && row.children().all { it.normalName() == "th" }
+            } == true
+            if (style.block != MessageBlock() || columns !in 2..MessageTable.MAX_COLUMNS || columns * rows.size > MessageTable.MAX_CELLS ||
+                headed && rows.size == 1 || children.any { it.normalName() != "tr" && it.normalName() !in sections } ||
+                rows.any { row -> row.normalName() != "tr" || row.children().any { it.normalName() !in cells || merged(it) } } ||
+                // Hidden whole, or not to be shown at all.
+                (children + rows).any { it.hasAttr("data-mx-spoiler") || it.hasAttr("data-mx-maths") } ||
+                node.allElements.any { it !== node && it.normalName() in unfit }) return false
+            newline()
+            val id = ++nextTableId
+            rows.forEachIndexed { row, line ->
+                if (++visited > MAX_NODES) throw Failure()
+                line.children().forEachIndexed { column, cell ->
+                    val place = style.copy(block = MessageBlock(cell = TableCell(id, row, column, headed && row == 0)))
+                    val gap = if (column > 0) "\t" else if (row > 0) "\n" else ""
+                    output += gap.length
+                    runs.add(Piece(StringBuilder(gap), MessageRun("", block = place.block, marker = true)))
+                    walk(cell, place, depth + 3)
+                    trimEnd()
+                }
+            }
+            append("\n", MessageRun(""), literal = true)
+            return true
+        }
+
+        private fun merged(cell: Element) = listOf("colspan", "rowspan").any { cell.hasAttr(it) && cell.attr(it).trim() != "1" }
 
         private fun list(node: Element, style: MessageRun, depth: Int) {
             newline()
