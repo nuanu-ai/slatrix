@@ -252,7 +252,6 @@ private struct InlineMedia: View {
                     }.font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
                 }.buttonStyle(.row).help(collapsed ? "Show" : "Hide")
                     .accessibilityLabel("\(collapsed ? "Show" : "Hide") \(attachment.name)")
-                    .opacity(pendingSend ? 0.5 : 1)
             }
             if isSticker || !collapsed { media }
         }
@@ -301,7 +300,6 @@ private struct InlineMedia: View {
                         }
                         .overlay { if isVideo { videoOverlay } }
                         .overlay(alignment: .bottomLeading) { if !playsHere { badge.padding(m.sp8) } }
-                        .opacity(pendingSend ? 0.5 : 1)
                         .overlay(alignment: .bottom) {
                             if pendingSend {
                                 PendingUploadProgressOverlay(
@@ -517,7 +515,6 @@ struct FileCard: View {
                 .padding(.leading, m(10)).padding(.vertical, m(10))
                 .padding(.trailing, m(10) + m(Self.trailingReserve))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(pendingSend ? 0.5 : 1)
                 .background(colors.surfaceCard, in: shape)
                 .overlay(alignment: .bottom) {
                     if pendingSend {
@@ -663,7 +660,6 @@ struct AudioCard: View {
             .padding(.leading, m(10)).padding(.vertical, m(10))
             .padding(.trailing, m(10) + m(Self.trailingReserve))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .opacity(pendingSend ? 0.5 : 1)
             .background(colors.surfaceCard, in: shape)
             .overlay(alignment: .bottom) {
                 if pendingSend {

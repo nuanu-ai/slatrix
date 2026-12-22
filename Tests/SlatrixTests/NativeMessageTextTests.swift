@@ -212,23 +212,32 @@ struct NativeMessageTextTests {
         #expect(sizes[3] == sizes[2] && sizes[4] == sizes[2])
     }
 
-    @Test("A blank line between paragraphs is a small gap, not a whole line; in a code block it stays a line")
+    @Test("A paragraph is a small gap however it was written; a list, a heading and a code block keep more room")
     func paragraphGap() {
-        func gap(_ block: MessageBlock = MessageBlock()) -> CGFloat {
-            func secondLine(_ body: String) -> CGFloat {
-                let text = NativeSelectableMessageText.attributed(
-                    [MessageBodyRun(text: body, block: block)], fontSize: 14, textColor: .labelColor,
-                    linkColor: .systemBlue)
-                return positions(text, width: 400)(body.count - 1).y
-            }
-            return secondLine("One\n\nTwo") - secondLine("One\nTwo")
+        /// How far the line starting `second` sits below the one starting `first`.
+        func gap(_ html: String, _ first: String, _ second: String) -> CGFloat {
+            let text = NativeSelectableMessageText.attributed(
+                MessageBodyRenderer().render(body: html, formattedBody: html.contains("<") ? html : nil).runs,
+                fontSize: 14, textColor: .labelColor, linkColor: .systemBlue)
+            let at = positions(text, width: 400)
+            let string = text.string as NSString
+            return at(string.range(of: second).location).y - at(string.range(of: first).location).y
         }
-        #expect((6...10).contains(gap()))
-        #expect(gap(MessageBlock(code: true)) > 14)
+        let line = gap("One\nTwo", "One", "Two")
+        let paragraph = gap("One\n\nTwo", "One", "Two")
+        #expect((3...6).contains(paragraph - line))
+        #expect(gap("One<br>Two", "One", "Two") == line)
+        #expect(abs(gap("<p>One</p><p>Two</p>", "One", "Two") - paragraph) < 0.5)
+        let list = "Intro<ul><li>One</li><li>Two</li></ul>Outro"
+        #expect(gap(list, "One", "Two") > line + 1.5)
+        #expect(gap(list, "Intro", "One") == gap(list, "One", "Two"))
+        #expect(gap(list, "Two", "Outro") == gap(list, "One", "Two"))
+        #expect(gap("<p>Intro</p><h3>One</h3>", "Intro", "One") == gap(list, "One", "Two"))
+        #expect(gap("<pre>One\n\nTwo</pre>", "One", "Two") > gap("<pre>One\nTwo</pre>", "One", "Two") + 14)
     }
 
-    @Test("Normal paragraphs use paragraph spacing and pushOut line breaking; code blocks keep tight default breaks")
-    func paragraphRhythmAndLineBreakStrategy() throws {
+    @Test("Prose lines use pushOut line breaking; code blocks keep tight default breaks")
+    func lineBreakStrategy() throws {
         let text = NativeSelectableMessageText.attributed(
             [
                 MessageBodyRun(text: "First paragraph\nSecond paragraph\n"),
@@ -236,7 +245,6 @@ struct NativeMessageTextTests {
                 MessageBodyRun(text: "Trailing prose"),
             ], fontSize: 14, textColor: .labelColor, linkColor: .systemBlue)
         let normal = try #require(style(text, at: 0))
-        #expect(normal.paragraphSpacing > 2 && normal.paragraphSpacing <= 5)
         #expect(normal.lineBreakStrategy == .pushOut)
 
         let codeStart = (text.string as NSString).range(of: "let a = 1").location
@@ -350,12 +358,12 @@ struct NativeMessageTextTests {
     }
 
     /// `runs` laid out in a message's text system; the storage owns the layout manager.
-    private func laidOut(_ runs: [MessageBodyRun], width: CGFloat = 400) -> NSTextStorage {
+    private func laidOut(_ runs: [MessageBodyRun], width: CGFloat = 400, fontSize: Double = 15) -> NSTextStorage {
         let pills = MentionPalette(
             me: nil, text: .systemBlue, fill: .systemTeal, ownText: .systemBrown, ownFill: .systemYellow)
         let storage = NSTextStorage(
             attributedString: NativeSelectableMessageText.attributed(
-                runs, fontSize: 15, textColor: .labelColor, linkColor: .systemBlue, mentions: pills))
+                runs, fontSize: fontSize, textColor: .labelColor, linkColor: .systemBlue, mentions: pills))
         let layout = PillLayoutManager()
         let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -380,6 +388,29 @@ struct NativeMessageTextTests {
             withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: layout.textContainers[0]
         ) { rect, _ in box = box.union(rect) }
         return box
+    }
+
+    @Test(
+        "A word beside inline code or a mention, and another pill, keeps a clear gap to it",
+        arguments: [11.2, 14, 15.4, 28])
+    func pillsLeaveSpaces(fontSize: Double) throws {
+        let code = { MessageBodyRun(text: $0, style: .code) }
+        let storage = laidOut(
+            [
+                MessageBodyRun(text: "Set "), code("A"), MessageBodyRun(text: ", "), code("B"),
+                MessageBodyRun(text: " and "), code("C"), MessageBodyRun(text: " "), code("D"),
+                MessageBodyRun(text: " for "), mention("Alice"), MessageBodyRun(text: " "), mention("Bob"),
+                MessageBodyRun(text: " now"),
+            ], width: 2_000, fontSize: fontSize)
+        let text = storage.string as NSString
+        #expect(text == "Set A, B and C D for @Alice @Bob now")
+        let words = ["Set", ",", "and", "for", "now"].map { glyphs(storage, text.range(of: $0)) }
+        let boxes = (pills(storage) + words).sorted { $0.minX < $1.minX }
+        for (left, right) in zip(boxes, boxes.dropFirst()) where left != words[1] && right != words[1] {
+            #expect(right.minX - left.maxX > fontSize * 0.19, "\(left) then \(right)")
+        }
+        let comma = try #require(boxes.firstIndex(of: words[1]))
+        #expect(boxes[comma + 1].minX - boxes[comma].maxX > fontSize * 0.19)
     }
 
     @Test("A mention's pill is as tall beside an emoji or a taller script, or above another line, as on a plain line")
@@ -423,7 +454,7 @@ struct NativeMessageTextTests {
         x.filter { x in y.contains { y in (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 } }
     }
 
-    @Test("A fill only paints: no character moves for it, even where many code spans border one accented letter")
+    @Test("Only a space widens beside a fill: no letter moves, even where many code spans border one accented letter")
     func pillsAddNoKern() {
         let runs = MessageBodyRenderer().render(
             body: "", formattedBody: "a<code>\u{0301}</code>\u{0301}<code>\u{0301}</code> b"
@@ -433,8 +464,8 @@ struct NativeMessageTextTests {
             mentions: MentionPalette(
                 me: nil, text: .systemBlue, fill: .systemTeal, ownText: .systemBrown, ownFill: .systemYellow))
         var kerned = false
-        text.enumerateAttribute(.kern, in: NSRange(location: 0, length: text.length)) { value, _, _ in
-            kerned = kerned || value != nil
+        text.enumerateAttribute(.kern, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            kerned = kerned || value != nil && (text.string as NSString).substring(with: range) != " "
         }
         #expect(!kerned)
     }
@@ -704,6 +735,43 @@ struct NativeMessageTextTests {
         #expect(elapsed < .seconds(2), "Syntax highlighting took \(elapsed)")
     }
 
+    @Test("Code tints a number only when it stands alone, and nothing at all without a language")
+    func syntaxHighlighterNumbers() {
+        let colors = AppColors(dark: true)
+        func numbers(_ code: String, language: String? = "yaml") -> [String] {
+            let text = CodeSyntaxHighlighter.attributed(
+                code, language: language, colors: colors, font: Metrics().codeFont)
+            return text.runs.filter { $0.foregroundColor == colors.warning }.map { String(text[$0.range].characters) }
+        }
+        #expect(numbers("wait 300s, 5in, v2 or 10 at 3.14, 0xFF, 1_000") == ["10", "3.14", "0xFF", "1_000"])
+        #expect(numbers("report-2026-11-18.log build/42/out 1.2.3 a-1") == [])
+        #expect(numbers("f(-5, 7). Then 8.") == ["5", "7", "8"])
+        #expect(numbers("0..<10 and 1...5") == ["0", "10", "1", "5"])
+        let plain = CodeSyntaxHighlighter.attributed(
+            "let x = 300 // \"note\"", colors: colors, font: Metrics().codeFont)
+        #expect(plain.runs.allSatisfy { $0.foregroundColor == colors.textBody })
+    }
+
+    @Test("A code block without a language has no header, and Copy still answers to VoiceOver")
+    func codeBlockWithoutLanguage() throws {
+        var copied: [String] = []
+        func card(_ language: String?) -> NSHostingView<some View> {
+            NSHostingView(
+                rootView: CodeBlockView(code: "a\nb\nc\n", language: language) { copied.append($0) }
+                    .frame(width: 300).environmentObject(AppearanceStore()))
+        }
+        let bare = card(nil)
+        #expect(bare.fittingSize.height + 20 < card("swift").fittingSize.height)
+        let window = offscreenWindow(bare.fittingSize)
+        defer { window.close() }
+        window.contentView = bare
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let pressed = accessible("Copy code", in: bare).contains { $0.accessibilityPerformPress?() == true }
+        #expect(pressed)
+        #expect(copied == ["a\nb\nc\n"])
+    }
+
     @Test(
         "Unconstrained sizing probes preserve a live message text view's container width and single-line sizing wraps accurately"
     )
@@ -748,7 +816,7 @@ struct NativeMessageTextTests {
                 [MessageBodyRun(text: "one\(separator)\(separator)two")],
                 fontSize: 14, textColor: .labelColor, linkColor: .linkColor)
             let style = text.attribute(.paragraphStyle, at: 4, effectiveRange: nil) as? NSParagraphStyle
-            #expect(style?.maximumLineHeight == 7)
+            #expect((3...6).contains(style?.maximumLineHeight ?? 0))
         }
     }
 }

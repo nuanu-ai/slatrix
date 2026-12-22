@@ -1104,11 +1104,16 @@ private final class ComposerTextView: NSTextView, NSTextStorageDelegate {
                     style(current), block: block(current), mention: current[.composerMention] as? ComposerMention,
                     link: current[.composerLink] as? URL), range: part)
         }
-        // A neighbor's padding depends on whether this range is code too.
+        space(storage, around: range)
+    }
+
+    /// The gaps between lines and beside mentions, which depend on what `range`'s neighbors are too.
+    private func space(_ text: NSMutableAttributedString, around range: NSRange) {
         let start = max(0, range.location - 1)
-        MessageBlocks.padCodeBlocks(
-            storage, in: NSRange(location: start, length: min(storage.length, NSMaxRange(range) + 1) - start),
-            fontSize: fontSize)
+        let near = NSRange(location: start, length: min(text.length, NSMaxRange(range) + 1) - start)
+        MessageBlocks.padCodeBlocks(text, in: near, fontSize: fontSize)
+        MessageBlocks.spaceLines(text, in: near, fontSize: fontSize)
+        PillLayoutManager.makeRoom(text, in: near)
     }
 
     /// A paragraph is one block: when an edit joins two, the first one's wins.
@@ -1133,10 +1138,7 @@ private final class ComposerTextView: NSTextView, NSTextStorageDelegate {
             }
             self.restyle(paragraph)
         }
-        let start = max(0, paragraphs.location - 1)
-        MessageBlocks.padCodeBlocks(
-            storage, in: NSRange(location: start, length: min(storage.length, NSMaxRange(paragraphs) + 1) - start),
-            fontSize: fontSize)
+        space(storage, around: paragraphs)
     }
 
     // MARK: Typing
@@ -1286,7 +1288,7 @@ private final class ComposerTextView: NSTextView, NSTextStorageDelegate {
                 text.append(NSAttributedString(string: "\n", attributes: attributes([], block: paragraph.block)))
             }
         }
-        MessageBlocks.padCodeBlocks(text, in: NSRange(location: 0, length: text.length), fontSize: fontSize)
+        space(text, around: NSRange(location: 0, length: text.length))
         return text
     }
 
