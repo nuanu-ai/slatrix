@@ -549,6 +549,19 @@ final class MessageTextView: NSTextView {
         NSPasteboard.general.setString(copied, forType: .string)
     }
 
+    /// Whether any laid-out line reaches into `rect`, asking only for the lines level with it.
+    func hasText(in rect: NSRect) -> Bool {
+        guard let layoutManager, let textContainer, bounds.intersects(rect) else { return false }
+        let area = rect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+        let glyphs = layoutManager.glyphRange(forBoundingRectWithoutAdditionalLayout: area, in: textContainer)
+        var found = false
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, stop in
+            found = used.intersects(area)
+            stop.pointee = ObjCBool(found)
+        }
+        return found
+    }
+
     /// A message never scrolls the timeline: AppKit asks a resized text view to reveal its selection, which would
     /// pull a resizing conversation away from its newest message.
     override func scrollToVisible(_ rect: NSRect) -> Bool { false }

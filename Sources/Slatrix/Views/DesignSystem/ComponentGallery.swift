@@ -339,10 +339,13 @@ struct ComponentGallery: View {
                 PopoverSurface { EmojiPicker(recent: ["👍", "🎉", "✅", "👀"]) { _ in } }
             }
             VStack(alignment: .leading, spacing: m.sp8) {
-                caption("Hover toolbar, over a message's top edge")
-                MessageToolbar(
-                    quick: EmojiRecents.quick([]), isThread: false, isSaved: false, pending: false,
-                    actions: MessageRowActions(react: { _ in }, openReactions: {}, forward: {}))
+                caption("A hovered message's buttons, in its row and hung on its edge")
+                ForEach([true, false], id: \.self) { inRow in
+                    MessageToolbar(
+                        quick: EmojiRecents.quick([]), isThread: false, isSaved: false, pending: false,
+                        actions: MessageRowActions(react: { _ in }, openReactions: {}, forward: {}),
+                        band: inRow ? .init(height: m.row, line: m.row / 2) : nil)
+                }
             }
         }
     }
