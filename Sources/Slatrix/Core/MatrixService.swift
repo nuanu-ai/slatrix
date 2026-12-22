@@ -7,7 +7,7 @@ import Observation
 import UniformTypeIdentifiers
 
 enum MatrixServiceError: LocalizedError {
-    case signedOut, noRoom, invalidHomeserver, emptyName, preview
+    case signedOut, noRoom, invalidHomeserver, emptyName, preview, wrongPassword, awaitingApproval
     case request(String)
     var errorDescription: String? {
         switch self {
@@ -16,6 +16,8 @@ enum MatrixServiceError: LocalizedError {
         case .invalidHomeserver: return "Enter a server address that starts with https://."
         case .emptyName: return "Enter a name."
         case .preview: return "This is a local preview. Sign in to send messages."
+        case .wrongPassword: return "Wrong username or password."
+        case .awaitingApproval: return "Still waiting for admin approval."
         case .request(let message): return message
         }
     }
@@ -255,6 +257,12 @@ struct SignOutWarning: Equatable {
     let title: String
     let message: String
     let action: String
+
+    static let agentSession = Self(
+        title: "Sign in again?",
+        message:
+            "This starts a new session for the agent. Its unsent messages are cleared, and it won’t be able to read older encrypted messages.",
+        action: "Sign in again")
 
     static func forExpiredSession(queuedCount: Int, hasFailedSends: Bool, isSoftLogout: Bool) -> Self? {
         let hasUnsent = queuedCount > 0 || hasFailedSends
@@ -2032,9 +2040,19 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             // Once Keychain points at this store it holds the device's keys; only an unsaved one is disposable.
             if !storeSaved { SessionStores.remove(storeID, roots: storeRoots) }
             status = .error
-            errorMessage = Self.safeError(error)
-            throw MatrixServiceError.request(Self.safeError(error))
+            let failure = Self.signInError(error)
+            errorMessage = failure.localizedDescription
+            throw failure
         }
+    }
+
+    private static func signInError(_ error: Error) -> MatrixServiceError {
+        let raw = String(describing: error).lowercased()
+        if raw.contains("awaiting_approval") || raw.contains("awaiting approval") || raw.contains("not been approved") {
+            return .awaitingApproval
+        }
+        if case .MatrixApi(let kind, _, _, _)? = error as? ClientError, case .forbidden = kind { return .wrongPassword }
+        return .request(safeError(error))
     }
 
     func restore() async {
@@ -6425,6 +6443,21 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             return nil
         }
     }
+    @ObservationIgnored private var signingSession: UUID?
+    /// Signs this device with the account's own identity, replacing one whose keys are gone. Element exchanges
+    /// encrypted messages only with signed devices. For an account that has no other device to vouch for this one.
+    func signDevice(password: String) async throws {
+        let session = sessionGeneration
+        guard signingSession != session, let id = user?.id else { return }
+        let encryption = try requireClient().encryption()
+        signingSession = session
+        defer { if signingSession == session { signingSession = nil } }
+        // Startup reads the saved device first; asking sooner would reset an identity that is already good.
+        await encryption.waitForE2eeInitializationTasks()
+        guard encryption.verificationState() == .unverified, let reset = try await encryption.resetIdentity()
+        else { return }
+        try await reset.reset(auth: .password(passwordDetails: .init(identifier: id, password: password)))
+    }
     func recoverEncryption(recoveryKey: String) async throws {
         try await requireClient().encryption().recover(recoveryKey: recoveryKey)
     }
@@ -6589,10 +6622,6 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         if (error as? URLError)?.code == .timedOut { return Self.connectionErrorText }
         let raw = String(describing: error).lowercased()
-        if raw.contains("awaiting_approval") || raw.contains("awaiting approval") || raw.contains("not been approved") {
-            return "Still waiting for admin approval."
-        }
-        if raw.contains("invalid username or password") { return "Wrong username or password." }
         if raw.contains("forbidden") { return "You don’t have permission to do that." }
         if raw.contains("unknown_token") || raw.contains("unknowntoken") || raw.contains("softlogout") {
             return "Your session expired. Sign in again."
