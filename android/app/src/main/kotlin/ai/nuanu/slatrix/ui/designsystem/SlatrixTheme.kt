@@ -73,6 +73,10 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
     val bubbleOutMeta = roles.getValue("bubbleOutMeta")
     val bubbleOutRule = roles.getValue("bubbleOutRule")
     val reaction = roles.getValue("reaction")
+    /** A reaction, half on its bubble and half on the wallpaper, so opaque and set apart from both by [bubbleRule]. */
+    val chip = if (dark) reaction else bubbleIn
+    /** A hairline that shows on a bubble in every theme: around a reaction and over the replies bar. */
+    val bubbleRule = textPrimary.copy(alpha = BubbleRuleAlpha)
     val dateChip = roles.getValue("dateChip")
     val onDateChip = roles.getValue("onDateChip")
     /** Frosted glass: the tab capsule's [glass] and the chat headers' [glassHeader], over a blur of what scrolls beneath. */
@@ -155,6 +159,7 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
 
     private companion object {
         const val PersonLift = 0.45f
+        const val BubbleRuleAlpha = 0.14f
         const val FileTileTintAlpha = 0.14f
         const val FileIconDarkLift = 0.38f
         const val FileIconLightShade = 0.18f

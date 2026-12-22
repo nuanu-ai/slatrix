@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
@@ -57,18 +56,18 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 
 /**
- * Slack's reaction chips under a message, each its emoji and count: a tap adds or takes back yours, a long press shows
- * who reacted. Chips already on a message stay still as history scrolls; newly added or toggled chips spring-pop in.
+ * Slack's reaction chips on a message's bottom edge, from its author's side, each its emoji and count: a tap adds or takes
+ * back yours, a long press shows who reacted. They lie half on the wallpaper, so each is opaque with an edge. Chips already on a message stay still as history scrolls; newly added or toggled chips spring-pop in.
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-internal fun Reactions(reactions: List<MessageReaction>, me: String?, names: Map<String, String>,
+internal fun Reactions(reactions: List<MessageReaction>, own: Boolean, me: String?, names: Map<String, String>,
     onToggle: ((String) -> Unit)?, onShowWho: () -> Unit) {
     val colors = SlatrixTheme.colors
     val context = LocalContext.current
     val mounted = remember { reactions.mapTo(mutableSetOf()) { it.key } }
-    FlowRow(Modifier.padding(top = UiMetrics.GapSmall), horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall),
-        verticalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapTiny, if (own) Alignment.End else Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(UiMetrics.GapTiny)) {
         for (reaction in reactions) {
             key(reaction.key) {
                 val existed = remember { reaction.key in mounted }
@@ -91,19 +90,18 @@ internal fun Reactions(reactions: List<MessageReaction>, me: String?, names: Map
                     }
                 }
                 // Yours is tinted with the accent, as on the Mac.
-                val fill = (if (reaction.mine) colors.accentTint else colors.reaction).compositeOver(colors.bubbleIn)
-                Row(Modifier.height(UiMetrics.ChipHeight)
+                val fill = if (reaction.mine) colors.accentTint.compositeOver(colors.chip) else colors.chip
+                Row(Modifier.heightIn(min = UiMetrics.ChipHeight)
                     .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
                     .background(fill, CircleShape)
-                    // Your own bubble tints every chip alike, so there yours also wears an edge in the accent, white there.
-                    .then(if (reaction.mine && colors.accentTint == colors.reaction) Modifier.border(UiMetrics.Divider, colors.accent, CircleShape)
-                        else Modifier)
+                    .border(UiMetrics.Divider, if (reaction.mine) colors.accent else colors.bubbleRule, CircleShape)
                     .semantics { selected = reaction.mine; contentDescription = chip(reaction, names, me) }
                     .combinedClickable(onLongClickLabel = "See who reacted", onLongClick = onShowWho) { onToggle?.invoke(reaction.key) }
-                    .padding(horizontal = UiMetrics.GapSmall),
+                    .padding(horizontal = UiMetrics.GapSmall, vertical = UiMetrics.LineGap),
                     horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapTiny), verticalAlignment = Alignment.CenterVertically) {
-                    Text(reaction.key, style = MaterialTheme.typography.bodyLarge)
-                    Text("${reaction.count}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium,
+                    // Another client's reaction can be a word of any length.
+                    Text(reaction.key, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${reaction.count}", style = MaterialTheme.typography.labelLarge, maxLines = 1,
                         color = if (reaction.mine) colors.accent else colors.textPrimary)
                 }
             }
@@ -111,32 +109,33 @@ internal fun Reactions(reactions: List<MessageReaction>, me: String?, names: Map
     }
 }
 
-/** The bar at the foot of a thread's root bubble: who replied last, how many replies and when; a tap opens the thread. */
+/** The bar at the foot of a thread's root bubble, as wide as the bubble: who replied last, how many replies and when; a tap opens the thread. */
 @Composable
-internal fun ThreadReplies(thread: MessageThread, onOpen: (() -> Unit)?) {
+internal fun ThreadReplies(thread: MessageThread, onOpen: () -> Unit) {
     val colors = SlatrixTheme.colors
-    Column(Modifier.padding(top = UiMetrics.GapSmall)) {
-        HorizontalDivider(color = colors.border)
-        Row(Modifier.heightIn(min = UiMetrics.ThreadBar)
-            .semantics { if (thread.unread) stateDescription = "Unread replies" }
-            .then(if (onOpen != null) Modifier.clickable(onClickLabel = "View thread", onClick = onOpen) else Modifier),
+    Column {
+        HorizontalDivider(color = colors.bubbleRule)
+        Row(Modifier.semantics { if (thread.unread) stateDescription = "Unread replies" }
+            .clickable(onClickLabel = "View thread", onClick = onOpen)
+            .padding(horizontal = UiMetrics.BubbleInset, vertical = UiMetrics.GapSmall),
             horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall), verticalAlignment = Alignment.CenterVertically) {
             thread.lastReplier?.let {
                 LiveAvatar(it, UiMetrics.Facepile, thread.lastReplierAvatarUrl)
             }
             if (thread.unread) Box(Modifier.size(UiMetrics.GapSmall).background(colors.accent, CircleShape))
-            Text("${thread.replies} ${if (thread.replies == 1) "reply" else "replies"}", style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (thread.unread) FontWeight.SemiBold else FontWeight.Normal,
-                color = colors.accent, maxLines = 1)
-            thread.lastReplyAt?.let { at ->
-                val now = System.currentTimeMillis()
-                val spoken = remember(at) { lastReplySpoken(at, now) }
-                Text(remember(at) { lastReplyLabel(at, now) },
-                    Modifier.weight(1f, fill = false).semantics { contentDescription = spoken },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Takes what the picture and the chevron leave, which keeps the chevron at the bar's end.
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall), verticalAlignment = Alignment.CenterVertically) {
+                Text("${thread.replies} ${if (thread.replies == 1) "reply" else "replies"}", style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (thread.unread) FontWeight.SemiBold else FontWeight.Normal,
+                    color = colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                thread.lastReplyAt?.let { at ->
+                    val now = System.currentTimeMillis()
+                    val spoken = remember(at) { lastReplySpoken(at, now) }
+                    Text(remember(at) { lastReplyLabel(at, now) }, Modifier.weight(1f, fill = false).semantics { contentDescription = spoken },
+                        style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-            if (onOpen != null) Icon(SlackIcons.ChevronRight, null, Modifier.size(UiMetrics.Icon), tint = colors.textSecondary)
+            Icon(SlackIcons.ChevronRight, null, Modifier.size(UiMetrics.Icon), tint = colors.textSecondary)
         }
     }
 }

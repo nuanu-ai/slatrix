@@ -103,6 +103,13 @@ Chat bubbles use `bubbleShape(own, grouped, last)`: `20dp` outer corners, `8dp` 
 
 Outgoing bubbles leave a `12%` far-side gutter (`BubbleGutter`), and incoming bubbles leave a gutter that grows smoothly from `24dp` on 320dp phones to `56dp` on 412dp phones.
 
+One layout places what a bubble holds, `BubbleParts` in `MessageRow.kt`:
+- The time stays in the bottom corner of the message, on the baseline of its last line. When it doesn't fit there the bubble grows, and only at its widest does the time take a line of its own. After a quote or a code block it always does. On a picture it lies on the picture, or beside or under one too small to hold it.
+- The bubble is as wide as its widest part. A quote, a file and the replies bar never stretch it; the bar runs its full width, under the time.
+- Reactions lie outside, over the bubble's bottom edge by `4dp`, so adding one moves nothing inside.
+- Nothing that comes later changes a bubble's size or moves its text, except an edit and the replies bar. Your time keeps room for the ticks and for "Not sent", and audio for its longest time and an error. A quote still loading takes two thirds of the widest text and keeps that.
+- A chip's touch target grows down and sideways, never into the bubble.
+
 Consistent rhythm across screens comes from `UiMetrics`:
 - Lists use `GapLarge` (`16dp`) horizontal gutters, `ConversationRow` (`72dp`) with `RowAvatar` (`48dp`) for two-line conversation rows, `CompactRow` (`48dp`) for one-line entries, and `Touch` (`48dp`) minimum hit targets on every interactive row and button.
 - Search fields use capsule styling (`CircleShape`, `SearchBar = 48dp` or `SearchField = 40dp`).
@@ -140,7 +147,7 @@ Normalized 0..1 progress animations pass `Motion.UnitThreshold` (`0.001f`) and p
 - Jump-to-bottom and highlights: the scroll-to-bottom FAB scales and fades both in (`Motion.snappy()`) and out (`Motion.gentle()`), and tapping it uses `animateScrollToItem(0)`. Jump highlights hold for `1500ms` (`UiMetrics.HighlightMillis`), then fade out smoothly on `Motion.gentle(UnitThreshold)`.
 - Bottom sheets: `BottomSheet` springs up on `Motion.spatial(UnitThreshold)`, tracks downward drags and nested scroll handoffs 1:1 with the scrim, carries release fling velocity into `settle` and `dismiss`, consumes touches while exiting so actions never double-fire, and slides completely off-screen on `Motion.gentle(PixelThreshold)` before calling `onDismissRequest`.
 - Composer: reply, edit, and also-send banners expand upward from the bottom via `AnimatedVisibility` (`Motion.spatial()` enter, `Motion.gentle()` exit) so the input field and bottom toolbar stay anchored without clipping, while `LiveChannelScreen` defers `Scaffold` bar padding into layout; the input capsule shifts its `1dp` border smoothly from `colors.border` to `colors.accent` on focus (`Motion.gentle()`), date chips carry a crisp `1dp` `colors.glassEdge` hairline, and `ComposerSendButton` morphs cleanly between disabled and filled accent states while keeping its `"Send message"` or `"Save changes"` accessibility label intact.
-- Live status shimmer: `ShimmerText` draws a breathing accent dot (`5dp`) and a subtle specular sheen inside `drawWithContent` (`BlendMode.SrcAtop`) over full-contrast base text for live typing indicators and `"Sending…"` states, skipping infinite animation whenever reduced motion is active.
+- Live status shimmer: `ShimmerText` draws a breathing accent dot (`5dp`) and a subtle specular sheen inside `drawWithContent` (`BlendMode.SrcAtop`) over full-contrast base text for live typing indicators, skipping infinite animation whenever reduced motion is active.
 - Media viewer: when zoom is `1x`, dragging vertically tracks the image 1:1 while scaling it slightly and fading both backdrop and top bar; releasing past `UiMetrics.ViewerDismiss` (`120dp`) or flicking past `SheetDismissVelocity` dismisses smoothly on `Motion.gentle(PixelThreshold)`, and shorter drags spring back on `Motion.snappy(PixelThreshold)`. Zoomed images pan freely without triggering dismiss.
 - Later cards: swiping past `UiMetrics.Swipe` animates the card off-screen on `Motion.gentle(PixelThreshold)`, and cancelled swipes spring home on `Motion.snappy(PixelThreshold)`.
 
