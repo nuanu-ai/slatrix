@@ -969,7 +969,7 @@ struct TimelineHostedTests {
         var root = Self.messages(0..<1, prefix: "Root")[0]
         root.id = root.eventID
         let replies = Self.messages(1..<7, prefix: "Reply")
-        let harness = Harness(width: 400, height: 558)
+        let harness = Harness(width: 400, height: 580)
         defer { harness.close() }
         let thread = threadPane(harness, root: root, replies: replies) { true }
         defer { thread.gate.release() }
@@ -1139,9 +1139,9 @@ struct TimelineHostedTests {
         root.id = root.eventID
         let harness = Harness(width: 400, height: 600)
         defer { harness.close() }
-        let thread = threadPane(harness, root: root, replies: Self.messages(1..<36, prefix: "Reply")) { false }
+        let thread = threadPane(harness, root: root, replies: Self.messages(1..<33, prefix: "Reply")) { false }
         defer { thread.gate.release() }
-        await settle(harness) { harness.top(of: "Reply 35") != nil }
+        await settle(harness) { harness.top(of: "Reply 32") != nil }
         // The replies alone sit within the three screens history loads ahead; with the root above them they don't.
         let table = try #require(harness.scrollView?.documentView as? NSTableView)
         let screen = 600 - Self.insets.top - Self.insets.bottom
@@ -2687,7 +2687,7 @@ struct MessageRowLayoutTests {
         #expect(height(pane: 700) > height(pane: 744))
     }
 
-    @Test("A sender's one-line message takes 50 pt with the gap above it, and each one under it 24")
+    @Test("A sender's one-line message takes 54 pt with the gap above it, and each one under it 28")
     func rhythm() {
         let appearance = AppearanceStore()
         let saved = appearance.density
@@ -2701,11 +2701,11 @@ struct MessageRowLayoutTests {
                 .environmentObject(appearance)
             return NSHostingController(rootView: row).sizeThatFits(in: CGSize(width: 744, height: 10_000)).height
         }
-        #expect(abs(height(grouped: false) - 50) <= 0.5, "\(height(grouped: false))")
-        #expect(abs(height(grouped: true) - 24) <= 0.5, "\(height(grouped: true))")
+        #expect(abs(height(grouped: false) - 54) <= 0.5, "\(height(grouped: false))")
+        #expect(abs(height(grouped: true) - 28) <= 0.5, "\(height(grouped: true))")
     }
 
-    @Test("A day takes 20 pt above its 16 pt line, and adds 2 below it where a compact row brings only 2 of its own")
+    @Test("A day takes 36 pt in both densities")
     func dayDivider() {
         let appearance = AppearanceStore()
         let saved = appearance.density
@@ -2716,7 +2716,7 @@ struct MessageRowLayoutTests {
             return NSHostingController(rootView: day).sizeThatFits(in: CGSize(width: 744, height: 10_000)).height
         }
         #expect(height(.comfortable) == 36)
-        #expect(height(.compact) == 38)
+        #expect(height(.compact) == 36)
     }
 
     @Test(
