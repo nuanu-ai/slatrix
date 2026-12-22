@@ -367,10 +367,10 @@ class MatrixConversationTest {
             timeline.emit(listOf(TimelineDiff.PushFront(conversationItem("p$page", "\$p$page", "Page $page"))))
         }
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$missing", work = work)
-        val settled = conversation.state.first { it.rows.messages.size >= 6 && !it.loadingHistory && !it.seekingTarget }
+        val settled = conversation.state.first { it.rows.messages.size >= 11 && !it.loadingHistory && !it.seekingTarget }
         assertNull(settled.highlight)
         assertFalse(settled.seekingTarget)
-        assertEquals("Bounded backward pagination stops after 5 pages", 5, timeline.pages)
+        assertEquals("As far back as the Mac looks", 10, timeline.pages)
         conversation.close()
     }
 
@@ -2396,18 +2396,18 @@ class MatrixConversationTest {
             override suspend fun paginateBackwards(numEvents: UShort): Boolean {
                 pages++
                 val id = 100 - pages
-                val eventId = if (pages == 6) "\$very-old" else "\$r$id"
+                val eventId = if (pages == 11) "\$very-old" else "\$r$id"
                 listener?.onUpdate(listOf(TimelineDiff.PushFront(
                     conversationItem("r$id", eventId, "Reply $id", timestamp = 1_700_000_000_000uL + id.toULong() * 1_000uL),
                 )))
-                return pages >= 6
+                return pages >= 11
             }
         }
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$very-old", work = work)
         try {
             val afterSearch = conversation.state.first { !it.loading && !it.preview && !it.seekingTarget }
-            assertNull("Target beyond 5-page search cap is not highlighted", afterSearch.highlight)
-            assertEquals(5, pages)
+            assertNull("Target beyond the search cap is not highlighted", afterSearch.highlight)
+            assertEquals(10, pages)
             conversation.loadOlder().join()
             val afterManualPage = conversation.state.first { !it.hasMore }
             assertNull("Expired target must stay cleared so later pages never hijack scroll/highlight", afterManualPage.highlight)
@@ -2428,7 +2428,7 @@ class MatrixConversationTest {
         ProfileDetails.Unavailable, false, null), null, replies)
 }
 
-private class JumpRoom(private val live: Timeline, private val around: Timeline,
+internal class JumpRoom(private val live: Timeline, private val around: Timeline,
     private val threadRoots: Map<String, String> = emptyMap()) : Room(NoHandle) {
     val focuses = mutableListOf<TimelineFocus>()
     val receipts = mutableMapOf<Pair<ReceiptType, ReceiptThread>, UserReceipt>()
@@ -2509,6 +2509,7 @@ internal class ConversationRoom(private val value: Timeline) : Room(NoHandle) {
     fun queue(update: RoomSendQueueUpdate) = queueListeners.forEach { it.onUpdate(update) }
     /** Events sent straight to the room, past its send queue, as their type and JSON content. */
     val raw = Channel<Pair<String, String>>(Channel.UNLIMITED)
+    override fun membership() = org.matrix.rustcomponents.sdk.Membership.JOINED
     override suspend fun sendRaw(eventType: String, content: String): String {
         // As the bindings refuse a call on a closed room.
         check(!uniffiIsDestroyed) { "Room object has already been destroyed" }

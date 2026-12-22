@@ -14,6 +14,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -741,6 +742,39 @@ class MatrixRoomsTest {
 
         assertTrue(rooms.finishSending())
         assertFalse(rooms.unsent.first())
+        rooms.close()
+    }
+
+    // capability: composer.attachments
+    @Test fun aFileStillOnItsWayToTheSendQueueKeepsTheDeliveryGoing() = runTest {
+        val client = RoomsClient(emptyList())
+        val holding = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false), outgoing = MutableStateFlow(true))
+        assertTrue(holding.unsent.first())
+        holding.close()
+
+        var queued = false
+        var queuedFirst: Boolean? = null
+        client.onSend = { queuedFirst = queued }
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false),
+            outgoing = flow { if (!queued) emit(true); queued = true; emit(false) })
+        assertTrue(rooms.finishSending())
+        assertEquals("The queues can only finish a file they have", true, queuedFirst)
+        rooms.close()
+    }
+
+    // capability: thread.send-to-channel
+    @Test fun aDeliveryStaysForTheChannelCopyOfAReplyItSent() = runTest {
+        val client = RoomsClient(emptyList())
+        var replied = false
+        var copied = false
+        client.resumeSending = { replied = true }
+        // The copy is on its way once the reply went, and done for whoever waits it out.
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false), outgoing = flow {
+            if (replied && !copied) { emit(true); copied = true }
+            emit(false)
+        })
+        assertTrue(rooms.finishSending())
+        assertTrue(copied)
         rooms.close()
     }
 

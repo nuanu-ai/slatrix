@@ -861,6 +861,7 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
             queueListeners += listener
             return object : TaskHandle(NoHandle) { override fun cancel() { queueListeners -= listener } }
         }
+        override fun membership() = org.matrix.rustcomponents.sdk.Membership.JOINED
         override suspend fun sendRaw(eventType: String, content: String): String {
             // As the bindings refuse a call on a closed room.
             check(!uniffiIsDestroyed) { "Room object has already been destroyed" }
