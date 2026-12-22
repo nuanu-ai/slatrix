@@ -188,6 +188,8 @@ data class ConversationState(
     val highlight: String? = null,
     /** Counts jumps within the open conversation, so a second one to the same message shows it again. */
     val jump: Int = 0,
+    /** A jump is waiting for its message to load, while these rows stay. */
+    val finding: Boolean = false,
     /** Loaded around an older message rather than live, until the reader reaches the newest and it turns live. */
     val focused: Boolean = false,
     /** The first message after the read marker, which Slack's New line goes above; a thread has none, as on the Mac. */
@@ -581,7 +583,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         preview = inPreview,
                         hasMore = it.hasMore || reset || swapped,
                         focused = source.focused, highlight = arrivedAt ?: foundHighlight, firstUnread = unread,
-                        jump = if (arrivedAt == null) it.jump else it.jump + 1, landed = it.landed && arrivedAt == null,
+                        jump = if (arrivedAt == null) it.jump else it.jump + 1, finding = it.finding && arrivedAt == null, landed = it.landed && arrivedAt == null,
                         startsAtUnread = it.startsAtUnread && arrivedAt == null,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
                         seekingTarget = stillSeeking,
@@ -1320,7 +1322,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 state
             } else {
                 matched = true
-                state.copy(highlight = eventId, jump = state.jump + 1, startsAtUnread = false, landed = false)
+                state.copy(highlight = eventId, jump = state.jump + 1, finding = false, startsAtUnread = false, landed = false)
             }
         }
         return matched
@@ -1344,14 +1346,19 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 currentCoroutineContext().ensureActive()
                 false
             }
+            if (!found) mutableState.update { it.copy(finding = false) }
             // On its own, so the next jump doesn't leave the notice up.
             if (!found) operations.launch { announce("Couldn’t open this message.") }
         }
+        mutableState.update { it.copy(finding = finding?.isActive == true) }
         return true
     }
 
     /** Gives up a jump still loading: whatever the reader did last is where they go. */
-    fun stay() { finding?.cancel() }
+    fun stay() {
+        finding?.cancel()
+        mutableState.update { it.copy(finding = false) }
+    }
 
     /** Waits out a jump still loading. False when it went elsewhere, where a page asked for here isn't wanted. */
     private suspend fun afterJump(): Boolean {

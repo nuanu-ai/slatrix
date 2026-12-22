@@ -1567,12 +1567,14 @@ class MatrixConversationTest {
         assertTrue(conversation.goTo("\$old"))
         runCurrent()
         assertEquals(before.rows, conversation.state.value.rows)
+        assertTrue("It says it is looking", conversation.state.value.finding)
         live.emit(listOf(TimelineDiff.PushBack(conversationItem("newer", "\$newer", "Just came"))))
         conversation.state.first { it.rows.messages.last().body == "Just came" }
         checkNotNull(room.aroundReady).complete(Unit)
         val there = conversation.state.first { it.focused }
         assertEquals(listOf("Earlier"), there.rows.messages.map { it.body })
         assertEquals("The rows and what to light up come together", "\$old" to before.jump + 1, there.highlight to there.jump)
+        assertFalse(there.finding)
         assertTrue("Never empty or loading: $seen", seen.all { it.rows.isNotEmpty() && !it.loading && !it.preview })
 
         conversation.close()
@@ -1604,6 +1606,7 @@ class MatrixConversationTest {
         conversation.goTo("\$old")
         runCurrent()
         conversation.goTo("\$new")
+        assertFalse("Nothing is being looked for any more", conversation.state.value.finding)
         checkNotNull(room.aroundReady).complete(Unit)
         advanceUntilIdle()
         assertEquals("\$new" to false, conversation.state.value.let { it.highlight to it.focused })
@@ -1714,9 +1717,11 @@ class MatrixConversationTest {
         val seen = mutableListOf<ConversationState>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { conversation.state.collect { seen += it } }
         assertTrue(conversation.goTo("\$r7"))
+        assertTrue(conversation.state.value.finding)
         gate.complete(Unit)
         val there = conversation.state.first { it.highlight == "\$r7" }
         assertEquals(before.jump + 1, there.jump)
+        assertFalse(there.finding)
         assertTrue("The replies on screen stay: $seen", seen.all { state -> !state.preview && state.rows.messages.any { it.eventId == "\$r9" } })
         conversation.goTo("\$gone")
         assertEquals("Couldn’t open this message.", conversation.state.first { it.notice != null }.notice)
