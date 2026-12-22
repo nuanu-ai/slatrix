@@ -2394,6 +2394,22 @@ struct TimelineHostedTests {
         }
     }
 
+    @Test("With Reduce Motion a message goes on fading in when the next one comes; a scroll ends it")
+    func reduceMotionFadesOverlap() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        try await reducingMotion {
+            harness.service.messages += arriving(0..<1)
+            harness.hold(at: 0.03)
+            let before = try #require(harness.travels()["New-0"]?.opacity)
+            try #require(before < 1)
+            harness.service.messages += arriving(1..<2)
+            #expect(harness.travels()["New-0"]?.opacity == before)
+            harness.scroll(toTop: harness.clip.bounds.minY - 10)
+            #expect(harness.still)
+        }
+    }
+
     @Test("A reaction still growing leaves none of it to the message that takes its cell")
     func recycledReactionIsWhole() async throws {
         var messages = Self.messages(0..<120)

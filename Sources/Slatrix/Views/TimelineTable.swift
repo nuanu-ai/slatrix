@@ -220,6 +220,7 @@ struct TimelineTable: NSViewRepresentable {
     private static let glideKey = "slatrix.glide"
     /// Starts the name of every animation on a row that ends with the row in its place.
     private static let travelKey = "slatrix.travel"
+    private static let fadeKey = "slatrix.fade"
     /// A message older than this as it lands was sent while the app was away.
     private static let justSent: TimeInterval = 60
     private static let spareCells = 20
@@ -1267,7 +1268,7 @@ struct TimelineTable: NSViewRepresentable {
         fade.duration = Motion.arrivalDuration
         fade.fillMode = .backwards
         fade.timingFunction = Motion.curve
-        layer.add(fade, forKey: "\(Self.travelKey).fade")
+        layer.add(fade, forKey: Self.fadeKey)
     }
 
     private func shown(from row: Int, _ side: Int) -> NSTableRowView? {
@@ -1283,10 +1284,7 @@ struct TimelineTable: NSViewRepresentable {
     private static func follow(_ leader: CALayer?, with layer: CALayer) {
         for key in layer.animationKeys() ?? [] where key.hasPrefix(travelKey) { layer.removeAnimation(forKey: key) }
         for key in leader?.animationKeys() ?? [] where key.hasPrefix(travelKey) {
-            guard let animation = leader?.animation(forKey: key) as? CABasicAnimation, animation.isAdditive else {
-                continue
-            }
-            layer.add(animation, forKey: key)
+            if let animation = leader?.animation(forKey: key) { layer.add(animation, forKey: key) }
         }
     }
 
@@ -1299,8 +1297,11 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     private static func rest(_ rowView: NSTableRowView) {
-        if let layer = rowView.layer { follow(nil, with: layer) }
-        (rowView.view(atColumn: 0) as? TimelineCell)?.layer?.removeAnimation(forKey: kCATransition)
+        if let layer = rowView.layer {
+            follow(nil, with: layer)
+            layer.removeAnimation(forKey: fadeKey)
+        }
+        (rowView.view(atColumn: 0) as? TimelineCell)?.endFade()
     }
 
     /// The reader takes over.
