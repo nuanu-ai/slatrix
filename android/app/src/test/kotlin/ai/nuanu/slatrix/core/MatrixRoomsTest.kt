@@ -1,5 +1,10 @@
 package ai.nuanu.slatrix.core
 
+import org.matrix.rustcomponents.sdk.TimelineConfiguration
+import org.matrix.rustcomponents.sdk.Timeline
+import org.matrix.rustcomponents.sdk.QueueWedgeError
+import org.matrix.rustcomponents.sdk.EventOrTransactionId
+import org.matrix.rustcomponents.sdk.EventSendState
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -9,6 +14,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -691,6 +697,42 @@ class MatrixRoomsTest {
     }
 
     // capability: composer.send
+    @Test fun whatAnExpiredSessionCouldntSendGoesOutAfterSigningInAgain() = runTest {
+        val expired = EventSendState.SendingFailed(QueueWedgeError.ExpiredAccessToken, false)
+        val timeline = ConversationTimeline(listOf(
+            conversationItem("a", "\$old", "Fixed typo", editable = true, editState = expired),
+            conversationItem("b", "refused", "Too big", local = true,
+                sendState = EventSendState.SendingFailed(QueueWedgeError.GenericApiError("403"), false)),
+            conversationItem("c", "txn", "On my way", local = true, sendState = expired)))
+        val client = RoomsClient(listOf(TestRoom(roomInfo("!team:example.org", "Team")).also { it.timeline = timeline }))
+        client.queued = listOf("edit" to "!team:example.org", "refused" to "!team:example.org", "txn" to "!team:example.org")
+        val sync = RoomsSync()
+        client.services.trySend(sync)
+        val rooms = MatrixRooms(backgroundScope, client)
+        assertEquals(EventOrTransactionId.EventId("\$old"), timeline.retried.receive())
+        assertEquals(EventOrTransactionId.TransactionId("txn"), timeline.retried.receive())
+        rooms.close()
+    }
+
+    // capability: composer.send
+    @Test fun whatAnExpiredSessionCouldntSendIsTriedAgainWhenItsRoomCouldntBeRead() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("c", "txn", "On my way", local = true,
+            sendState = EventSendState.SendingFailed(QueueWedgeError.ExpiredAccessToken, false))))
+        val room = TestRoom(roomInfo("!team:example.org", "Team"))
+        val client = RoomsClient(listOf(room))
+        client.queued = listOf("txn" to "!team:example.org")
+        val sync = RoomsSync()
+        client.services.trySend(sync)
+        val rooms = MatrixRooms(backgroundScope, client)
+        room.opened.receive()
+        room.timeline = timeline
+        sync.emitState(SyncServiceState.OFFLINE)
+        sync.emitState(SyncServiceState.RUNNING)
+        assertEquals(EventOrTransactionId.TransactionId("txn"), timeline.retried.receive())
+        rooms.close()
+    }
+
+    // capability: composer.send
     @Test fun whatStillWaitsGoesOutWhileTheAppIsHidden() = runTest {
         val client = RoomsClient(emptyList())
         client.queued = listOf("offline" to "!a:example.org")
@@ -701,6 +743,46 @@ class MatrixRoomsTest {
         assertTrue(rooms.finishSending())
         assertFalse(rooms.unsent.first())
         rooms.close()
+    }
+
+    // capability: composer.attachments
+    @Test fun aFileStillOnItsWayToTheSendQueueKeepsTheDeliveryGoing() = runTest {
+        val client = RoomsClient(emptyList())
+        val holding = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false), outgoing = MutableStateFlow(true))
+        assertTrue(holding.unsent.first())
+        holding.close()
+
+        var queued = false
+        var queuedFirst: Boolean? = null
+        client.onSend = { queuedFirst = queued }
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false),
+            outgoing = flow { if (!queued) emit(true); queued = true; emit(false) })
+        assertTrue(rooms.finishSending())
+        assertEquals("The queues can only finish a file they have", true, queuedFirst)
+        rooms.close()
+    }
+
+    // capability: thread.send-to-channel
+    @Test fun aDeliveryStaysForTheChannelCopyOfAReplyItSent() = runTest {
+        val client = RoomsClient(emptyList())
+        var replied = false
+        var copied = false
+        client.resumeSending = { replied = true }
+        // The copy is on its way once the reply went, and done for whoever waits it out.
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false), outgoing = flow {
+            if (replied && !copied) { emit(true); copied = true }
+            emit(false)
+        })
+        assertTrue(rooms.finishSending())
+        assertTrue(copied)
+        rooms.close()
+    }
+
+    // capability: auth.sign-in
+    @Test fun theUnsentMessagesOfAnExpiredSessionAreCountedInEveryRoom() = runTest {
+        val client = RoomsClient(emptyList())
+        client.queued = listOf("first" to "!a:example.org", "second" to "!b:example.org")
+        assertEquals(2, unsentCount(client))
     }
 
     // capability: composer.send
@@ -1239,6 +1321,13 @@ private class RoomsClient(var cached: List<Room>) : Client(NoHandle) {
 }
 
 private class TestRoom(var info: RoomInfo, var latest: LatestEventValue = LatestEventValue.None) : Room(NoHandle) {
+    var timeline: Timeline? = null
+    val opened = Channel<Unit>(Channel.UNLIMITED)
+    override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline {
+        val now = timeline
+        opened.trySend(Unit)
+        return checkNotNull(now)
+    }
     val sendQueueEnabled = MutableStateFlow(true)
     override fun isSendQueueEnabled() = sendQueueEnabled.value
     override fun enableSendQueue(enable: Boolean) { sendQueueEnabled.value = enable }

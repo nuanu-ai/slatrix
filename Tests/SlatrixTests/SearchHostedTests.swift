@@ -185,4 +185,32 @@ struct SearchHostedTests {
         // Only the results page searches messages.
         #expect(await eventually { !harness.matrix.searchResults.isEmpty })
     }
+
+    @Test("Exact phrase turns on in the results' filters and off again")
+    func exactPhrase() async throws {
+        _ = NSApplication.shared
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let bar = SearchBar()
+        bar.submitted = MessageSearchQuery("team")
+        let hosting = NSHostingView(
+            rootView: SearchResultsView(
+                matrix: MatrixService.scratch(), bar: bar, onOpenMessage: { _ in }, onOpenRoom: { _ in },
+                onOpenProfile: { _, _ in }
+            ).environmentObject(AppearanceStore()))
+        let window = offscreenWindow(NSSize(width: 900, height: 600))
+        window.contentView = hosting
+        window.orderFrontRegardless()
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        func press() -> Bool {
+            accessible("Exact phrase", in: hosting).contains { $0.accessibilityPerformPress?() == true }
+        }
+        #expect(await eventually { press() })
+        #expect(await eventually { bar.submitted?.mode == .phrase })
+        #expect(await eventually { press() })
+        #expect(await eventually { bar.submitted?.mode == .query })
+    }
 }

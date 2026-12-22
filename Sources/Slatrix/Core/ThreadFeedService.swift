@@ -92,7 +92,7 @@ enum ThreadFeedMapping {
                 body: "Thread message is not available yet",
                 timestamp: Date(timeIntervalSince1970: Double(event.timestamp) / 1000), kind: "unavailable")
         }
-        if message.formattedBody?.localizedCaseInsensitiveContains("data-mx-spoiler") == true {
+        if message.hasSpoiler {
             message.body = "[Spoiler hidden]"
         }
         if case .ready(_, _, let avatar, _, _) = event.senderProfile { message.avatarURL = avatar }
@@ -1009,7 +1009,7 @@ final class RoomSubscriptionCoordinator {
             guard var message = MatrixMapping.message(event, roomID: roomID, ownUserID: nil) else {
                 throw MatrixServiceError.request("This message preview is unavailable.")
             }
-            if message.formattedBody?.localizedCaseInsensitiveContains("data-mx-spoiler") == true {
+            if message.hasSpoiler {
                 message.body = "[Spoiler hidden]"
             }
             preview.message = message

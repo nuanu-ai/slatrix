@@ -185,6 +185,25 @@ struct AccountTests {
     }
 
     // capability: agents.access
+    @Test("Turning off sending while a reply's thread is looked up keeps the reply from going out")
+    func revokedReply() async throws {
+        let root = try TemporaryDirectory()
+        let accounts = agents(in: root)
+        let room = SlowThreadRoom(noHandle: .init())
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: FakeClient(rooms: [room]), in: root,
+            access: AgentAccess(enabled: true, permissions: [room.id(): .write]))
+        bot.rooms = [ChatRoom(id: room.id(), name: "dev")]
+        room.lookup.arm()
+        let reply = Task { try await accounts.execute(["send", "--as", "bot", "#dev", "--thread", "$root", "late"]) }
+        try #require(await eventually { room.lookup.isWaiting })
+        try await accounts.setPermission(.read, for: bot, in: room.id())
+        room.lookup.release()
+        await #expect(throws: (any Error).self) { try await reply.value }
+        #expect(room.sent.all.isEmpty)
+    }
+
+    // capability: agents.access
     @Test("A channel grants access to its own agent, even with a different local room name")
     func channelAccess() async throws {
         let root = try TemporaryDirectory()
@@ -243,6 +262,24 @@ extension Accounts {
         if let access { try save(access, for: service) }
         if open.user != nil { select(open) }
         return service
+    }
+}
+
+private final class SlowThreadRoom: Room, @unchecked Sendable {
+    private final class Root: TimelineEvent, @unchecked Sendable {
+        override func threadRootEventId() -> String? { nil }
+    }
+    let lookup = Gate()
+    let sent = Recorder<String>()
+    override func id() -> String { "!dev:example.org" }
+    override func membership() -> Membership { .joined }
+    override func loadOrFetchEvent(eventId: String) async throws -> TimelineEvent {
+        await lookup.wait()
+        return Root(noHandle: .init())
+    }
+    override func sendRaw(eventType: String, content: String) async throws -> String {
+        sent.append(content)
+        return "$sent"
     }
 }
 

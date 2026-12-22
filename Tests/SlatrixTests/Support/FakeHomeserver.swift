@@ -269,6 +269,14 @@ final class FakeHomeserver: @unchecked Sendable {
             return target.contains("from=")
                 ? (200, ["chunk": [], "start": "end"]) : (200, ["chunk": messages, "start": "start", "end": "end"])
         }
+        // GET /_matrix/client/v1/rooms/{room}/relations/{root}/…: the whole thread in one page.
+        if method == "GET", segments.count >= 7, segments[4] == room, segments[5] == "relations" {
+            let replies = messages.filter {
+                let relation = ($0["content"] as? [String: Any])?["m.relates_to"] as? [String: Any]
+                return relation?["rel_type"] as? String == "m.thread" && relation?["event_id"] as? String == segments[6]
+            }
+            return (200, ["chunk": replies])
+        }
         return (404, ["errcode": "M_NOT_FOUND", "error": "Not found"])
     }
 }

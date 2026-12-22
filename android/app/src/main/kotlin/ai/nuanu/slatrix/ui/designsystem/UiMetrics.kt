@@ -104,6 +104,8 @@ object UiMetrics {
     const val ConnectionNoticeMillis = 2_000L
     /** How long a message jumped to stays highlighted, as on the Mac. */
     const val HighlightMillis = 1_500L
+    /** How far from a message far off a jump lands, to ease in the rest. */
+    val JumpReach = 160.dp
     /** Slack's message sheet: its icons and its Reply tile. */
     val SheetIcon = 24.dp
     val ActionTile = 86.dp
@@ -126,6 +128,11 @@ object UiMetrics {
     val ChipHeight = 24.dp
     /** The tallest an inline image gets; wider ones fill the row. */
     val MediaMaxHeight = 320.dp
+    /** A grid of pictures: its widest, each row's height by the grid's width, and the line between pictures. */
+    val PhotoGridMax = 440.dp
+    const val PhotoRow = 0.45f
+    val PhotoGap = 2.dp
+    const val PictureFadeMillis = 120
     /** Compact size cap for Matrix stickers. */
     val StickerMaxSize = 180.dp
     /** Inline audio player waveform/track dimensions. */

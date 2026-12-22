@@ -150,17 +150,20 @@ struct ChatMessage: Identifiable, Hashable {
     var timelineEventID: String? = nil
     /// The remote event ID, or the transaction ID of a local echo.
     var eventID: String { timelineEventID ?? id }
-    var supportsCaptionEditing: Bool {
+    var isMedia: Bool {
         ["m.image", "m.file", "m.video", "m.audio"].contains(kind) && attachment != nil
     }
+    /// Words the sender hid. No editor here can hide them again, so an edit would send them in the open.
+    var hasSpoiler: Bool { formattedBody?.localizedCaseInsensitiveContains("data-mx-spoiler") == true }
+    var supportsCaptionEditing: Bool { isMedia && !hasSpoiler }
     var showsMessageBody: Bool {
         if kind == "m.sticker" { return false }
-        if supportsCaptionEditing { return mediaCaption.map { !$0.isEmpty } ?? false }
+        if isMedia { return mediaCaption.map { !$0.isEmpty } ?? false }
         return !body.isEmpty && (attachment == nil || body != attachment?.name)
     }
     // The current edit composer submits Markdown as m.text. Other message
     // kinds need their own type-preserving edit/caption payload first.
-    var supportsTextEditing: Bool { kind == "m.text" && attachment == nil }
+    var supportsTextEditing: Bool { kind == "m.text" && attachment == nil && !hasSpoiler }
 }
 
 /// A message the reader asked to see, from pins, Later, search or a reply quote. Each jump is new, so jumping to the

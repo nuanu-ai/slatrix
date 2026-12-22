@@ -37,23 +37,23 @@ val LocalAvatarLoader = staticCompositionLocalOf<AvatarLoader> {
 
 /** Decodes [thumbnail]'s pictures, by URL and size, off the main thread and keeps them in memory for the session. */
 class SessionAvatars(private val thumbnail: suspend (url: String, sizePx: Int) -> ByteArray?) : AvatarLoader {
-    private val pictures = object : LruCache<String, ImageBitmap>(AvatarCacheBytes) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    // By URL, then by the size asked for.
+    private val pictures = object : LruCache<String, Map<Int, ImageBitmap>>(AvatarCacheBytes) {
+        override fun sizeOf(key: String, value: Map<Int, ImageBitmap>) = value.values.sumOf { it.width * it.height * 4 }
     }
 
     override fun cached(url: String, sizePx: Int): ImageBitmap? =
-        pictures["$url@$sizePx"] ?: pictures.snapshot().filterKeys { it.startsWith("$url@") }.values.maxByOrNull { it.width }
+        pictures[url]?.let { sizes -> sizes[sizePx] ?: sizes.values.maxByOrNull { it.width } }
 
-    override suspend fun load(url: String, sizePx: Int): ImageBitmap? = pictures["$url@$sizePx"]
+    override suspend fun load(url: String, sizePx: Int): ImageBitmap? = pictures[url]?.get(sizePx)
         ?: thumbnail(url, sizePx)?.let { bytes -> withContext(Dispatchers.Default) { decode(bytes, sizePx) } }
-            ?.also { pictures.put("$url@$sizePx", it) }
+            ?.also { synchronized(pictures) { pictures.put(url, pictures[url].orEmpty() + (sizePx to it)) } }
 
     /** Decodes upright via ImageDecoder (honoring EXIF orientation) and downscales to the avatar tile without OOM. */
     private fun decode(bytes: ByteArray, sizePx: Int): ImageBitmap? {
         val maxSide = max(sizePx * 2, 512)
         val decoded = try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val w = info.size.width
                 val h = info.size.height
                 if (w > 0 && h > 0) {

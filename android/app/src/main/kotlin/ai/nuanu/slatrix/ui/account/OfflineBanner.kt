@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -42,18 +44,22 @@ import kotlinx.coroutines.flow.StateFlow
 val LocalConnection = compositionLocalOf { ConnectionState.Connecting }
 val LocalConnectionRetry = compositionLocalOf<(() -> Unit)?> { null }
 
+/** Signs in again once the session has expired; null while it hasn't. */
+val LocalSignInAgain = compositionLocalOf<(() -> Unit)?> { null }
+
 /** Collects the connection here, so a change recomposes only the banners. */
 @Composable
-fun ProvideConnection(connection: StateFlow<ConnectionState>?, onRetry: (() -> Unit)? = null, content: @Composable () -> Unit) {
+fun ProvideConnection(connection: StateFlow<ConnectionState>?, onRetry: (() -> Unit)? = null, onSignInAgain: (() -> Unit)? = null,
+    content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalConnection provides (connection?.collectAsState()?.value ?: ConnectionState.Connecting),
-        LocalConnectionRetry provides onRetry, content = content)
+        LocalConnectionRetry provides onRetry, LocalSignInAgain provides onSignInAgain, content = content)
 }
 
 /** The connection has been down a moment: long enough for the banner and your own hollow dot, never a blink. */
 @Composable
 fun connectionLost(): Boolean {
     val connection = LocalConnection.current
-    val interrupted = connection != ConnectionState.Connected && connection != ConnectionState.Paused
+    val interrupted = connection != ConnectionState.Connected && connection != ConnectionState.Paused || LocalSignInAgain.current != null
     var lost by remember { mutableStateOf(false) }
     LaunchedEffect(interrupted) {
         if (interrupted) delay(UiMetrics.ConnectionNoticeMillis)
@@ -63,14 +69,16 @@ fun connectionLost(): Boolean {
 }
 
 /**
- * Says the app is offline once a drop has lasted a moment, as the Mac's connection notice does. It floats at the top
+ * Says the app is offline once a drop has lasted a moment, as the Mac's connection notice does, or that the session
+ * expired, which stays until someone signs in again. It floats at the top
  * of the box it is in, under the screen's header, so nothing under it moves.
  */
 @Composable
 fun OfflineBanner() {
     val connection = LocalConnection.current
     val onRetry = LocalConnectionRetry.current
-    val shown = connectionLost()
+    val signInAgain = LocalSignInAgain.current
+    val shown = connectionLost() || signInAgain != null
     Box(Modifier.fillMaxWidth().padding(horizontal = UiMetrics.GapLarge, vertical = UiMetrics.GapSmall), contentAlignment = Alignment.TopCenter) {
         AnimatedVisibility(shown,
             enter = fadeIn(Motion.spatial()) + scaleIn(Motion.spatial(), initialScale = 0.92f),
@@ -80,11 +88,16 @@ fun OfflineBanner() {
                 color = colors.tooltip, contentColor = colors.onTooltip) {
                 Row(Modifier.padding(horizontal = UiMetrics.GapLarge, vertical = UiMetrics.GapSmall),
                     horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (connection == ConnectionState.Offline) SlackIcons.Offline else SlackIcons.Reconnect,
-                        null, Modifier.size(UiMetrics.SmallIcon))
-                    Text(connection.label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge)
-                    onRetry?.let { retry ->
-                        TextButton(onClick = retry, colors = ButtonDefaults.textButtonColors(contentColor = colors.onTooltip)) { Text("Retry") }
+                    Icon(when {
+                        signInAgain != null -> Icons.Outlined.ErrorOutline
+                        connection == ConnectionState.Offline -> SlackIcons.Offline
+                        else -> SlackIcons.Reconnect
+                    }, null, Modifier.size(UiMetrics.SmallIcon))
+                    Text(if (signInAgain != null) "Your session expired." else connection.label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge)
+                    (signInAgain ?: onRetry)?.let { act ->
+                        TextButton(onClick = act, colors = ButtonDefaults.textButtonColors(contentColor = colors.onTooltip)) {
+                            Text(if (signInAgain != null) "Sign in again" else "Retry")
+                        }
                     }
                 }
             }

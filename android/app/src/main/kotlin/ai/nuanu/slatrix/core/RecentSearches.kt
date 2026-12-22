@@ -27,7 +27,7 @@ object RecentSearches {
  * breaks the rules, longer than the limit or with an oversized search, is dropped whole, as on the Mac.
  */
 class RecentSearchStore(context: Context, private val userId: String) {
-    private val values = context.getSharedPreferences("recent-searches", Context.MODE_PRIVATE)
+    private val values = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
     val recents: List<String>
         get() = values.getString(userId, null)?.let { stored ->
@@ -41,4 +41,6 @@ class RecentSearchStore(context: Context, private val userId: String) {
     }
 
     private fun fits(query: String) = query.toByteArray().size <= 1_024
+
+    companion object { const val NAME = "recent-searches" }
 }

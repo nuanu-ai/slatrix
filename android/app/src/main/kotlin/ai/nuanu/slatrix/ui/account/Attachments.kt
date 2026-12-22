@@ -3,9 +3,11 @@ package ai.nuanu.slatrix.ui.account
 import ai.nuanu.slatrix.core.ConversationMessage
 import ai.nuanu.slatrix.core.FileKind
 import ai.nuanu.slatrix.core.MatrixMedia
+import ai.nuanu.slatrix.core.BlurHash
 import ai.nuanu.slatrix.core.MessageAttachment
 import ai.nuanu.slatrix.core.SvgDecoder
 import ai.nuanu.slatrix.ui.designsystem.DesignTokens
+import ai.nuanu.slatrix.ui.designsystem.FadingImage
 import ai.nuanu.slatrix.ui.designsystem.Motion
 import ai.nuanu.slatrix.ui.designsystem.SlackIcons
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
@@ -96,6 +98,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -209,9 +212,27 @@ typealias PictureLoader = suspend (MessageAttachment, width: Int, height: Int, f
 
 /** Shared across conversations only within the connected client. */
 internal class SessionPictures : LruCache<PictureKey, ImageBitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
+    /** The size each picture was last seen at, so the last to be dropped. */
+    private val sizes = ConcurrentHashMap<Pair<String, String?>, PictureKey>()
+
+    fun keep(key: PictureKey, picture: ImageBitmap) {
+        if (!key.full) sizes[key.source] = key
+        put(key, picture)
+    }
+
+    fun kept(key: PictureKey): ImageBitmap? = get(key)?.also { if (!key.full) sizes[key.source] = key }
+
+    /** The picture at another size, to show until the one asked for loads. */
+    fun standIn(source: Pair<String, String?>): ImageBitmap? = sizes[source]?.let(::get)
+
     override fun sizeOf(key: PictureKey, value: ImageBitmap) = value.width * value.height * 4
+
+    override fun entryRemoved(evicted: Boolean, key: PictureKey, oldValue: ImageBitmap, newValue: ImageBitmap?) {
+        if (newValue == null) sizes.remove(key.source, key)
+    }
 }
-internal data class PictureKey(val source: Pair<String, String?>, val width: Int, val height: Int, val full: Boolean)
+/** [playable] asked for the animation if there is one, so what is kept under it is known to be a still picture. */
+internal data class PictureKey(val source: Pair<String, String?>, val width: Int, val height: Int, val full: Boolean, val playable: Boolean)
 internal val LocalPictures = staticCompositionLocalOf<SessionPictures?> { null }
 
 internal data class PictureLoadState(
@@ -230,7 +251,7 @@ internal fun picture(attachment: MessageAttachment, width: Int, height: Int, ful
  * is true, otherwise caches and returns a static `ImageBitmap` (preventing concurrent double-fetches).
  */
 @Composable
-private fun pictureState(
+internal fun pictureState(
     attachment: MessageAttachment,
     width: Int,
     height: Int,
@@ -243,21 +264,20 @@ private fun pictureState(
     val maybeAnimated = allowAnimation && (attachment.animated ||
         attachment.mimeType?.equals("image/gif", ignoreCase = true) == true ||
         attachment.mimeType?.equals("image/webp", ignoreCase = true) == true)
-    val cacheKey = PictureKey(source, width, height, full)
+    val cacheKey = PictureKey(source, width, height, full, maybeAnimated)
+    fun kept() = pictures.kept(cacheKey)?.let { PictureLoadState(bitmap = it, settled = true) }
+    fun standIn() = if (full) null else pictures.standIn(source)?.let { PictureLoadState(bitmap = it) }
     return key(pictures) {
         val state by produceState(
-            if (!maybeAnimated) pictures[cacheKey]?.let { source to PictureLoadState(bitmap = it, settled = true) } else null,
+            (kept() ?: standIn())?.let { source to it },
             cacheKey,
-            maybeAnimated,
         ) {
-            if (!maybeAnimated) {
-                val cached = pictures[cacheKey]
-                if (cached != null) {
-                    value = source to PictureLoadState(bitmap = cached, settled = true)
-                    return@produceState
-                }
+            kept()?.let {
+                value = source to it
+                return@produceState
             }
-            value = value?.takeIf { it.first == source }
+            val shown = value?.takeIf { it.first == source && (maybeAnimated || it.second.animated == null) }?.second ?: standIn()
+            value = shown?.let { source to it }
             val result = try {
                 load(attachment, width, height, full)?.let { bytes ->
                     withContext(Dispatchers.Default) {
@@ -271,10 +291,19 @@ private fun pictureState(
             } catch (_: Exception) {
                 PictureLoadState(settled = true)
             }
-            result.bitmap?.let { pictures.put(cacheKey, it) }
-            value = source to result
+            result.bitmap?.let { pictures.keep(cacheKey, it) }
+            // What is on screen stays when another size of it doesn't load.
+            value = source to if (shown != null && result.bitmap == null && result.animated == null) shown.copy(settled = true) else result
         }
         state?.takeIf { it.first == source }?.second ?: PictureLoadState()
+    }
+}
+
+/** The colors its event gives an image, to hold its box while it loads. */
+@Composable
+internal fun blurred(attachment: MessageAttachment): ImageBitmap? = attachment.blur?.let { blur ->
+    remember(blur) {
+        android.graphics.Bitmap.createBitmap(blur.pixels, BlurHash.SIDE, BlurHash.SIDE, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
     }
 }
 
@@ -322,7 +351,6 @@ private fun decodeRaster(bytes: ByteArray, width: Int, height: Int, fit: Boolean
     val targetH = max(1, height)
     val decoded = runCatching {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             val w = info.size.width
             val h = info.size.height
             if (w > 0 && h > 0) {
@@ -412,11 +440,9 @@ private fun InlineImage(attachment: MessageAttachment, load: PictureLoader, onLo
                     loaded.animated, attachment.name, Modifier.fillMaxSize(),
                     if (hasDimensions) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER,
                 )
-                loaded.bitmap != null -> {
-                    val scale = if (hasDimensions) ContentScale.Crop else ContentScale.Fit
-                    Image(loaded.bitmap, null, Modifier.fillMaxSize(), contentScale = scale)
-                }
-                loaded.settled -> {
+                loaded.bitmap != null || !loaded.settled -> FadingImage(loaded.bitmap, Modifier.fillMaxSize(),
+                    if (hasDimensions) ContentScale.Crop else ContentScale.Fit, blurred(attachment))
+                else -> {
                     Column(
                         Modifier.padding(UiMetrics.GapLarge),
                         horizontalAlignment = Alignment.CenterHorizontally,

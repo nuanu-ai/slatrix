@@ -1,0 +1,13 @@
+# Compiled ahead as the app installs, so the first fling through a conversation after an update isn't interpreted.
+HSPLai/nuanu/slatrix/ui/account/LiveChannelScreen**;->**(**)**
+HSPLai/nuanu/slatrix/ui/account/ListMotion**;->**(**)**
+HSPLai/nuanu/slatrix/ui/account/Arrivals**;->**(**)**
+HSPLai/nuanu/slatrix/ui/account/Message**;->**(**)**
+HSPLai/nuanu/slatrix/ui/account/Reactions**;->**(**)**
+HSPLai/nuanu/slatrix/ui/account/ReplyQuote**;->**(**)**
+HSPLai/nuanu/slatrix/ui/account/Attachments**;->**(**)**
+HSPLai/nuanu/slatrix/ui/account/Avatars**;->**(**)**
+HSPLai/nuanu/slatrix/ui/designsystem/**;->**(**)**
+HSPLai/nuanu/slatrix/core/Conversation**;->**(**)**
+HSPLai/nuanu/slatrix/core/MatrixConversation**;->**(**)**
+HSPLai/nuanu/slatrix/core/Message**;->**(**)**

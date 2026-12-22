@@ -1,5 +1,6 @@
 import Foundation
 import MatrixRustSDK
+import SwiftUI
 import Testing
 
 @testable import Slatrix
@@ -58,6 +59,24 @@ struct PerformanceBudgetTests {
             return threadCPUTime() - start
         }
         #expect(time < .milliseconds(1), "\(time)")
+    }
+
+    @Test("A row with the largest table, or a table that holds a whole long message, lays out within budget")
+    func tableBudget() {
+        let cells = (1...300).map { "<td>service-\($0)</td>" + ($0.isMultiple(of: 3) ? "</tr><tr>" : "") }.joined()
+        let long = String(repeating: "word слово שלום ", count: 1_500)
+        for html in ["<table><tr>\(cells)</tr></table>", "<table><tr><td>a</td><td>\(long)</td></tr></table>"] {
+            _ = MessageBodyRenderer.shared.render(body: "", formattedBody: html)
+            let start = threadCPUTime()
+            let row = NSHostingView(
+                rootView: NativeMessageBody(messageID: "$1", body: "", formattedBody: html).frame(width: 600)
+                    .environmentObject(AppearanceStore()))
+            row.frame.size = row.fittingSize
+            row.layoutSubtreeIfNeeded()
+            let time = threadCPUTime() - start
+            #expect(row.frame.height > 2_000)
+            #expect(time < .milliseconds(1_500), "\(time)")
+        }
     }
 
     private func busyAccount() -> FakeClient {

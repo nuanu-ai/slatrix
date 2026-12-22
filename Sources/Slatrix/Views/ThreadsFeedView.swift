@@ -305,7 +305,7 @@ struct ThreadFeedRow: View {
 
     private static func preview(_ message: ChatMessage) -> String {
         if message.isRedacted { return ChatMessage.deletedBody }
-        if message.formattedBody?.localizedCaseInsensitiveContains("data-mx-spoiler") == true {
+        if message.hasSpoiler {
             return "[Spoiler hidden]"
         }
         return message.body.isEmpty ? message.attachment?.name ?? "Message" : message.body

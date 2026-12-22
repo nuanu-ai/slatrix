@@ -11,12 +11,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -386,8 +388,9 @@ class MatrixAccountDeviceTest {
         val directories = mutableListOf<File>()
         var cleanedUp: Client? = null
         val releaseCleanup = CompletableDeferred<Unit>()
+        val cleared = CompletableDeferred<Unit>()
         val download = File(directory, "media/account-a/b/report.pdf").apply { parentFile!!.mkdirs(); writeText("decrypted") }
-        val account = MatrixAccount(scope, store, File(directory, "matrix"), oauthConfiguration, File(directory, "media"), onSignOut = {
+        val account = MatrixAccount(scope, store, File(directory, "matrix"), oauthConfiguration, listOf(File(directory, "media")), clearTraces = { cleared.complete(Unit) }, onSignOut = {
             check(!client.loggedOut)
             cleanedUp = it
             releaseCleanup.await()
@@ -400,10 +403,16 @@ class MatrixAccountDeviceTest {
         account.restore()
         withTimeout(5_000) { account.state.first { it is AccountState.Connected } }
 
+        val workspace = account.hold(client)
         account.signOut()
+        assertNull("A closing workspace saves first", withTimeoutOrNull(500) { cleared.await() })
+        workspace.complete()
         withTimeout(5_000) { account.state.first { it is AccountState.SignedOut } }
+        assertTrue(cleared.isCompleted)
         assertNull(store.load())
+        assertFalse("Nothing waits for the server", directories.first().exists() || download.exists())
         discoverServer(account)
+        val next = File(directory, "media/account-b/c/plan.pdf").apply { parentFile!!.mkdirs(); writeText("decrypted") }
         releaseCleanup.complete(Unit)
         withTimeout(5_000) { scope.coroutineContext[Job]!!.children.toList().joinAll() }
 
@@ -411,8 +420,7 @@ class MatrixAccountDeviceTest {
         assertTrue(client.loggedOut)
         assertTrue("The auth error subscription keeps the closed client alive", client.subscriptionCancelled)
         assertFalse(directories.first().exists())
-        assertFalse("Decrypted downloads go with the session", download.exists())
-        assertTrue("A sign-in started during cleanup keeps its store", directories.last().exists())
+        assertTrue("A sign-in started during cleanup keeps its store and files", directories.last().exists() && next.exists())
     }
 
     @Test fun aSessionThatCannotBeForgottenStaysSavedAndSignedInOnTheServer() = runBlocking {
@@ -440,27 +448,175 @@ class MatrixAccountDeviceTest {
         assertEquals(client.authenticatedSession, store.load()?.session)
     }
 
-    @Test fun aRevokedSessionSignsOutWhileSoftLogoutAndStaleClientsKeepTheSession() = runBlocking {
-        val revoked = AuthClient()
-        val next = AuthClient()
-        val clients = ArrayDeque(listOf(revoked, next))
-        val account = MatrixAccount(scope, store, File(directory, "matrix"), oauthConfiguration) { _, _, _, _, _ -> clients.removeFirst() }
-        discoverServer(account)
-        account.signIn("alice", "password")
-        withTimeout(5_000) { account.state.first { it is AccountState.Connected } }
+    // capability: auth.sign-in
+    @Test fun signingInAgainAfterASoftLogoutGoesOnInTheSameDeviceAndStore() = runBlocking {
+        val expired = AuthClient()
+        val renewed = AuthClient(session = expired.authenticatedSession.copy(accessToken = "renewed"))
+        val again = Again(expired, AuthClient(), renewed, unsent = 2)
+        val saved = again.expire(isSoftLogout = true)
 
-        revoked.delegate!!.didReceiveAuthError(isSoftLogout = true)
-        assertTrue(account.state.value is AccountState.Connected)
-        revoked.delegate!!.didReceiveAuthError(isSoftLogout = false)
-        withTimeout(5_000) { account.state.first { it is AccountState.SignedOut } }
+        assertTrue(again.account.signInAgain())
+        val options = (again.account.state.value as AccountState.ChooseMethod).options
+        assertEquals(ReturningUser("@alice:example.org", unsent = 2, deviceGone = false), options.returning)
+        again.account.signIn("mallory", "password")
+        assertEquals(renewed, again.connected().client)
+        assertEquals("@alice:example.org" to "password", renewed.credentials)
+        assertEquals("ANDROID", renewed.device)
+        assertEquals(saved.copy(session = renewed.authenticatedSession), store.load())
+        assertEquals(saved.storeId, again.stores.last())
+        assertTrue(again.kept(saved))
+    }
+
+    // capability: auth.sign-in
+    @Test fun whatIsWrittenWhileTheServerAnswersCountsToo() = runBlocking {
+        val expired = AuthClient()
+        var left = Left(emptyList(), 0)
+        val again = Again(expired, AuthClient(), AuthClient(), read = { left })
+        again.expire(isSoftLogout = false)
+        val workspace = again.account.hold(expired)
+        val asking = scope.async { again.account.signInAgain() }
+        withTimeout(5_000) { again.account.state.first { it !is AccountState.Connected } }
+        // Closing, its composer saves a last edit, and a message just sent is in the queue.
+        val draft = KeptDraft("!team:example.org", null, "Lunch?", null)
+        left = Left(listOf(draft), 1)
+        workspace.complete()
+
+        assertTrue(asking.await())
+        assertEquals(1, (again.account.state.value as AccountState.ChooseMethod).options.returning?.unsent)
+        again.account.signIn("", "password")
+        again.connected()
+        assertEquals(listOf(draft), store.load()?.drafts)
+    }
+
+    // capability: auth.sign-out
+    @Test fun aStartWithoutASavedSessionClearsWhatASignOutCutShortLeft() = runBlocking {
+        val left = listOf("matrix/9de7b914/keys", "media/account-a/b/report.pdf")
+            .map { File(directory, it).apply { parentFile!!.mkdirs(); writeText("left") } }
+        var alerts = true
+        var filesLast = false
+        val account = MatrixAccount(scope, store, File(directory, "matrix"), oauthConfiguration, listOf(File(directory, "media")),
+            clearTraces = { alerts = false; filesLast = left.all { it.exists() } }) { _, _, _, _, _ -> error("No client") }
+        account.restore()
+        withTimeout(5_000) { scope.coroutineContext[Job]!!.children.toList().joinAll() }
+        assertEquals(AccountState.SignedOut, account.state.value)
+        assertEquals(emptyList<File>(), left.filter { it.exists() })
+        assertFalse(alerts)
+        assertTrue("A reminder goes before files that take a while", filesLast)
+    }
+
+    // capability: auth.sign-in
+    @Test fun signingInAgainAfterTheDeviceIsGoneStartsANewOneThatTakesTheDraftsAlong() = runBlocking {
+        val expired = AuthClient()
+        val renewed = AuthClient(session = expired.authenticatedSession.copy(accessToken = "renewed", deviceId = "NEW"))
+        val draft = KeptDraft("!team:example.org", "\$root", "Not *yet*", "Not <em>yet</em>")
+        val again = Again(expired, renewed, drafts = listOf(draft))
+        val saved = again.expire(isSoftLogout = false)
+        assertTrue("Nothing goes until someone signs in again", again.kept(saved))
+
+        assertTrue(again.account.signInAgain())
+        assertTrue(again.kept(saved))
+        again.account.signIn("", "password")
+        assertEquals(renewed, again.connected().client)
+        assertNull(renewed.device)
+        assertFalse(saved.storeId == store.load()?.storeId)
+        withTimeout(5_000) { while (again.kept(saved)) yield() }
+
+        assertNull(again.account.claimDraft("!team:example.org", null) { })
+        assertTrue("A draft that couldn't move stays", runCatching {
+            again.account.claimDraft("!team:example.org", "\$root") { error("Store busy") } }.isFailure)
+        assertEquals(listOf(draft), SessionStore(context).load()?.drafts)
+        assertEquals(draft, again.account.claimDraft("!team:example.org", "\$root") { })
+        assertEquals(emptyList<KeptDraft>(), SessionStore(context).load()?.drafts)
+        assertEquals(renewed.authenticatedSession, store.load()?.session)
+    }
+
+    // capability: auth.sign-in
+    @Test fun olderSingleSignOnStartsANewDeviceThatTakesTheDraftsAlongEvenAfterASoftLogout() = runBlocking {
+        val sso = LoginDetails(password = false, sso = true)
+        val expired = AuthClient()
+        val renewed = AuthClient(sso, session = expired.authenticatedSession.copy(accessToken = "renewed", deviceId = "NEW"))
+        val draft = KeptDraft("!team:example.org", null, "Lunch?", null)
+        val again = Again(expired, renewed, drafts = listOf(draft))
+        val saved = again.expire(isSoftLogout = true)
+        assertTrue(again.account.signInAgain())
+        again.account.signInWithBrowser()
+        withTimeout(5_000) { again.account.state.first { it is AccountState.BrowserSignIn } }
+        again.account.handleCallback("${renewed.ssoRedirect}&loginToken=fictional-sso-token")
+
+        assertEquals(renewed, again.connected().client)
+        assertFalse(saved.storeId == store.load()?.storeId)
+        assertEquals(listOf(draft), store.load()?.drafts)
+    }
+
+    // capability: auth.sign-in
+    @Test fun anotherAccountCannotSignInOverAnExpiredOnesData() = runBlocking {
+        val other = AuthClient(LoginDetails(password = false, oauth = true),
+            session = AuthClient().authenticatedSession.copy(userId = "@mallory:example.org"))
+        val again = Again(AuthClient(), AuthClient(LoginDetails(password = false, oauth = true)), other, AuthClient())
+        val saved = again.expire(isSoftLogout = true)
+        assertTrue(again.account.signInAgain())
+        again.account.signInWithBrowser()
+        withTimeout(5_000) { again.account.state.first { it is AccountState.BrowserSignIn } }
+        assertEquals("ANDROID", other.device)
+        again.account.handleCallback("${oauthConfiguration.redirectUri}?code=fictional-code&state=issued-by-sdk")
+        val failed = withTimeout(5_000) { again.account.state.first { it is AccountState.Failed } } as AccountState.Failed
+
+        assertEquals("You signed in as someone else. Sign in as @alice:example.org.", failed.message)
+        assertTrue(other.loggedOut)
+        assertEquals(saved, store.load())
+        assertTrue(again.kept(saved))
+        again.account.cancel()
+        assertEquals("Backing out returns to the workspace", saved.session, (again.connected().client as AuthClient).restoredSession)
+    }
+
+    // capability: auth.sign-in
+    @Test fun signingInAgainWithoutTheServerLeavesTheWorkspaceOpen() = runBlocking {
+        val expired = AuthClient()
+        val again = Again(expired)
+        val saved = again.expire(isSoftLogout = true)
+        assertFalse(again.account.signInAgain())
+        assertEquals(expired, again.connected().client)
+        assertEquals(saved, store.load())
+        // Signing out still deletes everything.
+        again.account.signOut()
+        withTimeout(5_000) { again.account.state.first { it is AccountState.SignedOut }; while (again.kept(saved)) yield() }
         assertNull(store.load())
+    }
 
-        discoverServer(account)
-        account.signIn("alice", "password")
-        withTimeout(5_000) { account.state.first { it is AccountState.Connected } }
-        revoked.delegate!!.didReceiveAuthError(isSoftLogout = false)
-        assertEquals(next, (account.state.value as AccountState.Connected).client)
-        assertEquals(next.authenticatedSession, store.load()?.session)
+    @Test fun onlyTheSignedInClientsOwnErrorExpiresTheSessionAndADeletedDeviceIsFinal() = runBlocking {
+        val again = Again(AuthClient(), AuthClient(), AuthClient())
+        again.expire(isSoftLogout = false)
+        again.clients.first().delegate!!.didReceiveAuthError(isSoftLogout = true)
+        assertEquals(SessionExpiry.Hard, again.connected().expiry)
+
+        assertTrue(again.account.signInAgain())
+        again.account.signIn("", "password")
+        assertNull(again.connected().expiry)
+        again.clients.first().delegate!!.didReceiveAuthError(isSoftLogout = false)
+        assertNull(again.connected().expiry)
+    }
+
+    /** Alice signed in on the first of [clients]; each further sign-in or restore takes the next, and none left is a server that doesn't answer. */
+    private inner class Again(vararg val clients: AuthClient, drafts: List<KeptDraft> = emptyList(), unsent: Int = 0,
+        read: () -> Left = { Left(drafts, unsent) }) {
+        private val left = ArrayDeque(clients.toList())
+        val stores = mutableListOf<String>()
+        val account = MatrixAccount(scope, store, File(directory, "matrix"), oauthConfiguration, readLeft = { read() }) { _, storeId, _, _, _ ->
+            stores += storeId
+            File(directory, "matrix/$storeId").apply { mkdirs(); File(this, "keys").writeText("encrypted-fixture") }
+            left.removeFirst()
+        }
+        fun kept(saved: StoredSession) = File(directory, "matrix/${saved.storeId}/keys").exists()
+        suspend fun connected() = withTimeout(5_000) { account.state.first { it is AccountState.Connected } } as AccountState.Connected
+        suspend fun expire(isSoftLogout: Boolean): StoredSession {
+            discoverServer(account)
+            account.signIn("alice", "password")
+            connected()
+            clients.first().delegate!!.didReceiveAuthError(isSoftLogout)
+            assertEquals("The workspace stays", clients.first(), connected().client)
+            assertEquals(if (isSoftLogout) SessionExpiry.Soft else SessionExpiry.Hard, connected().expiry)
+            return store.load()!!
+        }
     }
 
     @Test fun aTokenRefreshedWhileSignInFinishesIsTheOneSaved() = runBlocking {
@@ -497,12 +653,14 @@ class MatrixAccountDeviceTest {
     private class AuthClient(
         private val details: LoginDetails = LoginDetails(),
         private val beforeSession: () -> Unit = {},
-        private val beforeLogin: suspend () -> Unit = {},
-    ) : Client(NoHandle) {
-        val authenticatedSession = Session(
+        session: Session = Session(
             "test-access-token", "test-refresh-token", "@alice:example.org", "ANDROID",
             "https://matrix.example.org", null, SlidingSyncVersion.NATIVE,
-        )
+        ),
+        private val beforeLogin: suspend () -> Unit = {},
+    ) : Client(NoHandle) {
+        val authenticatedSession = session
+        var device: String? = null
         var credentials: Pair<String, String>? = null
         var loggedOut = false
         var delegate: ClientDelegate? = null
@@ -527,6 +685,7 @@ class MatrixAccountDeviceTest {
             deviceId: String?, additionalScopes: List<String>?,
         ): OAuthAuthorizationData {
             oauthConfig = oauthConfiguration
+            device = deviceId
             return authorization
         }
         override suspend fun loginWithOauthCallback(callbackUrl: String) { oauthCallback = callbackUrl }
@@ -540,6 +699,7 @@ class MatrixAccountDeviceTest {
         override suspend fun login(username: String, password: String, initialDeviceName: String?, deviceId: String?) {
             beforeLogin()
             credentials = username to password
+            device = deviceId
         }
         override suspend fun homeserverLoginDetails(): HomeserverLoginDetails = details
         override suspend fun restoreSession(session: Session) { restoredSession = session }

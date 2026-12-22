@@ -14,11 +14,15 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONArray
 import org.json.JSONObject
 import org.matrix.rustcomponents.sdk.Session
 import org.matrix.rustcomponents.sdk.SlidingSyncVersion
 
-data class StoredSession(val session: Session, val storeId: String, val storeKey: String) {
+/** A draft from a session whose device is gone, kept until its conversation next opens. */
+data class KeptDraft(val roomId: String, val threadRoot: String?, val text: String, val html: String?)
+
+data class StoredSession(val session: Session, val storeId: String, val storeKey: String, val drafts: List<KeptDraft> = emptyList()) {
     override fun toString(): String = "StoredSession(redacted)"
 }
 
@@ -50,6 +54,11 @@ class SessionStore(context: Context) {
                 ),
                 storeId = json.string("storeId"),
                 storeKey = json.string("storeKey"),
+                drafts = json.optJSONArray("drafts")?.let { kept ->
+                    List(kept.length()) { kept.getJSONObject(it) }.map {
+                        KeptDraft(it.string("roomId"), it.nullableString("threadRoot"), it.string("text"), it.nullableString("html"))
+                    }
+                }.orEmpty(),
             ).also(::validate)
         } catch (_: Exception) {
             // Parser and crypto exception messages can contain credential material.
@@ -65,6 +74,10 @@ class SessionStore(context: Context) {
                 .put("version", 1)
                 .put("storeId", value.storeId)
                 .put("storeKey", value.storeKey)
+                .put("drafts", JSONArray(value.drafts.map { draft ->
+                    JSONObject().put("roomId", draft.roomId).put("threadRoot", draft.threadRoot ?: JSONObject.NULL)
+                        .put("text", draft.text).put("html", draft.html ?: JSONObject.NULL)
+                }))
                 .put("session", JSONObject()
                     .put("accessToken", session.accessToken)
                     .put("refreshToken", session.refreshToken ?: JSONObject.NULL)
