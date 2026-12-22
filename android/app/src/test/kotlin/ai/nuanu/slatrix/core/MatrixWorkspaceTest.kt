@@ -363,6 +363,8 @@ class MatrixWorkspaceTest {
         val root = workspace.threadRootOf(alpha.id, "\$reply")
         assertEquals("\$root", root)
         assertNull(workspace.threadRootOf(alpha.id, "\$plain"))
+        workspace.back()
+        runCurrent()
         workspace.jumpTo(alpha, "\$reply", root)
         runCurrent()
         assertEquals("\$root", workspace.selected.value?.at)
@@ -384,9 +386,10 @@ class MatrixWorkspaceTest {
         runCurrent()
         assertSame(conversation, workspace.selected.value?.conversation)
         assertEquals("\$a", conversation.state.value.highlight)
-        // One not on screen opens around it, as before.
+        // One that isn't loaded takes the open conversation there too, so what is on screen and the draft stay.
         workspace.jumpTo(alpha, "\$old", threadRoot = null)
-        assertNotSame(conversation, workspace.selected.first { it?.at == "\$old" && it.conversation != null }?.conversation)
+        runCurrent()
+        assertSame(conversation, workspace.selected.value?.conversation)
         workspace.close()
     }
 
@@ -399,6 +402,8 @@ class MatrixWorkspaceTest {
         runCurrent()
         assertEquals("\$read", workspace.selected.value?.at)
         assertTrue(workspace.selected.value?.resume == true)
+        workspace.back()
+        runCurrent()
         workspace.jumpTo(alpha, "\$plain", threadRoot = null)
         runCurrent()
         assertEquals("\$plain", workspace.selected.value?.at)

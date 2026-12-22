@@ -338,6 +338,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** A timeline that replaces [shown] once it holds [pendingAnchor], or with none at its first update. */
     @Volatile private var pending: Source? = null
     private var pendingAnchor: String? = null
+    /** The message [pending] was opened for by a jump, which lights up as it takes over. */
+    private var goingTo: String? = null
+    private var finding: Job? = null
     /** Whether this conversation can stay warm in cache: live, healthy, and without an in-flight target jump. */
     internal val canKeep: Boolean
         get() = !mutableState.value.focused && !mutableState.value.seekingTarget &&
@@ -509,6 +512,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     batch.forEach { source.apply(it) }
                     source.rows() to source.unread().takeIf { threadRoot == null }
                 }
+                // A jump given up meanwhile closed its timeline.
+                if (source !== shown && source !== pending) continue
                 var swapped = false
                 if (source === pending) {
                     if (pendingAnchor != null && !source.holdsAnchor(pendingAnchor)) continue
@@ -535,8 +540,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         pending = null
                     }
                 }
-                // The live rows wait while the timeline around the message loads, so they never flash.
-                if (pending?.focused == true) continue
+                // Opening at a message, the live rows wait while the timeline around it loads, so they never flash.
+                if (pending?.focused == true && goingTo == null) continue
+                val arrivedAt = goingTo.takeIf { swapped }
                 // A cleared or reset timeline starts over from the live end.
                 val reset = batch.any { it is TimelineDiff.Clear || it is TimelineDiff.Reset }
                 val first = rows.firstOrNull { it is ConversationMessage || it is SystemNotice }?.id
@@ -574,7 +580,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         rows = publishedRows, loading = stillSeeking && this@MatrixConversation.root == null,
                         preview = inPreview,
                         hasMore = it.hasMore || reset || swapped,
-                        focused = source.focused, highlight = foundHighlight, firstUnread = unread,
+                        focused = source.focused, highlight = arrivedAt ?: foundHighlight, firstUnread = unread,
+                        jump = if (arrivedAt == null) it.jump else it.jump + 1, landed = it.landed && arrivedAt == null,
+                        startsAtUnread = it.startsAtUnread && arrivedAt == null,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
                         seekingTarget = stillSeeking,
                         unreadThreadRoots = unreadThreadRoots,
@@ -1239,6 +1247,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     /** Clears per-visit jump/unread state when parking a conversation in cache so Frame 1 of reuse never flashes it. */
     internal fun clearVisit() {
+        finding?.cancel()
         target = null
         forgetAnchor()
         visitCleared = true
@@ -1312,6 +1321,59 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             }
         }
         return matched
+    }
+
+    /**
+     * Takes the open conversation to [eventId], highlighted: where it is when the rows hold it, else once what is around
+     * it has loaded, and until then what is on screen stays. False when nothing is loaded yet to stay on.
+     */
+    fun goTo(eventId: String): Boolean {
+        finding?.cancel()
+        if (show(eventId)) return true
+        val state = mutableState.value
+        if (stopped || view != ConversationView.Timeline || state.loading || state.preview || state.failed || state.seekingTarget) return false
+        finding = operations.launch {
+            val found = try {
+                pageLock.withLock { if (threadRoot == null) goAround(eventId) else findReply(eventId) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                false
+            }
+            if (!found) announce("Couldn’t open this message.")
+        }
+        return true
+    }
+
+    /** Swaps in the timeline around [eventId] once it holds it. */
+    private suspend fun goAround(eventId: String): Boolean {
+        var next: Source? = null
+        try {
+            open(TimelineFocus.Event(eventId, 30u, TimelineEventFocusThreadMode.Automatic(true))) {
+                next = it
+                pending = it
+                pendingAnchor = eventId
+                goingTo = eventId
+            }
+            caughtUp()
+            return pending !== next
+        } finally {
+            goingTo = null
+            next?.takeIf { pending === it }?.let { pending = null; it.close() }
+        }
+    }
+
+    /** Loads a thread's older replies until [eventId] is among them. */
+    private suspend fun findReply(eventId: String): Boolean {
+        var pages = 0
+        while (shown?.holds(eventId) != true && mutableState.value.hasMore && pages++ < MAX_TARGET_PAGES) {
+            val endReached = timeline().paginateBackwards(50u)
+            currentCoroutineContext().ensureActive()
+            mutableState.update { it.copy(hasMore = !endReached).counted() }
+            caughtUp()
+        }
+        return show(eventId)
     }
 
     suspend fun markUnread(): Boolean {
