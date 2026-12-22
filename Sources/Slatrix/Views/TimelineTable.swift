@@ -476,7 +476,11 @@ struct TimelineTable: NSViewRepresentable {
                 toolbarEntry = nil
             }
             for row in rows.indices where rows[row] != next[row] || settingsChanged {
-                if before != nil, rows[row].crosses(to: next[row]) { crossing.insert(rows[row].id) }
+                if rows[row].loses(to: next[row]) {
+                    cell(ofRow: row)?.endFade()
+                } else if before != nil, rows[row].crosses(to: next[row]) {
+                    crossing.insert(rows[row].id)
+                }
                 rows[row] = next[row]
                 known[rows[row].id] = nil
                 knownWidth[rows[row].id] = nil
@@ -1875,13 +1879,20 @@ extension TimelineEntry {
         }
     }
 
-    /// Whether something besides what animates by itself, the reactions and the highlight, differs in a message's row. What
-    /// was deleted is gone at once, not drawn under the words that say so.
+    /// Whether something besides what animates by itself, the reactions and the highlight, differs in a message's row.
     fileprivate func crosses(to next: TimelineEntry) -> Bool {
         guard case .message(var old) = kind, case .message(let new) = next.kind else { return false }
         old.message.reactions = new.message.reactions
         old.highlighted = new.highlighted
-        return old != new && old.message.isRedacted == new.message.isRedacted
+        return old != new
+    }
+
+    /// Whether words in a message's row, its own or a quote, were deleted. They are gone at once, never drawn under the
+    /// line that says so.
+    fileprivate func loses(to next: TimelineEntry) -> Bool {
+        guard case .message(let old) = kind, case .message(let new) = next.kind else { return false }
+        return !old.message.isRedacted && new.message.isRedacted
+            || old.message.replyPreview?.isRedacted != true && new.message.replyPreview?.isRedacted == true
     }
 
     /// The space at a conversation's ends has no place of its own.
@@ -2097,6 +2108,8 @@ final class TimelineCell: NSView {
         fade.timingFunction = Motion.curve
         layer?.add(fade, forKey: kCATransition)
     }
+
+    func endFade() { layer?.removeAnimation(forKey: kCATransition) }
 
     /// The row's height at `width`, from the same views it is drawn with.
     func height(width: CGFloat) -> CGFloat { host.sizeThatFits(in: CGSize(width: width, height: 0)).height }

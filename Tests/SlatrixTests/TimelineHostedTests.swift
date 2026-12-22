@@ -2189,6 +2189,25 @@ struct TimelineHostedTests {
         #expect(await finish(harness))
     }
 
+    @Test("Words deleted while their row still fades from an edit are gone at once", arguments: ["message", "quote"])
+    func deletionEndsTheFade(of deleted: String) async throws {
+        var messages = Self.messages(0..<40)
+        messages[37].replyPreview = ChatReplyPreview(
+            state: .ready, eventID: "$Message-1", senderID: "@bo:example.org", senderName: "Bo", body: "Quoted")
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        harness.service.messages[37].body = "Edited"
+        harness.hold(at: 0.03)
+        try #require(harness.fading == ["Message-37"])
+        if deleted == "message" {
+            harness.service.messages[37].isRedacted = true
+        } else {
+            harness.service.messages[37].replyPreview?.isRedacted = true
+        }
+        #expect(harness.fading.isEmpty)
+        #expect(await finish(harness))
+    }
+
     @Test("While the reader is further up, a row that grows pushes the ones under it")
     func changedRowAboveNewest() async throws {
         let harness = try await conversation()
