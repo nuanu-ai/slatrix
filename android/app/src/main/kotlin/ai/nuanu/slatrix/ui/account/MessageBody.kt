@@ -68,6 +68,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.offset
 
 /** One line of a message, without its line break, and the block it sits in. */
 private class Line(val runs: MutableList<MessageRun> = mutableListOf(), var block: MessageBlock? = null, var endsParagraph: Boolean = false) {
@@ -462,7 +463,7 @@ fun MessageBody(message: ConversationMessage, color: Color, me: String?, names: 
                             endsMessage = index == parts.lastIndex && !block.code && block.quote == 0 && !editedBelow, modifier)
                     }
                     val text = @Composable { modifier: Modifier ->
-                        if (block.code) Surface(modifier.padding(start = em * UiMetrics.ListIndentScale * block.list).fillMaxWidth(),
+                        if (block.code) Surface(modifier.indented(em * UiMetrics.ListIndentScale * block.list).fillMaxWidth(),
                             shape = MaterialTheme.shapes.small, color = colors.codeBlock, border = BorderStroke(UiMetrics.Divider, colors.codeBlockEdge)) {
                             content(Modifier.padding(UiMetrics.GapSmall))
                         } else content(modifier)
@@ -490,6 +491,18 @@ internal fun Modifier.endsLastLine(text: () -> TextLayoutResult?) = layout { mea
     layout(placeable.width, placeable.height, mapOf(LastLineEnd to end)) { placeable.place(0, 0) }
 }
 
+/** Starts [indent] in, or halfway if that is less, so a deep list's text always has room. */
+private fun Modifier.indented(indent: Dp) = layout { measurable, constraints ->
+    val start = minOf(indent.roundToPx(), constraints.maxWidth / 2)
+    val placeable = measurable.measure(constraints.offset(horizontal = -start))
+    layout(placeable.width + start, placeable.height) { placeable.placeRelative(start, 0) }
+}
+
+private fun Modifier.upToHalf() = layout { measurable, constraints ->
+    val placeable = measurable.measure(if (constraints.hasBoundedWidth) constraints.copy(maxWidth = constraints.maxWidth / 2) else constraints)
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
 @Composable
 private fun MessagePieces(pieces: List<Piece>, colors: AppColors, color: Color, style: TextStyle, em: Dp, me: String?,
     emote: Boolean, edited: Boolean, onMention: ((String) -> Unit)?, endsMessage: Boolean, modifier: Modifier) {
@@ -497,12 +510,13 @@ private fun MessagePieces(pieces: List<Piece>, colors: AppColors, color: Color, 
     val codeSize = style.fontSize * UiMetrics.CodeTextScale
     // Kept without state: read only while laying out, just after the text it holds was measured.
     val laidOut = remember { arrayOfNulls<TextLayoutResult>(1) }
-    // A list's marker fills its indent, as wide as its longest number needs, so every item's lines start under one another.
+    // A list's marker fills its indent, as wide as its longest number needs, so every item's lines start under one another;
+    // a number past a few digits takes the room from its own item.
     val indents = remember(pieces) {
         val markers = pieces.filterIsInstance<Piece.Item>()
         List(markers.maxOfOrNull { it.depth } ?: 0) { depth ->
             val longest = markers.filter { it.depth == depth + 1 }.maxOfOrNull { it.marker.length } ?: 0
-            UiMetrics.ListIndentScale + UiMetrics.ListDigitScale * (longest - 2).coerceAtLeast(0)
+            UiMetrics.ListIndentScale + UiMetrics.ListDigitScale * (longest - 2).coerceIn(0, UiMetrics.ListDigits - 1)
         }
     }
     Column(modifier) {
@@ -515,8 +529,8 @@ private fun MessagePieces(pieces: List<Piece>, colors: AppColors, color: Color, 
             }
             when (piece) {
                 is Piece.Text -> PillText(styled, top.then(ends), style, color) { if (last) laidOut[0] = it }
-                is Piece.Item -> Row(top.padding(start = em * indents.take(piece.depth - 1).sum())) {
-                    Text(piece.marker, Modifier.widthIn(min = em * indents[piece.depth - 1]), style = style, color = color)
+                is Piece.Item -> Row(top.indented(em * indents.take(piece.depth - 1).sum())) {
+                    Text(piece.marker, Modifier.upToHalf().widthIn(min = em * indents[piece.depth - 1]), style = style, color = color)
                     PillText(styled, ends, style, color) { if (last) laidOut[0] = it }
                 }
             }

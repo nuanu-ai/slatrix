@@ -155,6 +155,27 @@ class MessageTextTest {
     }
 
     // capability: message.rich-text
+    @Test fun aListsTextKeepsRoomBesideHugeNumbers() {
+        RuntimeEnvironment.setFontScale(2f)
+        show("list", "<ol start=\"1000000\"><li>Up".repeat(4) + "<ol start=\"1000000\"><li>Go</li></ol>" + "</li></ol>".repeat(4))
+        assertEquals(1, layout("Go").lineCount)
+    }
+
+    // capability: message.rich-text
+    @Test fun aHugeNumberTakesRoomFromItsOwnItemOnly() {
+        show("list", "<ol start=\"1000000\"><li>Up<ul><li>Go</li></ul></li></ol>")
+        assertTrue("The list inside starts where a short number would put it", left("Go") < left("Up"))
+    }
+
+    // capability: message.rich-text
+    @Test fun aDeepListsTextKeepsRoom() {
+        RuntimeEnvironment.setFontScale(2f)
+        show("list", "<ul><li>Up".repeat(12) + "<ul><li>Go</li></ul><pre><code>ok</code></pre>" + "</li></ul>".repeat(12))
+        assertEquals(1, layout("Go").lineCount)
+        assertTrue("The code block shows too", node("ok").fetchSemanticsNode().boundsInRoot.width > 0f)
+    }
+
+    // capability: message.rich-text
     @Test fun aLongLineOfCodeScrollsInsteadOfWrapping() {
         show("code", "<pre><code>val answer = computeSomethingLong(42, \"text\").orElseThrow()\nreturn</code></pre>")
         assertEquals(2, layout("computeSomethingLong").lineCount)

@@ -144,9 +144,10 @@ object UiMetrics {
     const val CodeTextScale = 0.89f
 
     // Inside a message's text, in multiples of its size, so the rhythm grows with it.
-    /** A list's indent, and what each digit past the first adds to it. */
+    /** A list's indent, and what each digit past the first adds to it, up to [ListDigits]. */
     const val ListIndentScale = 1.25f
     const val ListDigitScale = 0.56f
+    const val ListDigits = 3
     const val Heading1Scale = 1.25f
     const val Heading2Scale = 1.12f
     /** The room between paragraphs, above and below a heading, around a quote, list, code block or table, and between items. */
