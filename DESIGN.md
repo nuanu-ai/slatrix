@@ -112,7 +112,7 @@ Components inside message rows hug their content instead of stretching into half
 - `MessageToolbar` uses an `8 pt` corner radius (`m.radius`) on `colors.overlay` with `.elevation(.e1, cornerRadius: m.radius)`, easing in on initial hover with a `3 pt` upward lift over `Motion.overlayDuration` while snapping cleanly between adjacent rows. A `1px` vertical `colors.border` divider (`16 pt` tall) separates the three quick-reaction emojis from the monochrome SF Symbol actions.
 - Cards in side panes and settings (`PinnedMessagesView`, `PreferencesView`) sit on `colors.raised` with `m.radiusLarge` (`12 pt`) corners and a `1px` `colors.border` hairline.
 
-In Accounts & Agents, separate rows and sections with a single `colors.border` divider. Add Account and Create Agent use matching small secondary buttons. Reserve the primary button for the next step inside a task.
+In Accounts & Agents, separate rows and sections with a single `colors.border` divider. Add Account and Create Agent use matching small secondary buttons. Reserve the primary button for the next step inside a task. An agent’s page lists its channels first, then the ones it can be added to, in one list with one permission menu per row. Rows keep their places while the page is open, and a row being added shows its new permission at once.
 
 ## Motion
 
