@@ -105,8 +105,8 @@ internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, af
     pinned: Boolean = false, saved: Boolean = false,
     /** The run of photos [message] stands for, each of which answers for itself, and the one a jump lights. */
     photos: List<ConversationMessage> = emptyList(), lit: ConversationMessage? = null,
-    /** Where a photo of the run shows, and its row. */
-    onTile: (ConversationMessage, row: LayoutCoordinates, tile: LayoutCoordinates) -> Unit = { _, _, _ -> },
+    /** Where a photo of the run shows, and its row; no tile once it is gone. */
+    onTile: (ConversationMessage, row: LayoutCoordinates, tile: LayoutCoordinates?) -> Unit = { _, _, _ -> },
     /** How strongly the bubble is lit after a jump to it, from 0 to 1; read as it draws. */
     highlight: () -> Float = { 0f },
     /** Opens a message's sheet, with where the row's top is in the window and whether its quote keeps a width of its own. */
@@ -135,7 +135,7 @@ internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, af
     val reach = with(LocalDensity.current) { UiMetrics.Swipe.toPx() }
     val context = LocalContext.current
     val swipes = rememberCoroutineScope()
-    val reply = onReply?.takeIf { message.eventId != null && !failed && !deleted }
+    val reply = onReply?.takeIf { (message.eventId != null || photos.any { it.eventId != null }) && !failed && !deleted }
     // A receipt or a reaction can land under the finger, and must not cut the gesture short.
     val answer by rememberUpdatedState(reply)
     Box(Modifier.fillMaxWidth().onPlaced { place.row = it }

@@ -37,6 +37,7 @@ class PhotoGridTest {
     private val opened = mutableListOf<String>()
     private val pressed = mutableListOf<String>()
     private val loads = mutableListOf<String>()
+    private val placed = mutableSetOf<String>()
 
     private fun photo(index: Int) = ConversationMessage("$index", "\$$index", "@mira:example.org", "Mira", "photo$index.jpg", null,
         1_700_000_000_000L + index, MessageKind.Attachment, MessageSendState.Sent, false, "M", 0,
@@ -49,7 +50,8 @@ class PhotoGridTest {
         compose.setContent {
             SlatrixTheme {
                 PhotoGrid(photos.value, MaterialTheme.shapes.large, { picture, _, _, _ -> loads += picture.name; null },
-                    PhotoActions({ message, _ -> opened += message.id }, { pressed += it.id }))
+                    PhotoActions({ message, _ -> opened += message.id }, { pressed += it.id },
+                        onPlaced = { message, place -> if (place == null) placed -= message.id else placed += message.id }))
             }
         }
     }
@@ -88,6 +90,19 @@ class PhotoGridTest {
         for (count in 2..7) compose.runOnIdle { photos.value = List(count, ::photo) }
         compose.waitForIdle()
         assertEquals(List(5) { "photo$it.jpg" }, loads)
+    }
+
+    // capability: message.photo-grid
+    @Test fun aPictureThatIsGoneHasNoPlace() {
+        show(7)
+        compose.waitForIdle()
+        assertEquals(List(7) { "$it" }.toSet(), placed)
+        compose.runOnIdle { photos.value = photos.value.filter { it.id !in setOf("1", "5") } }
+        compose.waitForIdle()
+        assertEquals("From its own tile or behind the last", setOf("0", "2", "3", "4", "6"), placed)
+        compose.runOnIdle { photos.value = emptyList() }
+        compose.waitForIdle()
+        assertEquals(emptySet<String>(), placed)
     }
 
     // capability: message.photo-grid

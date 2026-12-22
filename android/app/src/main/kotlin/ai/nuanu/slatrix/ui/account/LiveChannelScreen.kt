@@ -200,8 +200,9 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val shown = remember(state.rows, line, firstReply) { withPhotoRuns(state.rows, ::restarts) }
     val rows by rememberUpdatedState(shown)
     fun rowOf(message: ConversationMessage?) = message?.let { shown.lastOrNull { row -> row.holds(message.id) } }
-    // Where the photos of the grids laid out show, each with its row.
-    val tiles = remember { HashMap<String, Pair<LayoutCoordinates, LayoutCoordinates>>() }
+    // Where the photos of the grids laid out show, by row and photo: a row can still be there as another takes its photos over.
+    // State, since a tile gets its place after its row does, and whether it is seen has to be asked again then.
+    val tiles = remember { mutableStateMapOf<Pair<String, String>, Pair<LayoutCoordinates, LayoutCoordinates>>() }
     /** Whether any of what [row] shows of [message] is on screen: in a grid that is its own tile. */
     fun sees(message: ConversationMessage, row: ConversationRow?): Boolean {
         val info = list.layoutInfo
@@ -209,7 +210,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         var top = 0f
         var bottom = item.size.toFloat()
         if (row is PhotoRun) {
-            val (whole, tile) = tiles[message.id]?.takeIf { (whole, tile) -> whole.isAttached && tile.isAttached } ?: return false
+            val (whole, tile) = tiles[row.id to message.id]?.takeIf { (whole, tile) -> whole.isAttached && tile.isAttached } ?: return false
             val place = whole.localBoundingBoxOf(tile, clipBounds = false)
             // The row ends where its item does. A channel counts from there up, a thread from the top down.
             val foot = whole.size.height - place.bottom
@@ -391,7 +392,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             }
             else -> {
                 val prevIds = tracker.prevIds
-                val tailAnchor = rows.indexOfLast { it.id in prevIds }
+                // A run an older photo joined has another ID, but nothing new in it.
+                val tailAnchor = rows.indexOfLast { row -> row.id in prevIds || row.messages.any { it.id in prevIds } }
                 if (tailAnchor < 0) emptySet()
                 else buildSet {
                     for (i in (tailAnchor + 1) until rows.size) {
@@ -471,7 +473,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             loadNewer((top downTo 1).firstNotNullOfOrNull { row ->
                 when (val item = rows.asReversed().getOrNull(row - 1)) {
                     is ConversationMessage -> item.eventId
-                    is PhotoRun -> item.photos.firstNotNullOfOrNull { it.eventId }
+                    // A long run may start further back than the live timeline reaches.
+                    is PhotoRun -> item.photos.asReversed().firstNotNullOfOrNull { it.eventId }
                     is SystemNotice -> item.eventId
                     else -> null
                 }
@@ -538,7 +541,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 val safeCaption = row.caption?.let { fallback ->
                     row.runs.joinToString("") { it.text }.takeIf { it.isNotBlank() } ?: fallback
                 }
-                ViewerMediaItem(row.id, att, row.senderName, row.timestamp, safeCaption)
+                ViewerMediaItem(row.id, att, row.senderName, row.timestamp, safeCaption, row.actionable)
             }
         }
         // A photo deleted here gives way to the next; after the last the viewer closes.
@@ -558,6 +561,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 load = loadPicture,
                 loadFile = loadFile,
                 onMore = { more = it },
+                notice = state.notice,
                 onPageChanged = { newId -> viewing = newId to tile },
             ) { viewing = null }
         }
@@ -595,7 +599,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             onOpenReplies.takeIf { threadRoot == null }, onOpenMessage, loadPicture, videos, row.id in opening, openFile, { photo, tile -> viewing = photo.id to tile }, onPerson,
             loadThreadOrigin, actions.onQuote, lifted, lateQuote,
             pinned = all.any { it.eventId in actions.pinned }, saved = all.any { it.eventId in actions.saved }, photos = photos, lit = lit,
-            onTile = { photo, whole, tile -> if (!lifted) tiles[photo.id] = whole to tile },
+            onTile = { photo, whole, tile -> if (!lifted) { if (tile == null) tiles -= row.id to photo.id else tiles[row.id to photo.id] = whole to tile } },
             highlight = highlight) { message, y, late -> menu = Pressed(message, last, afterAttachment, y, late) }
     }
     var origin by remember { mutableFloatStateOf(0f) }
@@ -1021,3 +1025,6 @@ private val ConversationRow.shape: String get() = when (this) {
 
 /** Whether the viewer can show its picture. */
 private val ConversationMessage.viewable get() = attachment?.kind == MessageAttachment.Kind.Image && kind != MessageKind.Deleted
+
+/** Whether a picture's sheet has anything in it: not while it is still on its way. */
+private val ConversationMessage.actionable get() = sendState == MessageSendState.Failed || sendState == MessageSendState.Sent && eventId != null

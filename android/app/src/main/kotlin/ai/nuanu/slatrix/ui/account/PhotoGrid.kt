@@ -34,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -82,8 +83,8 @@ internal class PhotoActions(
     val onMenu: (ConversationMessage) -> Unit,
     /** The finger comes down on a photo, before anything else hears of it. */
     val onTouch: (ConversationMessage) -> Unit = {},
-    /** Where a photo shows, or the tile that stands for it. */
-    val onPlaced: (ConversationMessage, LayoutCoordinates) -> Unit = { _, _ -> },
+    /** Where a photo shows, or the tile that stands for it; null once it is gone. */
+    val onPlaced: (ConversationMessage, LayoutCoordinates?) -> Unit = { _, _ -> },
     val onShowReactions: (ConversationMessage) -> Unit = {},
     /** Null inside a thread, where a photo starts no other. */
     val onOpenReplies: ((String, Int) -> Unit)? = null,
@@ -118,6 +119,7 @@ internal fun PhotoGrid(photos: List<ConversationMessage>, shape: Shape, load: Pi
                             held.forEach { actions.onPlaced(it, place) }
                             if (held.any { it.id == lit?.id }) ring = place.parentLayoutCoordinates?.let { row -> place.boundsInParent().translate(row.boundsInParent().topLeft) }
                         }
+                        held.forEach { key(it.id) { DisposableEffect(Unit) { onDispose { actions.onPlaced(it, null) } } } }
                         Photo(held, "Photo ${index + 1} of ${photos.size}", tile, load, actions, placed.weight(1f).fillMaxHeight())
                     }
                 }

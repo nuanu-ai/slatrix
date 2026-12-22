@@ -30,8 +30,11 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.isDialog
@@ -99,7 +102,7 @@ class PhotoRunTest {
         CompositionLocalProvider(LocalPictures provides remember { SessionPictures() }) { LiveChannelScreen(RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0), state, ComposerState(loading = false),
             {}, {}, {}, { asked += "older" }, { read += it }, {}, {}, {}, onOpenThread = { asked += "thread $it" }, threadRoot = threadRoot,
             actions = MessageActions(listOf("👍"), onReact = { message, key -> asked += "$key ${message.id}" }, onQuote = { asked += "reply ${it.id}" },
-                onForward = { asked += "forward ${it.id}" }, onDelete = { asked += "delete ${it.id}" }), onLoadNewer = { asked += "newer" },
+                onForward = { asked += "forward ${it.id}" }, onDelete = { asked += "delete ${it.id}" }), onLoadNewer = { asked += "newer $it" },
             loadPicture = { picture, _, _, _ -> loads += picture.name; bytes(picture.name) }, onOpenReplies = { root, _ -> asked += "thread $root" },
             onHighlightSeen = { seen += it.eventId }, onLanded = { state = state.copy(landed = true) }) }
     }
@@ -127,6 +130,7 @@ class PhotoRunTest {
     // capability: message.photo-grid
     @Test fun aRunOfPhotosIsOneGridAndAPhotoThatJoinsItMovesNoneOfTheOthers() {
         show(ConversationState(texts(1..30) + photos(3, after = 31), hasMore = false))
+        assertEquals("Read as it opens", listOf("\$p2"), read)
         val first = bounds(1, 3)
         assertEquals("Side by side", first.top, bounds(2, 3).top)
         state = state.copy(rows = state.rows + photo(3, after = 31))
@@ -134,6 +138,20 @@ class PhotoRunTest {
         assertEquals("At the newest, in the same place", first, bounds(1, 4))
         assertEquals("And none loads again", listOf("photo0.jpg", "photo1.jpg", "photo2.jpg", "photo3.jpg"), loads)
         assertEquals("What joined is read", "\$p3", read.last())
+        for (index in 4..6) {
+            compose.runOnIdle { state = state.copy(rows = state.rows + photo(index, after = 31)) }
+            compose.waitForIdle()
+            assertEquals("With a tile of its own or behind the last", "\$p$index", read.last())
+        }
+    }
+
+    // capability: message.photo-grid
+    // capability: conversation.jump-to-message
+    @Test fun aPhotoIsStillSeenOnceAnOlderOneTakesItsRowOver() {
+        show(ConversationState(texts(1..30) + photos(4, after = 31).drop(1), hasMore = false))
+        compose.runOnIdle { state = state.copy(rows = texts(1..30) + photos(4, after = 31), highlight = "\$p2") }
+        compose.waitForIdle()
+        assertEquals(listOf("\$p2"), seen.distinct())
     }
 
     // capability: message.photo-grid
@@ -229,8 +247,7 @@ class PhotoRunTest {
     // capability: message.photo-grid
     @Test fun aPhotoInAGridAnswersForItself() {
         show(ConversationState(photos(3), hasMore = false))
-        tile(2, 3).performTouchInput { down(center); repeat(14) { moveBy(Offset(16f, 0f)) }; up() }
-        compose.waitForIdle()
+        swipeToReply(2, 3)
         assertEquals("A swipe replies to it", listOf("reply p1"), asked)
         asked.clear()
 
@@ -238,6 +255,67 @@ class PhotoRunTest {
         compose.onNodeWithText("Reply in thread").performClick()
         compose.waitForIdle()
         assertEquals("Its menu is about it", listOf("thread \$p0"), asked)
+    }
+
+    private fun swipeToReply(place: Int, of: Int) {
+        tile(place, of).performTouchInput { down(center); repeat(14) { moveBy(Offset(16f, 0f)) }; up() }
+        compose.waitForIdle()
+    }
+
+    // capability: message.photo-grid
+    @Test fun aPhotoOnItsWayAgainKeepsNoneOfTheOthersFromAnswering() {
+        show(ConversationState(photos(3).map { if (it.id == "p0") it.copy(own = true, eventId = null, sendState = MessageSendState.Sending) else it.copy(own = true) }, hasMore = false))
+        swipeToReply(1, 3)
+        assertEquals("Nothing can quote it yet", emptyList<String>(), asked)
+        swipeToReply(2, 3)
+        assertEquals(listOf("reply p1"), asked)
+    }
+
+    // capability: message.photo-grid
+    // capability: message.media-viewer
+    @Test fun aChangeTheServerRefusesIsSaidOverTheViewer() {
+        show(ConversationState(photos(3), hasMore = false))
+        tile(2, 3).performClick()
+        compose.runOnIdle { state = state.copy(notice = "Couldn’t delete this message.") }
+        compose.onNode(hasText("Couldn’t delete this message.") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.runOnIdle { state = state.copy(notice = null) }
+        compose.onNode(hasText("Couldn’t delete this message.")).assertDoesNotExist()
+    }
+
+    // capability: message.photo-grid
+    // capability: message.media-viewer
+    @Test fun aPhotoStillUploadingOffersNoMoreUntilThereIsSomethingToDo() {
+        val sent = photo(1).copy(own = true)
+        show(ConversationState(listOf(photo(0), sent.copy(eventId = null, sendState = MessageSendState.Sending)), hasMore = false))
+        tile(2, 2).performClick()
+        compose.onNodeWithContentDescription("More").assertDoesNotExist()
+        change("p1") { sent.copy(eventId = null, sendState = MessageSendState.Failed) }
+        compose.onNodeWithContentDescription("More").assertIsDisplayed()
+        change("p1") { sent }
+        compose.onNodeWithContentDescription("More").assertIsDisplayed()
+    }
+
+    /** The viewer on a narrow phone says when a photo was sent and which one it is, whatever gives way to that. */
+    private fun theViewerSaysTimeAndPlace() {
+        show(ConversationState(photos(7), hasMore = false))
+        tile(3, 7).performClick()
+        val said = compose.onNodeWithText("3/7", substring = true, useUnmergedTree = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        said.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertTrue(layouts.single().layoutInput.text.contains(timeLabel(photo(2).timestamp)))
+        val lines = layouts.single().multiParagraph
+        assertFalse("All of it", lines.didExceedMaxLines)
+        assertTrue("and none past its edge", (0 until lines.lineCount).all { lines.getLineRight(it) <= layouts.single().size.width })
+        assertTrue(said.fetchSemanticsNode().boundsInRoot.right <= compose.onNodeWithContentDescription("More").fetchSemanticsNode().boundsInRoot.left)
+    }
+
+    // capability: message.media-viewer
+    @Test fun theViewerSaysTheTimeAndThePlaceOnANarrowPhone() = theViewerSaysTimeAndPlace()
+
+    // capability: message.media-viewer
+    @Test fun theViewerSaysTheTimeAndThePlaceAtTheLargestText() {
+        RuntimeEnvironment.setFontScale(2f)
+        theViewerSaysTimeAndPlace()
     }
 
     // capability: message.photo-grid
@@ -353,11 +431,18 @@ class PhotoRunTest {
     // capability: conversation.history
     @Test fun newerMessagesGoOnLoadingWhenAPageOnlyAddsToTheGrid() {
         show(ConversationState(texts(1..30) + photos(2, after = 31), hasMore = false, focused = true))
-        assertTrue("newer" in asked)
+        assertTrue("$asked", asked.any { it.startsWith("newer") })
         asked.clear()
         state = state.copy(rows = state.rows + photo(2, after = 31))
         compose.waitForIdle()
-        assertTrue("newer" in asked)
+        assertTrue("$asked", asked.any { it.startsWith("newer") })
+    }
+
+    // capability: message.photo-grid
+    // capability: conversation.history
+    @Test fun aLongGridReachesTheNewestMessagesByItsNewestPhoto() {
+        show(ConversationState(photos(7), hasMore = false, focused = true))
+        assertEquals(listOf("newer \$p6"), asked)
     }
 
     // capability: message.photo-grid
