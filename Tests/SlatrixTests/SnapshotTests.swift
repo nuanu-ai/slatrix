@@ -766,14 +766,9 @@ struct Snapshots {
         try await search("a")
         press(36, "\r")
         _ = try await settledImage(hosting)
-        // The People tab, last in the results' tab bar.
-        let tab = CGPoint(x: 617, y: 900 - 116)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            window.sendEvent(
-                NSEvent.mouseEvent(
-                    with: type, location: tab, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
-        }
+        VoiceOver.listen()
+        try #require(accessible("People", in: hosting).contains { $0.accessibilityPerformPress?() == true })
+        VoiceOver.done()
         try write(await settledImage(hosting), "search-people-\(name)")
 
         NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": "people"])

@@ -14,7 +14,7 @@ enum TimelineScrollPolicy {
         /// A row kept at `offset` points from the top of the viewport (negative when its top is scrolled past), and the
         /// rows that were on screen below it at theirs, to stand in for it when it is gone or ends above its offset.
         case anchored(rowID: String, offset: CGFloat, next: [Anchor] = [])
-        /// A row centred in the viewport, for opening at a linked message.
+        /// A row centred in the viewport, or one taller than it from its start, for a linked message.
         case centered(rowID: String)
     }
 
@@ -78,7 +78,7 @@ enum TimelineScrollPolicy {
             target = held.row.top - held.offset
         case .centered(let id):
             guard let row = frame(id) else { return nil }
-            target = row.top + row.height / 2 - viewportHeight / 2
+            target = min(row.top, row.top + row.height / 2 - viewportHeight / 2)
         }
         return min(max(0, target), max(0, contentHeight - viewportHeight))
     }
@@ -125,6 +125,23 @@ enum TimelineScrollPolicy {
         if let focusedRowID { return .centered(rowID: focusedRowID) }
         if let remembered, case .anchored(let id, _, _) = remembered, contains(id) { return remembered }
         return startsAtTop ? .top : .bottom
+    }
+
+    /// Where a jump to `row` puts the viewport: nowhere when the reader already sees all of it.
+    static func landing(on row: RowFrame, in viewport: Viewport) -> Position? {
+        let shown = row.top >= viewport.top && row.top + row.height <= viewport.top + viewport.height
+        return shown ? nil : .centered(rowID: row.id)
+    }
+
+    /// How much of a long trip eases.
+    private static let lastStretch: CGFloat = 160
+
+    /// How far short of `target` a trip from `top` appears before it eases in: all the way from within a screen, and
+    /// from farther only the last stretch, since rows flying past in a few frames can't be read. Negative going up.
+    static func glide(from top: CGFloat, to target: CGFloat, viewportHeight: CGFloat) -> CGFloat {
+        let distance = target - top
+        guard abs(distance) > viewportHeight else { return distance }
+        return distance.sign == .minus ? -min(lastStretch, viewportHeight) : min(lastStretch, viewportHeight)
     }
 
     /// "Jump to recent" shows anywhere in a timeline opened at an older message, which never gets new ones. In a live
