@@ -1,6 +1,7 @@
 package ai.nuanu.slatrix.core
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
@@ -321,6 +322,30 @@ class MatrixWorkspaceTest {
         assertEquals("/cache/2/notes.pdf", client.files.tryReceive().getOrNull())
         workspace.close()
         assertTrue("The closed conversation lets go of its room once its files are queued", client.handles.all { it.uniffiIsDestroyed })
+    }
+
+    // capability: composer.attachments
+    @Test fun aPickedFileGoesOutThoughItsConversationNeverOpened() = runTest {
+        val openings = listOf<suspend () -> Unit>({ awaitCancellation() }, { error("Store busy") })
+        for ((closes, opening) in listOf(true, false).flatMap { closes -> openings.map { closes to it } }) {
+            var first = true
+            val client = WorkspaceClient(beforeTimeline = { if (first) { first = false; opening() } })
+            val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+            workspace.open(workspaceRoom("!alpha:example.org", "Alpha"))
+            runCurrent()
+            val conversation = requireNotNull(workspace.selected.value?.conversation)
+            val copied = CompletableDeferred<Unit>()
+            conversation.sendAttachments(listOf(
+                { copied.await(); OutgoingAttachment("/cache/1/notes.pdf", "notes.pdf", "application/pdf", 1, null, null) }))
+            runCurrent()
+            if (closes) conversation.close()
+            copied.complete(Unit)
+            runCurrent()
+            assertEquals("/cache/1/notes.pdf", client.files.tryReceive().getOrNull())
+            workspace.close()
+            runCurrent()
+            assertTrue(client.handles.all { it.uniffiIsDestroyed })
+        }
     }
 
     // capability: conversation.jump-to-message

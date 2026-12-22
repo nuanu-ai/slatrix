@@ -300,6 +300,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** Picked files and thread replies' copies to the channel still going out: they outlast the conversation, and end with the session's [scope]. */
     private val outgoing = SupervisorJob(scope.coroutineContext[Job])
     private val sending = CoroutineScope(serial + outgoing)
+    /** Takes picked files while the conversation's own timeline is still opening, or when it can't open. */
+    private var fileTimeline: Timeline? = null
+    private val fileLock = Mutex()
     private val ownUserId = room.ownUserId()
     private val mutableState = MutableStateFlow(
         opening(this.root, openedWith = openedWith, cachedRows = cachedRows, ownUserId = ownUserId, listedRoot = listedRoot)
@@ -389,7 +392,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         }
     }
 
-    // Atomic, so its cleanup closes the room even when the conversation closes before it starts.
+    // Atomic, so whoever waits for the timeline hears that the conversation closed even before this started.
     private val updating = operations.launch(start = CoroutineStart.ATOMIC) {
         try {
             quietly { room.isDirect() }?.let { direct ->
@@ -587,18 +590,25 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             stopped = true
             ready.completeExceptionally(CancellationException())
             updates.close()
-            // Files still being prepared and a reply waiting for its copy keep the timeline and room open until they go.
-            outgoing.complete()
-            outgoing.invokeOnCompletion { shown?.close(); pending?.close(); room.close() }
         }
     }
 
+    init {
+        // Files still being prepared and a reply waiting for its copy keep the timeline and room open until they go.
+        lifetime.invokeOnCompletion {
+            outgoing.complete()
+            outgoing.invokeOnCompletion { shown?.close(); pending?.close(); fileTimeline?.close(); room.close() }
+        }
+    }
+
+    private fun configuration(focus: TimelineFocus) = TimelineConfiguration(
+        focus = focus, filter = TimelineFilter.All, internalIdPrefix = "${timelineGeneration.incrementAndGet()}-", dateDividerMode = DateDividerMode.DAILY,
+        trackReadReceipts = TimelineReadReceiptTracking.MESSAGE_LIKE_EVENTS, reportUtds = false,
+    )
+
     /** [role] places the timeline before it can send its first update, which the SDK may do at once. */
     private suspend fun open(focus: TimelineFocus, role: (Source) -> Unit): Source {
-        val timeline = room.timelineWithConfiguration(TimelineConfiguration(
-            focus = focus, filter = TimelineFilter.All, internalIdPrefix = "${timelineGeneration.incrementAndGet()}-", dateDividerMode = DateDividerMode.DAILY,
-            trackReadReceipts = TimelineReadReceiptTracking.MESSAGE_LIKE_EVENTS, reportUtds = false,
-        ))
+        val timeline = room.timelineWithConfiguration(configuration(focus))
         val source = Source(timeline, focus is TimelineFocus.Event)
         try {
             currentCoroutineContext().ensureActive()
@@ -643,6 +653,14 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         ready.await()
         return checkNotNull(shown).timeline
     }
+
+    /** Any timeline of the room queues a file, and the one on screen shows it, so a file never waits for a slow one. */
+    private suspend fun timelineForFiles(): Timeline =
+        if (ready.isCompleted && !ready.isCancelled) timeline()
+        else fileLock.withLock {
+            fileTimeline ?: room.timelineWithConfiguration(configuration(TimelineFocus.Live(hideThreadedEvents = false)))
+                .also { fileTimeline = it }
+        }
 
     fun loadOlder(): Job = operations.launch {
             if (!pageLock.tryLock()) return@launch
@@ -1066,7 +1084,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                                 thumb?.let { UploadSource.File(it.path) })
                         }
                         else AttachmentKind.File(FileInfo(attachment.mimeType, size, null, null))
-                        timeline().sendAttachment(params, kind).use { it.join() }
+                        timelineForFiles().sendAttachment(params, kind).use { it.join() }
                     } finally {
                         java.io.File(attachment.path).parentFile?.deleteRecursively()
                     }
