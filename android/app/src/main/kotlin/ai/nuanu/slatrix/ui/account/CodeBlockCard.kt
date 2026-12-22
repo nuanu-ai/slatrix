@@ -1,10 +1,12 @@
 package ai.nuanu.slatrix.ui.account
 
 import ai.nuanu.slatrix.core.MessageRun
+import ai.nuanu.slatrix.core.MessageTable
 import ai.nuanu.slatrix.core.MessageTextStyle
 import ai.nuanu.slatrix.ui.designsystem.AppColors
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
+import ai.nuanu.slatrix.ui.designsystem.scrollsSideways
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -59,17 +62,19 @@ import kotlinx.coroutines.launch
 /** An explicit hyperlink range inside a top-level code block. */
 internal data class CodeLink(val start: Int, val end: Int, val url: String)
 
-/** Segments rendered runs into inline rich content and top-level fenced code blocks so code cards stay distinct. */
+/** Segments rendered runs into inline rich content, tables and top-level fenced code blocks so cards stay distinct. */
 internal sealed interface MessageSegment {
     data class Rich(val runs: List<MessageRun>) : MessageSegment
     data class CodeBlock(val code: String, val language: String?, val links: List<CodeLink> = emptyList()) : MessageSegment
+    data class Table(val table: MessageTable) : MessageSegment
 
     companion object {
         fun split(runs: List<MessageRun>): List<MessageSegment> {
-            if (runs.none(::isTopLevelCode)) return if (runs.isEmpty()) emptyList() else listOf(Rich(runs))
+            if (runs.none { isTopLevelCode(it) || it.block.cell != null }) return if (runs.isEmpty()) emptyList() else listOf(Rich(runs))
             val segments = mutableListOf<MessageSegment>()
             val prose = mutableListOf<MessageRun>()
             val codeRuns = mutableListOf<MessageRun>()
+            val tableRuns = mutableListOf<MessageRun>()
             var currentBlockId: Int? = null
             var codeLanguage: String? = null
 
@@ -113,8 +118,19 @@ internal sealed interface MessageSegment {
                 if (text.isNotEmpty()) segments += CodeBlock(text.toString(), lang, links)
             }
 
+            fun flushTable() {
+                if (tableRuns.isNotEmpty()) segments += Table(MessageTable.of(tableRuns))
+                tableRuns.clear()
+            }
+
             for (run in runs) {
-                if (isTopLevelCode(run)) {
+                val cell = run.block.cell
+                if (cell?.table != tableRuns.firstOrNull()?.block?.cell?.table) flushTable()
+                if (cell != null) {
+                    flushCode()
+                    flushProse(stripTrailing = true)
+                    tableRuns += run
+                } else if (isTopLevelCode(run)) {
                     val id = run.block.codeBlockId
                     if (currentBlockId == null) {
                         flushProse(stripTrailing = true)
@@ -131,6 +147,7 @@ internal sealed interface MessageSegment {
                     prose += run
                 }
             }
+            flushTable()
             flushCode()
             flushProse(stripTrailing = false)
             return segments
@@ -383,9 +400,11 @@ internal fun CodeBlockCard(
             HorizontalDivider(thickness = UiMetrics.Divider, color = colors.border)
             Text(
                 text = highlighted,
+                // Lines run on and scroll, up to a width a text layout can still hold.
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = UiMetrics.CodeBodyHorizontal, vertical = UiMetrics.CodeBodyVertical),
+                    .scrollsSideways()
+                    .padding(horizontal = UiMetrics.CodeBodyHorizontal, vertical = UiMetrics.CodeBodyVertical)
+                    .widthIn(max = UiMetrics.CodeLineMax),
                 style = codeStyle,
                 color = colors.textBody,
             )
