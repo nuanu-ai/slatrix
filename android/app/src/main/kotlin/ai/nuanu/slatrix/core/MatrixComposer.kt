@@ -43,6 +43,7 @@ private const val SAVE_DELAY_MILLIS = 500L
 class MatrixComposer(scope: CoroutineScope, private val room: Room, private val threadRoot: String? = null,
     private val work: CoroutineDispatcher = Dispatchers.Default,
     private val drafts: CarriedDrafts? = null,
+    private val trip: Trip = Trip(),
     private val sendMessage: suspend (ComposerMessage) -> Boolean) {
     private val lifetime = SupervisorJob(scope.coroutineContext[Job])
     private val operations = CoroutineScope(scope.coroutineContext + lifetime)
@@ -178,6 +179,8 @@ class MatrixComposer(scope: CoroutineScope, private val room: Room, private val 
         val message = ComposerFormat.message(ComposerFormat.draft(current.text, current.mentions, current.styles))
             .copy(target = current.target, alsoToChannel = current.alsoToChannel)
         if (message.body.isBlank()) return
+        // What the reader sends is where they are, so a jump still on its way ends.
+        if (message.target !is ComposerTarget.Edit) trip.end()
         val sendingRevision = revision
         failure = null
         mutableState.value = current.copy(sending = true, error = null)

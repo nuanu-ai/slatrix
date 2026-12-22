@@ -1,6 +1,7 @@
 package ai.nuanu.slatrix
 
 import ai.nuanu.slatrix.core.ComposerState
+import ai.nuanu.slatrix.core.ConnectionState
 import ai.nuanu.slatrix.core.ConversationMessage
 import ai.nuanu.slatrix.core.ConversationState
 import ai.nuanu.slatrix.core.MessageAttachment
@@ -8,12 +9,15 @@ import ai.nuanu.slatrix.core.MessageKind
 import ai.nuanu.slatrix.core.MessageReaction
 import ai.nuanu.slatrix.core.MessageSendState
 import ai.nuanu.slatrix.core.MessageThread
+import ai.nuanu.slatrix.core.ReplyPreview
 import ai.nuanu.slatrix.core.RoomSummary
 import ai.nuanu.slatrix.core.UnreadBadge
 import ai.nuanu.slatrix.ui.account.LiveChannelScreen
+import ai.nuanu.slatrix.ui.account.LocalConnection
 import ai.nuanu.slatrix.ui.account.LocalPictures
 import ai.nuanu.slatrix.ui.account.MessageActions
 import ai.nuanu.slatrix.ui.account.SessionPictures
+import ai.nuanu.slatrix.ui.account.dayLabel
 import ai.nuanu.slatrix.ui.account.timeLabel
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import android.app.Application
@@ -34,6 +38,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
@@ -42,6 +47,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -99,12 +105,12 @@ class PhotoRunTest {
     @androidx.compose.runtime.Composable
     private fun Screen(threadRoot: String?) = SlatrixTheme {
         root = LocalView.current
-        CompositionLocalProvider(LocalPictures provides remember { SessionPictures() }) { LiveChannelScreen(RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0), state, ComposerState(loading = false),
+        CompositionLocalProvider(LocalPictures provides remember { SessionPictures() }, LocalConnection provides ConnectionState.Connected) { LiveChannelScreen(RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0), state, ComposerState(loading = false),
             {}, {}, {}, { asked += "older" }, { read += it }, {}, {}, {}, onOpenThread = { asked += "thread $it" }, threadRoot = threadRoot,
             actions = MessageActions(listOf("👍"), onReact = { message, key -> asked += "$key ${message.id}" }, onQuote = { asked += "reply ${it.id}" },
                 onForward = { asked += "forward ${it.id}" }, onDelete = { asked += "delete ${it.id}" }), onLoadNewer = { asked += "newer $it" },
             loadPicture = { picture, _, _, _ -> loads += picture.name; bytes(picture.name) }, onOpenReplies = { root, _ -> asked += "thread $root" },
-            onHighlightSeen = { seen += it.eventId }, onLanded = { state = state.copy(landed = true) }) }
+            onHighlightSeen = { seen += it.eventId }, onOpenMessage = { asked += "open $it"; state = state.copy(highlight = it, jump = state.jump + 1, landed = false) }, onLanded = { state = state.copy(landed = true) }) }
     }
 
     private fun show(opened: ConversationState, threadRoot: String? = null) {
@@ -459,13 +465,86 @@ class PhotoRunTest {
         assertEquals("\$p3", read.last())
     }
 
+    private fun below(count: Int) = compose.onAllNodesWithContentDescription(
+        if (count == 1) "1 new message, jump to recent" else "$count new messages, jump to recent").fetchSemanticsNodes().isNotEmpty()
+    private fun scrollTo(index: Int) { compose.onNode(hasScrollToIndexAction()).performScrollToIndex(index); compose.waitForIdle() }
+    private val composer get() = compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot.top
+
+    // capability: message.photo-grid
+    // capability: conversation.new-below
+    @Test fun photosThatComeBelowCountOneByOneUntilTheirOwnTilesShow() {
+        show(ConversationState(texts(1..30), hasMore = false))
+        scrollTo(20)
+        compose.runOnIdle { state = state.copy(rows = state.rows + photos(3, after = 31)) }
+        compose.waitForIdle()
+        assertTrue("Each of them counts", below(3))
+        read.clear()
+        // The grid is laid out right behind the composer.
+        scrollTo(2)
+        assertTrue("None shows yet", below(3))
+        var steps = 0
+        while (below(3) && steps++ < 60) { compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -10f) }; compose.waitForIdle() }
+        assertTrue("The two above have been seen, the one below them has not", below(1))
+        assertTrue("and it is still behind the composer", bounds(3, 3).let { it.isEmpty || it.top >= composer - 40f })
+        assertEquals(emptyList<String>(), read)
+        scrollTo(0)
+        assertEquals("\$p2", read.last())
+        scrollTo(20)
+        assertTrue("Nothing is left", listOf(1, 2, 3).none(::below))
+    }
+
+    // capability: message.photo-grid
+    // capability: conversation.new-below
+    @Test fun whatIsLeftUnderTheNewLineCountsEachPhoto() {
+        show(ConversationState(texts(1..60) + photos(3, after = 61), hasMore = false, firstUnread = "\$t31", startsAtUnread = true))
+        val last = (31..60).last { n -> compose.onAllNodesWithText("Message ${n - 1}", useUnmergedTree = true).fetchSemanticsNodes().any { !it.boundsInRoot.isEmpty && it.boundsInRoot.bottom < composer } }
+        assertTrue("Message $last is the last on screen", below(60 - last + 3))
+    }
+
+    // capability: message.photo-grid
+    // capability: conversation.back-from-quote
+    @Test fun aQuoteOfAPhotoLeadsToItsGridAndBack() {
+        val reply = text(60).copy(replyTo = ReplyPreview("\$p2", ReplyPreview.State.Ready, "Mira", "Quoted photo"))
+        show(ConversationState(texts(1..20) + photos(4, after = 21) + texts(40..59) + reply + texts(61..80), hasMore = false))
+        scrollTo(18)
+        compose.onNodeWithText("Quoted photo", substring = true, useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+        tile(3, 4).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back to where you were").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("open \$p2", "open \$t60"), asked)
+        compose.onNodeWithText("Message 60", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back to where you were").assertDoesNotExist()
+    }
+
+    // capability: message.photo-grid
+    // capability: conversation.floating-date
+    @Test fun theDayFloatsOverAGridWithNoDayAboveItLoaded() {
+        show(ConversationState(photos(7) + texts(40..70), hasMore = true))
+        val header = compose.onNodeWithContentDescription("Back").fetchSemanticsNode().boundsInRoot.bottom
+        scrollTo(31)
+        compose.mainClock.advanceTimeBy(3_000)
+        compose.mainClock.autoAdvance = false
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performTouchInput { down(center); moveBy(Offset(0f, -40f)); moveBy(Offset(0f, -20f)) }
+        repeat(60) { if (bounds(1, 7).top >= header) { list.performTouchInput { moveBy(Offset(0f, -20f)) }; compose.mainClock.advanceTimeByFrame() } }
+        compose.mainClock.advanceTimeBy(300)
+        assertTrue("The grid runs under the header", bounds(1, 7).top < header && bounds(5, 7).bottom > header)
+        val day = said(dayLabel(photo(0).timestamp))
+        assertTrue("and its day is right below: $day", day.top - header in 0f..60f)
+        list.performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
+    }
+
     // capability: message.photo-grid
     // capability: thread.read-state
     @Test fun aPhotoInAThreadIsReadOnceItsOwnTileShows() {
         show(ConversationState(texts(0..20) + photos(4, after = 31), hasMore = false, replies = 24), threadRoot = "\$t0")
         val list = compose.onNode(hasScrollToIndexAction())
         fun down() { list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 20f) }; compose.waitForIdle() }
-        fun shows(place: Int) = compose.onAllNodesWithContentDescription("Photo $place of 4").fetchSemanticsNodes().any { it.boundsInRoot.height > 0 }
+        // Where the composer's glass starts, a little above its field.
+        val edge = composer - 40f
+        fun shows(place: Int) = compose.onAllNodesWithContentDescription("Photo $place of 4").fetchSemanticsNodes().any { it.boundsInRoot.height > 0 && it.boundsInRoot.top < edge }
         while (!shows(1)) down()
         assertFalse("Its newest photo does not show yet", shows(4))
         assertEquals(emptyList<String>(), read)
