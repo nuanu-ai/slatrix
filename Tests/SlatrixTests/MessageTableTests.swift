@@ -160,9 +160,12 @@ struct MessageTableTests {
             .environmentObject(AppearanceStore())
     }
 
+    private func content(_ html: String, width: CGFloat) -> some View {
+        body(html).frame(width: width, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+    }
+
     private func host(_ html: String, width: CGFloat) -> NSHostingView<some View> {
-        let host = NSHostingView(
-            rootView: body(html).frame(width: width, alignment: .leading).fixedSize(horizontal: false, vertical: true))
+        let host = NSHostingView(rootView: content(html, width: width))
         host.frame.size = host.fittingSize
         host.layoutSubtreeIfNeeded()
         return host
@@ -186,6 +189,27 @@ struct MessageTableTests {
         let scrolled = try #require(tables(in: host(Self.wide, width: 320)).first)
         #expect(scrolled.frame.width == 320 && scrolled.table.frame.width > 700)
         #expect(scrolled.frame.height == scrolled.table.frame.height)
+    }
+
+    @Test("An edited or widened table is as tall as it would be opened afresh")
+    func heightAfterChange() {
+        func table(_ rows: [(String, String)]) -> String {
+            "<table><tr><th>Service</th><th>p95</th></tr>"
+                + rows.map { "<tr><td>\($0)</td><td>\($1)</td></tr>" }.joined() + "</table>"
+        }
+        let short = table([("Search", "95 ms")])
+        let edited = table([("Search", "410 ms, was 95"), ("Sync", "120 ms")])
+        let wrapping = table([("Search over every room at once, in all of its history", "95 ms")])
+        for (before, after) in [((short, 400.0), (edited, 400.0)), ((wrapping, 220), (wrapping, 700))] {
+            let row = NSHostingView(rootView: content(before.0, width: before.1))
+            let window = offscreenWindow(row.fittingSize)
+            defer { window.close() }
+            window.contentView = row
+            row.layoutSubtreeIfNeeded()
+            row.rootView = content(after.0, width: after.1)
+            row.layoutSubtreeIfNeeded()
+            #expect(row.fittingSize == host(after.0, width: after.1).fittingSize)
+        }
     }
 
     @Test("Numbers end where their column does, digits under digits, and text starts where its column does")
