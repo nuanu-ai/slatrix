@@ -4,6 +4,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -63,7 +64,9 @@ private const val THREAD_ROOT_KEY = "thread-root"
 
 class MatrixWorkspace(private val scope: CoroutineScope, private val client: Client,
     private val work: CoroutineDispatcher = Dispatchers.Default, val written: WrittenThreads = WrittenThreads(),
-    private val drafts: CarriedDrafts? = null, private val outbox: Outbox? = null) {
+    private val drafts: CarriedDrafts? = null, private val outbox: Outbox? = null,
+    /** The thread workspace shares the main one's. */
+    val trip: Trip = Trip()) {
     /** Read once a conversation needs it; the thread workspace shares the main one's. */
     val emojiHistory by lazy { EmojiHistory(scope, client, work) }
     private val mutableSelected = MutableStateFlow<OpenChannel?>(null)
@@ -134,9 +137,9 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                     val timeline = kept?.first?.also { it.revisit(requested.root, requested.openedWith, requested.listedRoot) }
                         ?: MatrixConversation(session, checkNotNull(conversationRoom),
                             requested.threadRoot, requested.at, requested.root, requested.resume, openedWith = requested.openedWith,
-                            listedRoot = requested.listedRoot, cachedRows = seeded.cachedRows, written = written, outbox = outbox, sends = sends, work = work)
+                            listedRoot = requested.listedRoot, cachedRows = seeded.cachedRows, written = written, outbox = outbox, sends = sends, work = work, trip = trip)
                     conversation = timeline
-                    composer = MatrixComposer(scope, checkNotNull(composerRoom), requested.threadRoot, work, drafts, timeline::send)
+                    composer = MatrixComposer(scope, checkNotNull(composerRoom), requested.threadRoot, work, drafts, trip, timeline::send)
                     if (generation.get() == token) {
                         current = requested.copy(conversation = timeline, composer = composer,
                             // Matrix typing is room-wide, so a thread keeps out of it, as on the Mac.
@@ -183,18 +186,19 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
         open(open.room, open.threadRoot, open.at.takeUnless { open.resume }, open.root, open.openedWith, open.listedRoot, open.replying)
 
     /**
-     * Opens [room] at [eventId], highlighted; a reply in the thread [threadRoot] opens the channel at the root, for the
-     * thread to open over it at the reply, as on the Mac.
+     * Opens [room] at [eventId], highlighted; a reply in the thread [threadRoot] opens the channel at the root, and over
+     * it the thread in [threads] at the reply, as on the Mac.
      */
-    fun jumpTo(room: RoomSummary, eventId: String, threadRoot: String?) = open(room, at = threadRoot ?: eventId)
+    fun jump(room: RoomSummary, eventId: String, threadRoot: String?, threads: MatrixWorkspace?) = trip.go {
+        open(room, at = threadRoot ?: eventId)
+        if (threadRoot != null) threads?.open(room, threadRoot, at = eventId) else threads?.back()
+    }
 
-    /**
-     * Goes to [eventId] from the open conversation [from], which doesn't know its thread, so it is looked up before [jump].
-     * What the reader does next in [from], or leaving it, gives this up.
-     */
-    fun follow(from: MatrixConversation?, room: RoomSummary, eventId: String, jump: (RoomSummary, String, String?) -> Unit) {
-        val lookup = session.launch { jump(room, eventId, threadRootOf(room.id, eventId)) }
-        from?.lookFor(eventId, lookup)
+    /** Goes to [eventId], from the open conversation [from] if any, which doesn't know its thread, so it is looked up before [jump]. */
+    fun follow(from: MatrixConversation?, room: RoomSummary, eventId: String, jump: (RoomSummary, String, String?) -> Unit): Job {
+        val lookup = session.launch(start = CoroutineStart.LAZY) { jump(room, eventId, threadRootOf(room.id, eventId)) }
+        trip.start(lookup, from, eventId)
+        return lookup
     }
 
     /** The thread [eventId] replies in, for a caller that doesn't know, such as a search result; it may ask the server. */
@@ -268,7 +272,7 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                     runCatching { room.close() }
                     continue
                 }
-                val timeline = MatrixConversation(session, room, written = written, outbox = outbox, sends = sends, work = work)
+                val timeline = MatrixConversation(session, room, written = written, outbox = outbox, sends = sends, work = work, trip = trip)
                 val entry = roomId to (timeline to room)
                 warming = entry
                 var promoted = false
@@ -314,7 +318,7 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
         if (requested?.at != null && !requested.resume && here != null &&
             mutableSelected.value === here && here.threadRoot == requested.threadRoot && here.room.id == requested.room.id &&
             here.conversation?.goTo(requested.at) == true) return
-        mutableSelected.value?.conversation?.stay()
+        trip.end()
         val token = generation.incrementAndGet()
         // Shown at once, with any kept timeline already attached so warm channels and threads never flash blank.
         mutableSelected.value = requested?.let(::attachKept)

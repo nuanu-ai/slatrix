@@ -8,6 +8,8 @@ import ai.nuanu.slatrix.core.MatrixActivity
 import ai.nuanu.slatrix.core.MatrixMedia
 import ai.nuanu.slatrix.core.MatrixWorkspace
 import ai.nuanu.slatrix.core.conversationItem
+import ai.nuanu.slatrix.core.Trip
+import ai.nuanu.slatrix.core.counted
 import ai.nuanu.slatrix.core.quotedParent
 import ai.nuanu.slatrix.core.quoting
 import ai.nuanu.slatrix.push.PushNotifications
@@ -477,6 +479,30 @@ class LiveWorkspaceTest {
     }
 
     // capability: conversation.jump-to-message
+    @Test fun aQuoteTappedBeforeTheConversationIsLiveIsGivenUpByLeaving() = withChannel { channel ->
+        channel.items += quoting(quotedParent, "b", "\$slow")
+        compose.setContent { SlatrixTheme { channel.Show(live = false) } }
+        channel.settle { compose.onAllNodesWithText("Ship it?", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Ship it?", substring = true, useUnmergedTree = true).performClick()
+        channel.settle { channel.lookups.containsKey("\$slow") }
+        channel.workspace.back()
+        channel.settle { "\$slow" in channel.givenUp }
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun openingAThreadGivesUpTheQuoteStillLookedFor() = withChannel { channel ->
+        channel.items[0] = conversationItem("one", "\$one", "Hello", content = counted("Hello", 3u))
+        channel.items += quoting(quotedParent, "b", "\$slow")
+        compose.setContent { SlatrixTheme { channel.Show() } }
+        channel.settle { compose.onAllNodesWithText("Ship it?", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Ship it?", substring = true, useUnmergedTree = true).performClick()
+        channel.settle { channel.lookups.containsKey("\$slow") }
+        compose.onNodeWithText("3 replies", useUnmergedTree = true).performClick()
+        channel.settle { "\$slow" in channel.givenUp }
+        assertEquals("\$one", channel.threads.selected.value?.threadRoot)
+    }
+
+    // capability: conversation.jump-to-message
     @Test fun theLastSavedMessageTappedWinsAndOpeningAnythingElseGivesItUp() = withChannel { channel ->
         var open: (RoomSummary, String) -> Unit = { _, _ -> }
         compose.setContent { SlatrixTheme {
@@ -590,7 +616,7 @@ class LiveWorkspaceTest {
             override suspend fun markAsRead(receiptType: ReceiptType) { tried = true; check(online) { "Offline" } }
             override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) { check(online) { "Offline" }; reads += eventId }
         }
-        val workspace = MatrixWorkspace(scope, object : Client(NoHandle) {
+        private val client = object : Client(NoHandle) {
             override suspend fun getRecentEmojis(): List<RecentEmoji> = emptyList()
             override fun getRoom(roomId: String): Room = object : Room(NoHandle) {
                 override fun id(): String = roomId
@@ -612,7 +638,11 @@ class LiveWorkspaceTest {
                 override suspend fun saveComposerDraft(draft: ComposerDraft, threadRoot: String?) = Unit
                 override suspend fun clearComposerDraft(threadRoot: String?) = Unit
             }
-        }, StandardTestDispatcher(scheduler)).also { it.open(room, threadRoot = "\$one".takeIf { inThread }, at = at) }
+        }
+        private val trip = Trip()
+        val workspace = MatrixWorkspace(scope, client, StandardTestDispatcher(scheduler), trip = trip)
+            .also { it.open(room, threadRoot = "\$one".takeIf { inThread }, at = at) }
+        val threads = MatrixWorkspace(scope, client, StandardTestDispatcher(scheduler), trip = trip)
         val conversation get() = workspace.selected.value?.conversation
         private val media = MatrixMedia(object : Client(NoHandle) {}, "@alex:example.org", compose.activity.cacheDir)
 
@@ -622,10 +652,15 @@ class LiveWorkspaceTest {
         /** Runs the conversation's work, without letting its waits pass, until [ready]. */
         fun settle(ready: () -> Boolean) = compose.waitUntil(10_000) { scheduler.runCurrent(); shadowOf(android.os.Looper.getMainLooper()).idle(); ready() }
 
-        @Composable fun Show(activity: MatrixActivity? = null) {
-            workspace.selected.collectAsState().value?.let { open ->
+        /** [live] or as it shows before its conversation attaches, from the rows of an earlier visit. */
+        @Composable fun Show(activity: MatrixActivity? = null, live: Boolean = true) {
+            workspace.selected.collectAsState().value?.let { selected ->
+                val rows = selected.conversation?.state?.collectAsState()?.value?.rows.orEmpty()
+                val open = if (live) selected else selected.copy(conversation = null, composer = null, cachedRows = rows)
                 LiveConversation(open, workspace, workspace, { _, id, _ -> jumps += id }, null, media, emptyList(), { _, _, _ -> }, null, { _, _ -> },
-                    activity = activity)
+                    activity = activity) { root, row, openedWith, replying ->
+                    threads.open(open.room, root, root = row, openedWith = openedWith, replying = replying)
+                }
             }
         }
     }

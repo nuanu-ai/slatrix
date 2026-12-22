@@ -66,6 +66,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -255,10 +257,7 @@ internal fun SlatrixApp(
                 // and Activity, and next for search results and reply quotes.
                 var openedActivityItemId by remember(userId) { mutableStateOf<String?>(null) }
                 val jump: (RoomSummary, String, String?) -> Unit = remember(workspace, threads) {
-                    { room, eventId, threadRoot ->
-                        workspace?.jumpTo(room, eventId, threadRoot)
-                        if (threadRoot != null) threads?.open(room, threadRoot, at = eventId) else threads?.back()
-                    }
+                    { room, eventId, threadRoot -> workspace?.jump(room, eventId, threadRoot, threads) }
                 }
                 // The Threads filter's feed lives here, under the covers, so coming back from a thread finds it as it was.
                 var threadRooms by remember(userId) { mutableStateOf<List<RoomSummary>?>(null) }
@@ -731,7 +730,6 @@ internal fun LiveHome(userId: String, userAvatarUrl: String?, rooms: MatrixRooms
     later: @Composable (open: (RoomSummary, String) -> Unit) -> Unit,
     activity: @Composable () -> Unit) {
     val state = rooms?.state?.collectAsState()?.value ?: RoomListState()
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var pendingJump by remember(workspace) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val open: (String) -> Unit = remember(rooms, workspace) {
@@ -740,14 +738,7 @@ internal fun LiveHome(userId: String, userAvatarUrl: String?, rooms: MatrixRooms
         }
     }
     // A hit and a saved message don't know their thread, so it is looked up first: a reply opens in its thread.
-    val follow = { room: RoomSummary, id: String ->
-        pendingJump?.cancel()
-        pendingJump = scope.launch { jump(room, id, workspace?.threadRootOf(room.id, id)) }
-    }
-    // Whatever else the reader opens meanwhile is where they go.
-    LaunchedEffect(workspace) {
-        workspace?.selected?.map { it?.room?.id to it?.at }?.distinctUntilChanged()?.collect { pendingJump?.cancel() }
-    }
+    val follow = { room: RoomSummary, id: String -> pendingJump = workspace?.follow(null, room, id, jump) }
     val preferences = remember(userId, context) { WorkspacePreferences(context, userId) }
     var collapsed by remember(preferences) { mutableStateOf(preferences.collapsedSections) }
     // Read only by the tab bar, so a new Activity item doesn't recompose Home.
@@ -851,12 +842,12 @@ private fun LiveActivity(activity: MatrixActivity?, rooms: MatrixRooms?, threads
 
 internal enum class ChannelPage { Browse, Create }
 
-/** Resolves a tapped notification's message (following reactions) and thread root before jumping to it. */
+/** Resolves a tapped notification's message (following reactions) and thread root, then jumps to it unless the reader went elsewhere meanwhile. */
 internal suspend fun openNotification(target: NotificationTarget, room: RoomSummary, workspace: MatrixWorkspace,
-    threads: MatrixWorkspace?, clearOverlays: () -> Unit = {}) {
-    val (eventId, resolvedRoot) = workspace.notificationTargetOf(room.id, target.eventId)
-    val threadRoot = resolvedRoot ?: target.threadRoot
-    clearOverlays()
-    workspace.jumpTo(room, eventId, threadRoot)
-    if (threadRoot != null) threads?.open(room, threadRoot, at = eventId) else threads?.back()
+    threads: MatrixWorkspace?, clearOverlays: () -> Unit = {}) = coroutineScope {
+    workspace.trip.start(launch(start = CoroutineStart.LAZY) {
+        val (eventId, resolvedRoot) = workspace.notificationTargetOf(room.id, target.eventId)
+        clearOverlays()
+        workspace.jump(room, eventId, resolvedRoot ?: target.threadRoot, threads)
+    })
 }
