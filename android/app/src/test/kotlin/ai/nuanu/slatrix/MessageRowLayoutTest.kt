@@ -77,9 +77,9 @@ class MessageRowLayoutTest {
     @After fun restoreLocale() = Locale.setDefault(locale)
 
     private data class Case(val content: String = "ok", val width: Int = 320, val scale: Float = 1f, val rtl: Boolean = false,
-        val clock: Locale = Locale.US, val who: String = "named", val quote: String = "none", val replies: Int = 0,
+        val clock: Locale = Locale.US, val who: String = "named", val quote: String = "none", val replies: Int = 0, val marked: Boolean = false,
         val state: MessageSendState = MessageSendState.Sent, val seen: Boolean = false, val reactions: Int = 0,
-        /** The quote that took the place of one still loading. */
+        /** The quote that took the place of one still loading, or one that seemed gone. */
         val arrived: String? = null)
 
     private val source = TestMediaSource("mxc://example.org/file")
@@ -94,6 +94,7 @@ class MessageRowLayoutTest {
         "tiny photo" to file(MessageAttachment.Kind.Image, "dot.png", 24, 24),
         "video" to file(MessageAttachment.Kind.Video, "clip.mp4", 720, 1280),
         "small video" to file(MessageAttachment.Kind.Video, "small.mp4", 96, 54),
+        "narrow video" to file(MessageAttachment.Kind.Video, "narrow.mp4", 60, 150),
         "wide photo" to file(MessageAttachment.Kind.Image, "rule.png", 1200, 60),
         "file" to file(MessageAttachment.Kind.File, "The report for the third quarter, final v3.pdf"),
         "short file with a caption" to file(MessageAttachment.Kind.File, "a.md"),
@@ -154,7 +155,7 @@ class MessageRowLayoutTest {
                 key(shown.copy(state = MessageSendState.Sent, seen = false, reactions = 0, arrived = null)) {
                     Box(Modifier.width(shown.width.dp).testTag("row").wrapContentHeight(Alignment.Top, unbounded = true)) {
                         LiveMessageRow(message(shown), true, false, shown.who != "nameless", null, emptyMap(), { _, key -> reacted += key }, { reacted += "who" }, {}, { _, _ -> }, {},
-                            { _, _, _, _ -> awaitCancellation() }, videos, false, {}, {}, {}, { origin.await() }, {}, false) {}
+                            { _, _, _, _ -> awaitCancellation() }, videos, false, {}, {}, {}, { origin.await() }, {}, false, pinned = shown.marked, saved = shown.marked) { _, _ -> }
                     }
                 }
             }
@@ -190,9 +191,10 @@ class MessageRowLayoutTest {
         }
         // The initials on the bar's face are a picture, and shrink to fit it.
         val inside = parts - beside.toSet() - parts.filter { it.text == "S" }.toSet()
+        private val marks = setOf("Pinned", "Saved for later", "Sent", "Seen", "Sending…")
         private val words = setOf(timeLabel(sent), "Not sent", "Sending…")
         val time = inside.single { it.layout != null && it.text in words }
-        val stamp = inside.filter { it === time || it.layout == null && it.text in setOf("Sent", "Seen", "Sending…") }.map { it.bounds }
+        val stamp = inside.filter { it === time || it.layout == null && it.text in marks }.map { it.bounds }
             .reduce { a, b -> Rect(minOf(a.left, b.left), minOf(a.top, b.top), maxOf(a.right, b.right), maxOf(a.bottom, b.bottom)) }
         /** The bubble's own bounds, from the layout that draws its fill. */
         val bubble = generateSequence<LayoutInfo>(time.node.layoutInfo) { it.parentInfo }.flatMap { it.getModifierInfo() }
@@ -271,7 +273,7 @@ class MessageRowLayoutTest {
     /** Few cases that still put every value of each property beside every value of each other. */
     private fun pairs(): List<Case> {
         val properties = listOf(contents, listOf(280, 320, 360, 411, 600), listOf(0.85f, 1f, 1.15f, 1.5f, 2f), listOf(false, true), listOf(Locale.US, Locale.UK, spain),
-            listOf("yours", "named", "long name", "grouped", "nameless"), listOf("none", "short", "long", "loading", "thread"), listOf(0, 1, 12))
+            listOf("yours", "named", "long name", "grouped", "nameless"), listOf("none", "short", "long", "loading", "unavailable", "thread"), listOf(0, 1, 12), listOf(false, true))
         val open = properties.indices.flatMap { a -> (a + 1 until properties.size).flatMap { b ->
             properties[a].indices.flatMap { x -> properties[b].indices.map { y -> (a to x) to (b to y) } } } }.toMutableSet()
         val cases = mutableListOf<Case>()
@@ -284,7 +286,7 @@ class MessageRowLayoutTest {
                 chosen[property] = properties[property].indices.maxBy { value -> covered(property, value).count { it in open } }
             for (property in properties.indices) open -= covered(property, chosen.getValue(property)).toSet()
             @Suppress("UNCHECKED_CAST") fun <T> value(property: Int) = properties[property][chosen.getValue(property)] as T
-            cases += Case(value(0), value(1), value(2), value(3), value(4), value(5), value(6), value(7))
+            cases += Case(value(0), value(1), value(2), value(3), value(4), value(5), value(6), value(7), value(8))
         }
         return cases
     }
@@ -300,7 +302,7 @@ class MessageRowLayoutTest {
             fun later(what: String, next: Measured) {
                 found += problems(case, next) + moved(plain, next).map { "$what: $it" }
             }
-            if (case.quote == "loading") for (quote in listOf("short", "long", "unavailable")) later("a $quote quote arrives", measure(case.copy(arrived = quote)))
+            if (case.quote == "loading" || case.quote == "unavailable") for (quote in listOf("short", "long", "unavailable") - case.quote) later("a $quote quote arrives", measure(case.copy(arrived = quote)))
             // Half turn out copies of a thread's reply, half ordinary quotes.
             if (case.quote == "thread") {
                 origin.complete(ThreadOrigin("\$t", "The first message of a thread, longer than any bubble is wide on a phone").takeIf { index % 2 == 0 })

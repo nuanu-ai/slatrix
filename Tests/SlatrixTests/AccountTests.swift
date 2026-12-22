@@ -1,4 +1,5 @@
 import Foundation
+import MatrixRustSDK
 import Testing
 
 @testable import Slatrix
@@ -49,21 +50,21 @@ struct AccountTests {
             storeID: storeID)
         bot.rooms = [ChatRoom(id: server.room, name: "dev")]
         bot.selectedRoomID = "!elsewhere:localhost"
-        var access = AgentAccess(alias: "claude-agent", enabled: true, permissions: [server.room: .read])
+        var access = AgentAccess(enabled: true, permissions: [server.room: .read])
         try accounts.save(access, for: bot)
         accounts.select(owner)
-        let args = ["send", "--as", "claude-agent", "#dev", "hello"]
+        let args = ["send", "--as", "me", "#dev", "hello"]
         await #expect(throws: (any Error).self) { try await accounts.execute(args) }
         access.permissions[server.room] = .write
         try accounts.save(access, for: bot)
         let names = try await accounts.execute(["identities"])
         #expect(
             try JSONDecoder().decode([[String: String]].self, from: Data(names.utf8)).map { $0["id"] } == [
-                "claude-agent"
+                "@me:localhost"
             ])
         bot.rooms[0].canPostMessages = false
         await #expect(throws: (any Error).self) { try await accounts.execute(args) }
-        let rooms = try await accounts.execute(["rooms", "--as", "claude-agent"])
+        let rooms = try await accounts.execute(["rooms", "--as", "me"])
         #expect(try JSONDecoder().decode([[String: String]].self, from: Data(rooms.utf8)).first?["access"] == "read")
         bot.rooms[0].canPostMessages = true
         let other = ChatRoom(id: "!other:localhost", name: "dev")
@@ -71,14 +72,13 @@ struct AccountTests {
         access.permissions[other.id] = .write
         try accounts.save(access, for: bot)
         await #expect(throws: (any Error).self) { try await accounts.execute(args) }
-        _ = try await accounts.execute(["send", "--as", "claude-agent", server.room, "hello"])
+        _ = try await accounts.execute(["send", "--as", "me", server.room, "hello"])
         bot.rooms.removeLast()
         #expect(accounts.current === owner)
         #expect(bot.selectedRoomID == "!elsewhere:localhost")
-        let history = try await accounts.execute(["read", "--as", "claude-agent", "#dev", "--limit", "1"])
+        let history = try await accounts.execute(["read", "--as", "me", "#dev", "--limit", "1"])
         #expect(try JSONDecoder().decode([AgentMessage].self, from: Data(history.utf8)).map(\.body) == ["hello"])
         accounts.select(bot)
-        #expect(accounts.senderName == "claude-agent")
         access.enabled = false
         try accounts.save(access, for: bot)
         await #expect(throws: (any Error).self) { try await accounts.execute(args) }
@@ -104,46 +104,171 @@ struct AccountTests {
         #expect(!accounts.services.contains { $0 === unfinished })
     }
 
-    // capability: agents.access
-    @Test("A channel grants access to its own joined agent account, even with a different local room name")
-    func channelAccess() throws {
+    // capability: agents.cli
+    @Test("A username two accounts share picks neither, and an old prompt's name only the account it was made for")
+    func sameUsername() async throws {
         let root = try TemporaryDirectory()
-        let roots = [root.path("support"), root.path("cache")]
-        let accounts = Accounts(credentials: SecureSessionStore(file: root.path("sessions")), roots: roots)
+        let accounts = agents(in: root)
+        func add(_ id: String, alias: String = "") throws -> MatrixService {
+            try accounts.signIn(id, client: FakeClient(), in: root, access: AgentAccess(alias: alias, enabled: true))
+        }
+        _ = try add("@claude:one.example")
+        let second = try add("@claude:two.example", alias: "helper")
+        _ = try add("@helper:example.org")
+        await #expect(throws: (any Error).self) { try await accounts.execute(["rooms", "--as", "claude"]) }
+        second.rooms = [ChatRoom(id: "!two:example.org", name: "two")]
+        try await accounts.setPermission(.read, for: second, in: "!two:example.org")
+        for name in ["helper", "@claude:two.example"] {
+            #expect(try await accounts.execute(["rooms", "--as", name]).contains("!two:example.org"))
+        }
+        // A closed session doesn't pass its name on to the account with that username.
+        try await second.logoutLocally()
+        await #expect(throws: (any Error).self) { try await accounts.execute(["rooms", "--as", "helper"]) }
+        #expect(try await accounts.execute(["rooms", "--as", "@helper:example.org"]) == "[]")
+    }
+
+    // capability: agents.access
+    @Test(
+        "Giving an agent a channel it isn't in brings it in: you invite it if you may, and otherwise it joins an open one",
+        arguments: [(true, true), (false, true), (false, false)])
+    func addToChannel(isPrivate: Bool, canInvite: Bool) async throws {
+        let root = try TemporaryDirectory()
+        let accounts = agents(in: root)
+        let client = FakeClient()
+        let channel = InvitingRoom("!project:example.org", letsIn: client)
+        let owner = try accounts.signIn("@owner:example.org", client: FakeClient(rooms: [channel]), in: root)
+        accounts.select(owner)
+        owner.rooms = [
+            ChatRoom(id: channel.id(), name: "project", isPrivate: isPrivate, canInvite: canInvite),
+            ChatRoom(id: "!locked:example.org", name: "locked", isPrivate: true, canInvite: false),
+        ]
+        if !canInvite { client.joinable[channel.id()] = channel }
+        let bot = try accounts.signIn("@bot:example.org", client: client, in: root, access: AgentAccess(enabled: true))
+        #expect(accounts.channelsToAdd(for: bot).map(\.id) == [channel.id()])
+        #expect(accounts.channelAgents(in: channel.id()).map(\.user.id) == ["@bot:example.org"])
+        try await accounts.setPermission(.write, for: bot, in: channel.id())
+        #expect(client.joined == [channel.id()])
+        #expect(channel.invited == (canInvite ? ["@bot:example.org"] : []))
+        #expect(accounts.access(for: bot).permissions == [channel.id(): .write])
+        #expect(accounts.current === owner)
+        await #expect(throws: (any Error).self) {
+            try await accounts.setPermission(.read, for: bot, in: "!locked:example.org")
+        }
+        #expect(accounts.access(for: bot).permissions == [channel.id(): .write])
+        bot.rooms = [ChatRoom(id: "!locked:example.org", name: "locked", membership: "invite")]
+        #expect(accounts.channelsToAdd(for: bot).map(\.id).contains("!locked:example.org"))
+    }
+
+    // capability: agents.access
+    @Test("While an agent joins, its permission can't change elsewhere, and a failed join gives it no access")
+    func interruptedJoin() async throws {
+        let root = try TemporaryDirectory()
+        let accounts = agents(in: root)
+        let client = FakeClient()
+        let channel = InvitingRoom("!project:example.org", letsIn: client)
+        let owner = try accounts.signIn("@owner:example.org", client: FakeClient(rooms: [channel]), in: root)
+        owner.rooms = [ChatRoom(id: channel.id(), name: "project", isPrivate: true, canInvite: true)]
+        let bot = try accounts.signIn("@bot:example.org", client: client, in: root, access: AgentAccess(enabled: true))
+        client.joinGate.arm()
+        let adding = Task { try await accounts.setPermission(.write, for: bot, in: channel.id()) }
+        try #require(await eventually { client.joinGate.isWaiting })
+        let row = try #require(accounts.channelAgents(in: channel.id()).first)
+        #expect(row.busy && row.permission == .write)
+        await #expect(throws: (any Error).self) {
+            try await accounts.setPermission(.off, for: bot, in: channel.id())
+        }
+        client.joinable = [:]
+        client.joinGate.release()
+        await #expect(throws: (any Error).self) { try await adding.value }
+        #expect(accounts.access(for: bot).permissions.isEmpty)
+        #expect(accounts.changing.values.allSatisfy { $0.isEmpty })
+    }
+
+    // capability: agents.access
+    @Test("A channel grants access to its own agent, even with a different local room name")
+    func channelAccess() async throws {
+        let root = try TemporaryDirectory()
+        let accounts = agents(in: root)
         let owner = accounts.current
         owner.user = ChatUser(id: "@owner:example.org", name: "Owner")
         let room = ChatRoom(id: "!project:example.org", name: "project")
         owner.rooms = [room]
-        accounts.add()
-        let bot = accounts.current
-        let store = UUID().uuidString
-        _ = try SessionStores.create(store, roots: roots)
-        bot.configureRoomOpenForChecks(
-            client: FakeClient(), roomList: FakeRoomListService(),
-            user: ChatUser(id: "@bot:example.org", name: "Bot"), storeID: store)
-        accounts.select(owner)
         let other = ChatRoom(id: "!other:example.org", name: room.name)
-        bot.rooms = [other]
-        try accounts.save(AgentAccess(alias: "bot", enabled: true, permissions: [other.id: .read]), for: bot)
-        #expect(accounts.channelAgents(in: room.id).isEmpty)
-        bot.rooms.append(ChatRoom(id: room.id, name: "internal"))
-        let agent = try #require(accounts.channelAgents(in: room.id).first)
-        try accounts.setPermission(.write, for: agent, in: room.id)
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: FakeClient(), in: root,
+            access: AgentAccess(enabled: true, permissions: [other.id: .read]))
+        bot.rooms = [other, ChatRoom(id: room.id, name: "internal")]
+        try await accounts.setPermission(.write, for: bot, in: room.id)
         #expect(accounts.access(for: bot).permissions == [other.id: .read, room.id: .write])
         #expect(accounts.current === owner && accounts.access(for: owner).permissions.isEmpty)
         bot.rooms[1].canPostMessages = false
         let restricted = try #require(accounts.channelAgents(in: room.id).first)
         #expect(restricted.permission == .write && !restricted.canPost)
         #expect(accounts.access(for: bot).permission(for: bot.rooms[1]) == .read)
-        try accounts.setPermission(.read, for: restricted, in: room.id)
+        try await accounts.setPermission(.read, for: bot, in: room.id)
         bot.rooms[1].canPostMessages = true
         #expect(accounts.access(for: bot).permission(for: bot.rooms[1]) == .read)
         bot.rooms[1].canPostMessages = false
-        #expect(throws: MatrixServiceError.self) { try accounts.setPermission(.write, for: agent, in: room.id) }
-        try accounts.setPermission(.off, for: agent, in: room.id)
+        await #expect(throws: MatrixServiceError.self) {
+            try await accounts.setPermission(.write, for: bot, in: room.id)
+        }
+        try await accounts.setPermission(.off, for: bot, in: room.id)
         #expect(accounts.access(for: bot).permissions[room.id] == nil)
         bot.rooms[1].isDirect = true
         #expect(accounts.channelAgents(in: room.id).isEmpty)
-        #expect(throws: MatrixServiceError.self) { try accounts.setPermission(.read, for: agent, in: room.id) }
+        await #expect(throws: MatrixServiceError.self) {
+            try await accounts.setPermission(.read, for: bot, in: room.id)
+        }
     }
+
+    private func agents(in root: TemporaryDirectory) -> Accounts {
+        Accounts(
+            credentials: SecureSessionStore(file: root.path("sessions")),
+            roots: [root.path("data"), root.path("cache")])
+    }
+}
+
+extension Accounts {
+    /// Another signed-in account in the background, with a store its access is saved beside.
+    fileprivate func signIn(
+        _ id: String, client: Client, in root: TemporaryDirectory, access: AgentAccess? = nil
+    ) throws -> MatrixService {
+        let open = current
+        if open.user != nil { add() }
+        let service = current
+        let store = UUID().uuidString
+        _ = try SessionStores.create(store, roots: [root.path("data"), root.path("cache")])
+        service.configureRoomOpenForChecks(
+            client: client, roomList: FakeRoomListService(), user: ChatUser(id: id, name: id), storeID: store)
+        if let access { try save(access, for: service) }
+        if open.user != nil { select(open) }
+        return service
+    }
+}
+
+/// A channel whose owner may invite people. An invitation lets the invited account's client join.
+private final class InvitingRoom: Room, @unchecked Sendable {
+    private let identifier: String
+    private let guest: FakeClient
+    private let invitations = Recorder<String>()
+    var invited: [String] { invitations.all }
+
+    init(_ id: String, letsIn guest: FakeClient) {
+        identifier = id
+        self.guest = guest
+        super.init(noHandle: .init())
+    }
+    required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+    override func id() -> String { identifier }
+    override func membership() -> Membership { .joined }
+    override func roomInfo() async throws -> RoomInfo { SlatrixTests.roomInfo(id: identifier) }
+    override func getPowerLevels() async throws -> RoomPowerLevels { InvitingPowers(noHandle: .init()) }
+    override func inviteUserById(userId: String) async throws {
+        invitations.append(userId)
+        guest.joinable[identifier] = self
+    }
+}
+
+private final class InvitingPowers: RoomPowerLevels, @unchecked Sendable {
+    override func canOwnUserInvite() -> Bool { true }
 }

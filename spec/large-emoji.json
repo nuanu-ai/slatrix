@@ -1,0 +1,137 @@
+{
+  "about": "Which messages show their emoji large, as Slack does: a message of nothing but emoji, up to 23 of them, in plain paragraphs. Spaces and line breaks between them don't count. body and html are the message's text, as in message-format.json.",
+  "cases": [
+    {
+      "name": "One emoji",
+      "body": "🎉",
+      "html": null,
+      "large": true
+    },
+    {
+      "name": "Several emoji",
+      "body": "👍🔥🚀",
+      "html": null,
+      "large": true
+    },
+    {
+      "name": "Spaces and line breaks around them don't count",
+      "body": " 👍 🔥\n🚀 ",
+      "html": null,
+      "large": true
+    },
+    {
+      "name": "A symbol a variation selector turns into an emoji",
+      "body": "❤️",
+      "html": null,
+      "large": true
+    },
+    {
+      "name": "A family is one emoji",
+      "body": "👨‍👩‍👧",
+      "html": null,
+      "large": true
+    },
+    {
+      "name": "A flag",
+      "body": "🇷🇺",
+      "html": null,
+      "large": true
+    },
+    {
+      "name": "A skin tone",
+      "body": "👍🏽",
+      "html": null,
+      "large": true
+    },
+    {
+      "name": "A keycap",
+      "body": "1️⃣",
+      "html": null,
+      "large": true
+    },
+    {
+      "name": "Emoji in a paragraph",
+      "body": "🎉",
+      "html": "<p>🎉</p>",
+      "large": true
+    },
+    {
+      "name": "Twenty-three are still large",
+      "body": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+      "html": null,
+      "large": true
+    },
+    {
+      "name": "Twenty-four are text",
+      "body": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+      "html": null,
+      "large": false
+    },
+    {
+      "name": "Families count as one each, however many characters they take",
+      "body": "👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧",
+      "html": null,
+      "large": true
+    },
+    {
+      "name": "Words are text",
+      "body": "ок",
+      "html": null,
+      "large": false
+    },
+    {
+      "name": "An emoji among words is text",
+      "body": "🔥 nice",
+      "html": null,
+      "large": false
+    },
+    {
+      "name": "A digit alone is text, though emoji are built from it",
+      "body": "1",
+      "html": null,
+      "large": false
+    },
+    {
+      "name": "So is a number sign",
+      "body": "#",
+      "html": null,
+      "large": false
+    },
+    {
+      "name": "A symbol without its variation selector is text",
+      "body": "©",
+      "html": null,
+      "large": false
+    },
+    {
+      "name": "An empty message is not large",
+      "body": "",
+      "html": null,
+      "large": false
+    },
+    {
+      "name": "An emoji in code stays small",
+      "body": "🎉",
+      "html": "<code>🎉</code>",
+      "large": false
+    },
+    {
+      "name": "An emoji in a link stays small",
+      "body": "🎉",
+      "html": "<a href=\"https://example.org\">🎉</a>",
+      "large": false
+    },
+    {
+      "name": "An emoji in a heading stays small",
+      "body": "🎉",
+      "html": "<h1>🎉</h1>",
+      "large": false
+    },
+    {
+      "name": "An emoji in a quote stays small",
+      "body": "🎉",
+      "html": "<blockquote>🎉</blockquote>",
+      "large": false
+    }
+  ]
+}

@@ -1,5 +1,29 @@
 package ai.nuanu.slatrix
 
+import org.robolectric.Shadows.shadowOf
+import androidx.test.core.app.ApplicationProvider
+import android.app.NotificationManager
+import android.Manifest
+import ai.nuanu.slatrix.core.MatrixActivity
+import ai.nuanu.slatrix.core.MatrixMedia
+import ai.nuanu.slatrix.core.MatrixWorkspace
+import ai.nuanu.slatrix.core.conversationItem
+import ai.nuanu.slatrix.push.PushNotifications
+import ai.nuanu.slatrix.ui.account.LiveConversation
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import org.junit.Assert.assertNull
+import org.matrix.rustcomponents.sdk.*
 import android.app.Application
 import ai.nuanu.slatrix.core.RoomListState
 import ai.nuanu.slatrix.core.RoomSummary
@@ -140,23 +164,27 @@ class LiveWorkspaceTest {
         val timeline = mutableStateOf(ConversationState(listOf(message("First")), loading = false, hasMore = false))
         val profile = mutableStateOf(false)
         var read: String? = null
+        var watching = false
         var left = false
         compose.setContent {
             SlatrixTheme {
                 LiveWorkspace(listOfNotNull(
                     WorkspaceCover("team") {
-                        LiveChannelScreen(room, timeline.value, ComposerState(loading = false), {}, {}, { left = true }, {}, { read = it }, {}, {}, {})
+                        LiveChannelScreen(room, timeline.value, ComposerState(loading = false), {}, {}, { left = true }, {}, { read = it }, {}, {}, {},
+                            onWatching = { watching = it })
                     },
                     WorkspaceCover("profile") { BackHandler { profile.value = false }; Text("Profile") }.takeIf { profile.value },
                 )) { Text("Home") }
             }
         }
         compose.waitUntil { read == "\$First" }
+        compose.runOnIdle { assertTrue("A message that arrives now is seen", watching) }
         compose.runOnIdle { profile.value = true }
         compose.onNodeWithText("Profile").assertIsDisplayed()
         compose.runOnIdle { timeline.value = timeline.value.copy(rows = timeline.value.rows + message("Next")) }
         compose.waitForIdle()
         compose.runOnIdle { assertEquals("\$First", read) }
+        compose.runOnIdle { assertFalse("What arrives under a page still alerts", watching) }
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("Next").assertIsDisplayed()
         compose.runOnIdle { assertFalse("Back closed the page on top, not the conversation under it", left) }
@@ -281,58 +309,212 @@ class LiveWorkspaceTest {
     }
 
     // capability: activity.badge
-    @Test fun aThreadMarksActivityRepliesReadOnlyWhileResumed() {
-        val room = RoomSummary("!team:example.org", "Team", false, "", UnreadBadge.None, "T", 0)
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
-        val activity = ai.nuanu.slatrix.core.MatrixActivity("@alex:example.org", scope) { _, _ -> null }
-        fun reply(id: String, at: ULong) = org.matrix.rustcomponents.sdk.NotificationItem(
-            event = org.matrix.rustcomponents.sdk.NotificationEvent.Timeline(object : org.matrix.rustcomponents.sdk.TimelineEvent(org.matrix.rustcomponents.sdk.NoHandle) {
-                override fun content() = org.matrix.rustcomponents.sdk.TimelineEventContent.MessageLike(
-                    org.matrix.rustcomponents.sdk.MessageLikeEventContent.RoomMessage(
-                        org.matrix.rustcomponents.sdk.MessageType.Text(org.matrix.rustcomponents.sdk.TextMessageContent(id, null)), null))
-                override fun eventId() = id
-                override fun senderId() = "@sam:example.org"
-                override fun timestamp() = at
-                override fun threadRootEventId() = "\$root"
-            }),
-            rawEvent = "{}", senderInfo = org.matrix.rustcomponents.sdk.NotificationSenderInfo("Sam", null, false),
-            roomInfo = org.matrix.rustcomponents.sdk.NotificationRoomInfo("Team", null, null, null, null, 2u, 0u, emptyList(), true, false, false, false),
-            isNoisy = true, hasMention = false, threadId = "\$root", actions = null,
-        )
-        activity.listener.onNotification(reply("\$r1", 1_000u), "!team:example.org")
+    @Test fun aThreadReadsItsActivityOnlyWhileResumedAndOnlyThroughItsNewestReply() = withChannel(inThread = true) { channel ->
+        val activity = MatrixActivity("@alex:example.org", channel.scope) { _, _ -> null }
+        fun arrives(id: String, at: Long) = activity.listener.onNotification(notification(id, at, threadRoot = "\$one"), channel.room.id)
+        fun unread() = activity.items.value.filter { it.unread }.map { it.eventId }
+        arrives("\$reply", READ_AT)
+        // One the thread itself hasn't got yet.
+        arrives("\$next", READ_AT + 1_000)
         val owner = object : LifecycleOwner { override val lifecycle = LifecycleRegistry(this) }
-        compose.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
-        val media = ai.nuanu.slatrix.core.MatrixMedia(object : org.matrix.rustcomponents.sdk.Client(org.matrix.rustcomponents.sdk.NoHandle) {},
-            "@alex:example.org", compose.activity.cacheDir)
-        try {
-            compose.setContent {
-                SlatrixTheme {
-                    CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-                        ai.nuanu.slatrix.ui.account.LiveConversation(
-                            ai.nuanu.slatrix.core.OpenChannel(room, threadRoot = "\$root"),
-                            null, null, { _, _, _ -> }, null, media, emptyList(), { _, _, _ -> }, null, { _, _ -> },
-                            activity = activity,
-                        )
-                    }
-                }
-            }
-            compose.waitUntil { activity.items.value.singleOrNull()?.unread == false }
+        compose.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        compose.setContent { SlatrixTheme { CompositionLocalProvider(LocalLifecycleOwner provides owner) { channel.Show(activity) } } }
+        channel.settle { channel.conversation?.state?.value?.rows?.any { it.id == "reply" } == true }
+        compose.waitForIdle()
+        channel.scheduler.runCurrent()
+        assertEquals(listOf("\$next", "\$reply"), unread())
 
-            // Locking the phone drops lifecycle below RESUMED: incoming thread replies must stay unread!
-            compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
-            compose.waitForIdle()
-            activity.listener.onNotification(reply("\$r2", 2_000u), "!team:example.org")
-            compose.waitForIdle()
-            assertEquals(listOf("\$r2"), activity.items.value.filter { it.unread }.map { it.eventId })
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        channel.settle { "\$reply" !in unread() }
+        assertEquals(listOf("\$next"), unread())
 
-            // Resuming the screen clears them.
-            compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
-            compose.waitUntil { activity.items.value.none { it.unread } }
-        } finally {
-            activity.close()
-            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        // Its notification can come after the message itself was read.
+        arrives("\$earlier", READ_AT - 1_000)
+        assertEquals(listOf("\$next"), unread())
+        activity.close()
+    }
+
+    // capability: conversation.read
+    @Test fun aReadThatGoesOutAfterLeavingClearsOnlyWhatCameNoLater() = withChannel { channel ->
+        channel.online = false
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val alerts = PushNotifications(context)
+        val activity = MatrixActivity("@alex:example.org", channel.scope) { _, _ -> null }
+        // A push can bring the next message before the conversation does.
+        for ((id, at) in listOf("\$one" to READ_AT, "\$next" to READ_AT + 1_000)) {
+            alerts.show("@alex:example.org", channel.room.id, id, NotificationStatus.Event(notification(id, at)))
+            activity.listener.onNotification(notification(id, at), channel.room.id)
+        }
+        val open = mutableStateOf(true)
+        compose.setContent { SlatrixTheme { if (open.value) channel.Show(activity) } }
+        channel.settle { channel.tried }
+        compose.runOnIdle { open.value = false }
+        compose.waitForIdle()
+        assertEquals(2, activity.items.value.count { it.unread })
+
+        channel.online = true
+        compose.waitUntil(10_000) {
+            channel.scheduler.advanceUntilIdle()
+            activity.items.value.any { !it.unread }
+        }
+        assertEquals(listOf("\$next"), activity.items.value.filter { it.unread }.map { it.eventId })
+        assertEquals(listOf("\$next"), context.getSystemService(NotificationManager::class.java).activeNotifications
+            .map { it.notification.extras.getString(PushNotifications.EVENT_ID) })
+        activity.close()
+    }
+
+    // capability: conversation.read
+    @Test fun readingAMessageCoversTheReactionsShownOnIt() = withChannel { channel ->
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        for ((id, at) in listOf("\$reaction" to READ_AT + 500, "\$next" to READ_AT + 1_000)) {
+            PushNotifications(context).show("@alex:example.org", channel.room.id, id, NotificationStatus.Event(notification(id, at)))
+        }
+        // Your own is no news to you, however late.
+        channel.items[0] = conversationItem("one", "\$one", "Hello", reactions = listOf(Reaction("👍", listOf(
+            ReactionSenderData("@sam:example.org", (READ_AT + 500).toULong(), null),
+            ReactionSenderData("@alex:example.org", (READ_AT + 2_000).toULong(), null)))))
+        compose.setContent { SlatrixTheme { channel.Show() } }
+        channel.settle { channel.reads.isNotEmpty() }
+        compose.waitForIdle()
+        assertEquals(listOf("\$next"), context.getSystemService(NotificationManager::class.java).activeNotifications
+            .map { it.notification.extras.getString(PushNotifications.EVENT_ID) })
+    }
+
+    // capability: conversation.read
+    @Test fun readingAMessageJumpedToClearsWhatCameNoLater() = withChannel(at = "\$old") { channel ->
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val activity = MatrixActivity("@alex:example.org", channel.scope) { _, _ -> null }
+        for ((id, at) in listOf("\$earlier" to READ_AT - 2_000, "\$old" to READ_AT - 1_000, "\$one" to READ_AT)) {
+            PushNotifications(context).show("@alex:example.org", channel.room.id, id, NotificationStatus.Event(notification(id, at)))
+            activity.listener.onNotification(notification(id, at), channel.room.id)
+        }
+        // Enough after it that the newest message stays out of sight, and so unread.
+        channel.items.addAll(0, (-40..40).map {
+            if (it == 0) conversationItem("old", "\$old", "Old", timestamp = (READ_AT - 1_000).toULong())
+            else conversationItem("m$it", "\$m$it", "Message $it", timestamp = (READ_AT - 1_000 + it).toULong())
+        })
+        compose.setContent { SlatrixTheme { channel.Show(activity) } }
+        channel.settle { activity.items.value.any { !it.unread } }
+        compose.waitForIdle()
+        assertEquals(listOf("\$one"), activity.items.value.filter { it.unread }.map { it.eventId })
+        assertEquals(listOf("\$one"), context.getSystemService(NotificationManager::class.java).activeNotifications
+            .map { it.notification.extras.getString(PushNotifications.EVENT_ID) })
+        activity.close()
+    }
+
+    // capability: conversation.read
+    @Test fun theForwardPageOverTheConversationKeepsNewMessagesUnread() = withChannel { channel ->
+        compose.setContent { SlatrixTheme { channel.Show() } }
+        channel.settle { channel.reads.lastOrNull() == "\$one" && PushNotifications.watched == channel.room.id to null }
+
+        compose.onNodeWithText("Hello").performTouchInput { longClick() }
+        compose.onNodeWithText("Forward").performScrollTo().performClick()
+        channel.settle { compose.onAllNodesWithText("Forward message").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { assertNull(PushNotifications.watched) }
+        channel.add(conversationItem("two", "\$two", "Anyone?"))
+        channel.settle { channel.conversation?.state?.value?.rows?.any { it.id == "two" } == true }
+        compose.waitForIdle()
+        channel.scheduler.runCurrent()
+        assertEquals("\$one", channel.reads.last())
+
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        channel.settle { channel.reads.last() == "\$two" && PushNotifications.watched == channel.room.id to null }
+    }
+
+    // capability: notifications.alert
+    @Test fun aThreadThatCouldNotLoadIsNeitherWatchedNorRead() = withChannel(opens = false, inThread = true) { channel ->
+        val activity = MatrixActivity("@alex:example.org", channel.scope) { _, _ -> null }
+        activity.listener.onNotification(notification("\$reply", READ_AT, threadRoot = "\$one"), channel.room.id)
+        compose.setContent { SlatrixTheme { channel.Show(activity) } }
+        channel.settle { channel.conversation?.state?.value?.error != null }
+        compose.runOnIdle {
+            assertNull(PushNotifications.watched)
+            assertEquals(true, activity.items.value.single().unread)
+        }
+        activity.close()
+    }
+
+    private fun withChannel(opens: Boolean = true, inThread: Boolean = false, at: String? = null, test: (OpenedChannel) -> Unit) {
+        val channel = OpenedChannel(opens, inThread, at)
+        PushNotifications.watched = null
+        try { test(channel) } finally {
+            PushNotifications.watched = null
+            channel.scope.cancel()
         }
     }
+
+    /** A channel open in its workspace, [at] an older message or not, or a thread on its one message, with a network this turns off. */
+    private inner class OpenedChannel(opens: Boolean, inThread: Boolean, at: String?) {
+        val room = RoomSummary("!team:example.org", "Team", false, "", UnreadBadge.None, "T", 0)
+        val scheduler = TestCoroutineScheduler()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val reads = java.util.concurrent.CopyOnWriteArrayList<String>()
+        @Volatile var online = true
+        @Volatile var tried = false
+        val items = listOfNotNull(conversationItem("one", "\$one", "Hello"),
+            conversationItem("reply", "\$reply", "Hi", timestamp = READ_AT.toULong()).takeIf { inThread }).toMutableList()
+        private var listener: TimelineListener? = null
+        private val timeline = object : Timeline(NoHandle) {
+            override suspend fun addListener(listener: TimelineListener): TaskHandle {
+                this@OpenedChannel.listener = listener
+                listener.onUpdate(listOf(TimelineDiff.Reset(items.toList())))
+                return object : TaskHandle(NoHandle) { override fun cancel() = Unit }
+            }
+            override suspend fun paginateBackwards(numEvents: UShort): Boolean = true
+            override suspend fun getEventTimelineItemByEventId(eventId: String): EventTimelineItem = items.first().asEvent()!!
+            override suspend fun markAsRead(receiptType: ReceiptType) { tried = true; check(online) { "Offline" } }
+            override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) { check(online) { "Offline" }; reads += eventId }
+        }
+        val workspace = MatrixWorkspace(scope, object : Client(NoHandle) {
+            override suspend fun getRecentEmojis(): List<RecentEmoji> = emptyList()
+            override fun getRoom(roomId: String): Room = object : Room(NoHandle) {
+                override fun id(): String = roomId
+                override fun ownUserId(): String = "@alex:example.org"
+                override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline {
+                    check(opens) { "Store busy" }
+                    return timeline
+                }
+                override suspend fun setUnreadFlag(newValue: Boolean) = Unit
+                override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? = null
+                override fun subscribeToTypingNotifications(listener: TypingNotificationsListener): TaskHandle =
+                    object : TaskHandle(NoHandle) { override fun cancel() = Unit }
+                override suspend fun loadComposerDraft(threadRoot: String?): ComposerDraft? = null
+                override suspend fun saveComposerDraft(draft: ComposerDraft, threadRoot: String?) = Unit
+                override suspend fun clearComposerDraft(threadRoot: String?) = Unit
+            }
+        }, StandardTestDispatcher(scheduler)).also { it.open(room, threadRoot = "\$one".takeIf { inThread }, at = at) }
+        val conversation get() = workspace.selected.value?.conversation
+        private val media = MatrixMedia(object : Client(NoHandle) {}, "@alex:example.org", compose.activity.cacheDir)
+
+        fun add(item: TimelineItem) { items += item; listener!!.onUpdate(listOf(TimelineDiff.PushBack(item))) }
+
+        /** Runs the conversation's work, without letting its waits pass, until [ready]. */
+        fun settle(ready: () -> Boolean) = compose.waitUntil(10_000) { scheduler.runCurrent(); ready() }
+
+        @Composable fun Show(activity: MatrixActivity? = null) {
+            workspace.selected.collectAsState().value?.let { open ->
+                LiveConversation(open, workspace, workspace, { _, _, _ -> }, null, media, emptyList(), { _, _, _ -> }, null, { _, _ -> },
+                    activity = activity)
+            }
+        }
+    }
+
+    private fun notification(id: String, at: Long, threadRoot: String? = null) = NotificationItem(
+        event = NotificationEvent.Timeline(object : TimelineEvent(NoHandle) {
+            override fun content() = TimelineEventContent.MessageLike(
+                MessageLikeEventContent.RoomMessage(MessageType.Text(TextMessageContent(id, null)), null))
+            override fun eventId() = id
+            override fun senderId() = "@sam:example.org"
+            override fun timestamp(): ULong = at.toULong()
+            override fun threadRootEventId(): String? = threadRoot
+        }),
+        rawEvent = "{}", senderInfo = NotificationSenderInfo("Sam", null, false),
+        roomInfo = NotificationRoomInfo("Team", null, null, null, null, 2u, 0u, emptyList(), true, false, false, false),
+        isNoisy = true, hasMention = false, threadId = threadRoot, actions = null,
+    )
 
     @Test fun leavingAPageDiscardsItsSavedStateSoReopeningStartsFresh() {
         val open = mutableStateOf(true)
@@ -476,3 +658,6 @@ class LiveWorkspaceTest {
         assertTrue("Top page stays on live blur once the slide settles", channelGlass)
     }
 }
+
+/** When the newest message in these conversations was sent. */
+private const val READ_AT = 1_700_000_000_000L

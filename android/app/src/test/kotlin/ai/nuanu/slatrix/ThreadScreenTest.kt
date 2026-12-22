@@ -49,6 +49,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -88,6 +90,10 @@ import org.robolectric.annotation.GraphicsMode
 @Config(application = Application::class, sdk = [35], qualifiers = "w412dp-h892dp-420dpi")
 class ThreadScreenTest {
     @get:Rule val compose = createComposeRule()
+    private val work = TestCoroutineScheduler()
+
+    /** Runs what the conversation does off the main thread, here, so a busy machine can't hold it up. */
+    private fun settle(ready: () -> Boolean) = compose.waitUntil(5_000) { work.runCurrent(); compose.waitForIdle(); ready() }
 
     // capability: thread.reply
     @Test fun aThreadShowsItsRootAboveItsRepliesAndRepliesFromItsOwnComposer() {
@@ -125,11 +131,11 @@ class ThreadScreenTest {
     @Test fun aThreadOpenedFromThreadsShowsItsRootAtOnceInTheRowItKeeps() {
         val design = RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0)
         val client = ThreadClient()
-        // On the main thread, which the screen recomposes on; the conversation still maps its rows off it.
+        // On the main thread, which the screen recomposes on; what the conversation does off it runs in settle.
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         try {
             val threads = runBlocking { MatrixThreadFeed(scope, client, "@me:example.org", listOf(design)).state.first { !it.loading } }
-            val workspace = MatrixWorkspace(scope, client)
+            val workspace = MatrixWorkspace(scope, client, StandardTestDispatcher(work))
             compose.setContent {
                 SlatrixTheme {
                     val open = workspace.selected.collectAsState().value
@@ -146,12 +152,12 @@ class ThreadScreenTest {
             compose.onNodeWithText("Thread").assertExists()
             val root = bounds("Ship on Friday?")
             compose.onNodeWithText("5 replies").assertExists()
-            compose.waitUntil(5_000) { client.pageStarted.isCompleted }
+            settle { client.pageStarted.isCompleted }
             assertEquals("Held at its first page, the thread still shows its root", root, bounds("Ship on Friday?"))
             compose.onNodeWithText("5 replies").assertExists()
 
             client.page.complete(Unit)
-            compose.waitUntil(5_000) { compose.onAllNodesWithText("Reply 1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+            settle { compose.onAllNodesWithText("Reply 1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
             val loadedRoot = bounds("Ship on Friday?")
             assertEquals("The thread's own root keeps its horizontal layout", root.left, loadedRoot.left)
             assertTrue("The root tops the thread", loadedRoot.bottom <= bounds("Reply 1").top)
@@ -344,7 +350,8 @@ class ThreadScreenTest {
                 }
             }
         }
-        val conversation = ai.nuanu.slatrix.core.MatrixConversation(scope, fakeRoom, threadRoot = "\$root", root = rootRow, openedWith = 80)
+        val conversation = ai.nuanu.slatrix.core.MatrixConversation(scope, fakeRoom, threadRoot = "\$root", root = rootRow, openedWith = 80,
+            work = StandardTestDispatcher(work))
         try {
             compose.setContent {
                 SlatrixTheme {
@@ -353,7 +360,7 @@ class ThreadScreenTest {
                         {}, {}, {}, {}, threadRoot = "\$root")
                 }
             }
-            compose.waitUntil(5_000) {
+            settle {
                 compose.onAllNodesWithText("Reply 1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             compose.waitForIdle()
@@ -442,7 +449,8 @@ class ThreadScreenTest {
                 }
             }
         }
-        val conversation = ai.nuanu.slatrix.core.MatrixConversation(scope, fakeRoom, threadRoot = "\$root", root = rootRow, openedWith = 40)
+        val conversation = ai.nuanu.slatrix.core.MatrixConversation(scope, fakeRoom, threadRoot = "\$root", root = rootRow, openedWith = 40,
+            work = StandardTestDispatcher(work))
         try {
             compose.setContent {
                 SlatrixTheme {
@@ -452,11 +460,11 @@ class ThreadScreenTest {
                 }
             }
             // Wait until the empty Reset has rendered root-only state and auto-pagination is blocked in flight.
-            compose.waitUntil(5_000) { pageStarted.isCompleted }
+            settle { pageStarted.isCompleted }
             compose.onNodeWithText("Release plan?", useUnmergedTree = true).assertIsDisplayed()
 
             allowPage.complete(Unit)
-            compose.waitUntil(5_000) {
+            settle {
                 compose.onAllNodesWithText("Reply 1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             compose.waitForIdle()

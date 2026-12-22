@@ -45,6 +45,7 @@ import ai.nuanu.slatrix.core.ConversationState
 import ai.nuanu.slatrix.core.ComposerState
 import ai.nuanu.slatrix.core.WorkspacePreferences
 import ai.nuanu.slatrix.core.WorkspaceRail
+import ai.nuanu.slatrix.core.WrittenThreads
 import ai.nuanu.slatrix.push.NotificationTarget
 import ai.nuanu.slatrix.push.LaterReminders
 import ai.nuanu.slatrix.push.NotificationText
@@ -97,9 +98,6 @@ import androidx.compose.ui.Alignment
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.net.toUri
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -268,7 +266,7 @@ internal fun SlatrixApp(
                 LaunchedEffect(rooms, threadRooms) {
                     val client = rooms?.client ?: return@LaunchedEffect
                     val list = threadRooms ?: return@LaunchedEffect
-                    val feed = MatrixThreadFeed(this, client, userId, list)
+                    val feed = MatrixThreadFeed(this, client, userId, list, written = workspace?.written ?: WrittenThreads())
                     activeThreadFeed = feed
                     try {
                         feed.state.collect { threadFeed = it }
@@ -280,6 +278,11 @@ internal fun SlatrixApp(
                 LaunchedEffect(rooms, activity) {
                     val source = rooms ?: return@LaunchedEffect
                     launch {
+                        source.connection.collect {
+                            if (it == ConnectionState.Connected) PushNotifications(context).clearDeleted(source.client)
+                        }
+                    }
+                    launch {
                         val act = activity ?: return@launch
                         source.connection.collect { conn ->
                             if (conn == ConnectionState.Connected) {
@@ -290,7 +293,7 @@ internal fun SlatrixApp(
                     }
                     launch {
                         source.readRooms.collect { read ->
-                            PushNotifications(context).clearMessages(read.roomId, throughTimestamp = read.throughTimestamp)
+                            PushNotifications(context).clearRead(read)
                             activity?.markRoomMessagesRead(read.roomId, throughTimestamp = read.throughTimestamp)
                             activity?.let { act -> launch { act.reconcileReceipts(source.client, setOf(read.roomId)) } }
                         }
@@ -304,6 +307,10 @@ internal fun SlatrixApp(
                                 val changed = HashSet<String>()
                                 for ((id, summary) in current) {
                                     val before = previous?.get(id) ?: continue
+                                    // A deletion shows here when it was the newest message or an unread one.
+                                    if (before.latest != summary.latest || before.unread != summary.unread) {
+                                        launch { PushNotifications(context).clearDeleted(source.client, id) }
+                                    }
                                     if (before.mentions > 0 && summary.mentions == 0L) {
                                         act.markRoomMentionsRead(id, throughTimestamp = summary.latest?.timestamp)
                                     }
@@ -371,10 +378,10 @@ internal fun SlatrixApp(
                             thread?.let { WorkspaceCover("${it.room.id} ${it.threadRoot}") {
                                 LiveConversation(it, threads, workspace, jump, rooms, media, saved, setSaved, people, { id, name -> person = id to name },
                                     activity = activity, openedActivityItemId = openedActivityItemId,
-                                    onThreadRead = { roomId, rootId, eventId ->
+                                    onThreadRead = { roomId, rootId, eventId, through ->
                                         activeThreadFeed?.markThreadRead(roomId, rootId, eventId)
                                         selected?.takeIf { ch -> ch.room.id == roomId && ch.threadRoot == null }
-                                            ?.conversation?.markLocalThreadRead(rootId, eventId)
+                                            ?.conversation?.markLocalThreadRead(rootId, eventId, through)
                                     })
                             } },
                             WorkspaceCover("you") {
@@ -522,19 +529,12 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
     onSetSaved: (String, String, Boolean) -> Unit, people: MatrixPeople?, onPerson: (userId: String, name: String?) -> Unit,
     activity: MatrixActivity? = null,
     openedActivityItemId: String? = null,
-    onThreadRead: (roomId: String, rootId: String, eventId: String) -> Unit = { _, _, _ -> },
+    onThreadRead: (roomId: String, rootId: String, eventId: String, throughTimestamp: Long) -> Unit = { _, _, _, _ -> },
     /** Opens a thread, with the reply count the opener showed, which only the replies bar does, to read it or to reply. */
     onOpenThread: (root: String, row: ConversationMessage?, openedWith: Int?, replying: Boolean) -> Unit = { _, _, _, _ -> }) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    // However a thread opens, its Activity replies clear only while the thread itself is resumed and uncovered.
-    LaunchedEffect(activity, open.room.id, open.threadRoot, lifecycleOwner) {
-        val root = open.threadRoot ?: return@LaunchedEffect
-        val feed = activity ?: return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            feed.items.collect { feed.markThreadRead(open.room.id, root) }
-        }
-    }
+    // The message and the copy read when Forward was tapped, so the copy is the message the page shows.
+    var forwarding by remember { mutableStateOf<Pair<ConversationMessage, MessageType>?>(null) }
     // The room as the list follows it, so a change of name, topic or permissions shows while it's open; read only
     // below, so other rooms' updates don't recompose the conversation.
     val roomList = rooms?.state?.collectAsState()
@@ -562,8 +562,6 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
         if (open.room.direct) value = people?.counterpart(open.room.id)
     }
     val profile = { id: String -> onPerson(id, timeline.rows.firstNotNullOfOrNull { (it as? ConversationMessage)?.takeIf { row -> row.senderId == id }?.senderName }) }
-    // The message and the copy read when Forward was tapped, so the copy is the message the page shows.
-    var forwarding by remember { mutableStateOf<Pair<ConversationMessage, MessageType>?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     notice?.let { LaunchedEffect(it) { delay(UiMetrics.NoticeMillis); notice = null } }
     val actions = remember(rooms, open.room.id, conversation) {
@@ -590,7 +588,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
     }
     Box(Modifier.fillMaxSize()) {
         // Details push over the conversation, which stays under them as it was.
-        LiveWorkspace(listOfNotNull(actions?.takeIf { details }?.let { actions -> WorkspaceCover("details") {
+        Covered(forwarding != null) { LiveWorkspace(listOfNotNull(actions?.takeIf { details }?.let { actions -> WorkspaceCover("details") {
             val spaces by remember(roomList) { derivedStateOf { roomList?.value?.spaces.orEmpty() } }
             ChannelDetailsScreen(room, timeline.ownUserId, actions, onLeft = { details = false; owner?.back() }, onOpenMessage = { id ->
                 details = false
@@ -610,22 +608,16 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
             if (open.threadRoot == null) conversation?.refreshThreadUnread()
         }
         val messageActions = rememberMessageActions(conversation, composer, main, room)
+        val clearRead = { event: String, through: Long ->
+            PushNotifications(context).clearMessages(open.room.id, threadRoot = open.threadRoot, throughTimestamp = through)
+            if (open.threadRoot != null) {
+                activity?.markThreadRead(open.room.id, open.threadRoot, throughTimestamp = through)
+                onThreadRead(open.room.id, open.threadRoot, event, through)
+            } else activity?.markRoomMessagesRead(open.room.id, throughTimestamp = through)
+        }
         LiveChannelScreen(room, timeline, draft, { composer?.edit(it); if (draft.target !is ComposerTarget.Edit) open.typing?.changed(it) }, { composer?.send(); open.typing?.stopped() },
             { owner?.back() }, { conversation?.loadOlder() },
-            { event ->
-                scope.launch {
-                    if (conversation?.markRead(event) == true) {
-                        if (open.threadRoot != null) {
-                            PushNotifications(context).clearMessages(open.room.id, threadRoot = open.threadRoot)
-                            activity?.markThreadRead(open.room.id, open.threadRoot)
-                            onThreadRead(open.room.id, open.threadRoot, event)
-                        } else {
-                            PushNotifications(context).clearMessages(open.room.id)
-                            activity?.markRoomMessagesRead(open.room.id)
-                        }
-                    }
-                }
-            },
+            { event -> owner?.read(open, event) { through -> clearRead(event, through) } },
             { if (draft.error != null) composer?.retry() else if (conversation?.retry() != true) owner?.retry(open) },
             { conversation?.retrySend(it) }, { conversation?.deleteUnsent(it) },
             { root -> onOpenThread(root, row(root), null, false) },
@@ -657,6 +649,13 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
             onOpenReplies = { root, replies -> onOpenThread(root, row(root), replies, false) }, replying = open.replying,
             // Slack opens the thread ready to type after Reply in thread.
             onReplyInThread = { root -> onOpenThread(root, row(root), null, true) },
+            onWatching = { watching ->
+                val here = open.room.id to open.threadRoot
+                if (watching) PushNotifications.watched = here
+                // A thread over its channel may already have taken over.
+                else if (PushNotifications.watched == here) PushNotifications.watched = null
+            },
+            onLanded = { conversation?.landed() },
             onHighlightSeen = { seenRow ->
                 val eventId = seenRow.eventId
                 if (eventId != null) {
@@ -673,7 +672,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                             val acked = conversation?.acknowledgeSeen(eventId, seenRow.timestamp) == true
                             if (acked) {
                                 activity?.markReadIds(matching.mapTo(HashSet()) { it.id })
-                                if (open.threadRoot != null) onThreadRead(open.room.id, open.threadRoot, eventId)
+                                clearRead(eventId, seenRow.timestamp)
                             } else if (matching.isNotEmpty() && matching.all { it.kind == ActivityKind.Reaction }) {
                                 activity?.markReadIds(matching.mapTo(HashSet()) { it.id })
                             }
@@ -682,7 +681,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 }
             })
         }
-        }
+        } }
         forwarding?.let { (message, content) ->
             ForwardScreen(message, room, roomList?.value?.rooms.orEmpty().filter { it.canPost }, { destination, note ->
                 val fresh = conversation?.forwardable(message)

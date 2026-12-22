@@ -158,6 +158,35 @@ struct TimelineMessageRowLayoutTests {
         }
     }
 
+    @Test("The clock of an edit still going is back as soon as the pointer leaves the row")
+    func hoverKeepsSendingClock() async throws {
+        let suiteName = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let appearance = AppearanceStore(defaults: defaults)
+        appearance.density = .comfortable
+        func row(editing: Bool = true, hovered: Bool = false) -> some View {
+            var message = message()
+            if editing { message.pendingChange = .editing }
+            return MessageRow(message: message, grouped: true, own: true, hovered: hovered, timeLabel: "10:00 AM")
+                .frame(width: 420).environmentObject(appearance).environment(\.metrics, Metrics(zoom: 1))
+        }
+        let host = NSHostingView(rootView: row(editing: false))
+        let window = offscreenWindow(NSSize(width: 420, height: 60))
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        let settled = try drawing(of: host)
+        func showsClock() throws -> Bool { try difference(settled, try drawing(of: host), width: 420) != nil }
+        host.rootView = row()
+        try #require(try !showsClock())
+        try #require(await eventually { (try? showsClock()) == true })
+        host.rootView = row(hovered: true)
+        _ = try drawing(of: host)
+        host.rootView = row()
+        #expect(try showsClock())
+    }
+
     // capability: message.pin
     @Test(
         "A pin or saved mark arriving late does not resize the row or move its message",

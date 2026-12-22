@@ -13,9 +13,13 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import ai.nuanu.slatrix.MainActivity
 import ai.nuanu.slatrix.R
+import ai.nuanu.slatrix.core.EventContentRead
 import ai.nuanu.slatrix.core.IdentityState
+import ai.nuanu.slatrix.core.readEventContent
+import ai.nuanu.slatrix.core.quietly
 import ai.nuanu.slatrix.core.IdentityStatus
 import ai.nuanu.slatrix.core.NotificationPreferences
+import ai.nuanu.slatrix.core.ReadRoom
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
@@ -54,7 +58,10 @@ class PushNotifications(private val context: Context) {
 
     fun clear(roomId: String) = manager.activeNotifications.filter { it.tag == roomId }.forEach { manager.cancel(it.tag, it.id) }
 
-    /** Clears message alerts matching [roomId], [threadRoot], and [throughTimestamp], leaving reminders and newer alerts alone. */
+    /**
+     * Clears message alerts through [throughTimestamp], leaving reminders and newer alerts alone: a room's own, those of
+     * its thread [threadRoot], or with no room every one. Reading a channel doesn't read its threads.
+     */
     fun clearMessages(roomId: String? = null, threadRoot: String? = null, throughTimestamp: Long? = null) =
         manager.activeNotifications.filter { active ->
             val extras = active.notification.extras
@@ -62,15 +69,32 @@ class PushNotifications(private val context: Context) {
             val alertTime = extras?.getLong(EVENT_TIMESTAMP, 0L) ?: 0L
             active.notification.channelId == CHANNEL &&
                 (roomId == null || active.tag == roomId) &&
-                (threadRoot == null || alertThread == threadRoot) &&
+                (roomId == null || alertThread == threadRoot) &&
                 (throughTimestamp == null || alertTime <= 0L || alertTime <= throughTimestamp)
         }.forEach { manager.cancel(it.tag, it.id) }
+
+    /** Clears what [read] covers: a room you left keeps nothing, its threads' alerts included. */
+    fun clearRead(read: ReadRoom) =
+        if (read.left) clear(read.roomId) else clearMessages(read.roomId, throughTimestamp = read.throughTimestamp)
+
+    /** Takes back the alerts of messages deleted since, in one room or in all. */
+    suspend fun clearDeleted(client: Client, roomId: String? = null) {
+        for (alert in manager.activeNotifications) {
+            val eventId = alert.notification.extras?.getString(EVENT_ID)
+                ?.takeIf { alert.notification.channelId == CHANNEL && (roomId == null || alert.tag == roomId) } ?: continue
+            val deleted = quietly {
+                client.getRoom(alert.tag)?.use { room -> room.loadOrFetchEvent(eventId).use { readEventContent(it) == EventContentRead.Redacted } }
+            }
+            if (deleted == true) manager.cancel(alert.tag, alert.id)
+        }
+    }
 
     fun show(userId: String, roomId: String, eventId: String, status: NotificationStatus?, identity: IdentityState? = null,
         mentioned: Map<String, String> = emptyMap()) = synchronized(deliveryLock) {
         val settings = NotificationPreferences(context, userId)
         val resolved = (status as? NotificationStatus.Event)?.item
-        val suppressed = roomId == openRoom && (openThread == null || resolved?.threadId == openThread)
+        // An alert that couldn't be read counts as the channel's.
+        val suppressed = watched == roomId to resolved?.threadId
         if (!enabled || settings.paused || status is NotificationStatus.EventFilteredOut || status is NotificationStatus.EventRedacted || suppressed) return@synchronized
         val key = pushKey(userId, roomId, eventId)
         val delivered = preferences.getString("delivered", "").orEmpty().split('\n').filter { it.isNotEmpty() }
@@ -119,6 +143,7 @@ class PushNotifications(private val context: Context) {
         fun builder() = NotificationCompat.Builder(context, channel).setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(tap).setAutoCancel(true)
         val extras = Bundle().apply {
+            putString(EVENT_ID, eventId)
             threadId?.let { putString(THREAD_ID, it) }
             eventTimestamp?.let { putLong(EVENT_TIMESTAMP, it) }
         }
@@ -140,9 +165,8 @@ class PushNotifications(private val context: Context) {
         const val THREAD_ID = "push_thread_id"
         private const val EVENT_TIMESTAMP = "push_event_timestamp"
 
-        /** The conversation (and optional thread) on screen while the app is resumed; it needs no alert. */
-        @Volatile var openRoom: String? = null
-        @Volatile var openThread: String? = null
+        /** The room, and the thread in it, whose newest messages the reader is looking at; those need no alert. */
+        @Volatile var watched: Pair<String, String?>? = null
 
         /** On a cold start the identity is still loading; waiting a moment lets a verified device show the message. */
         suspend fun knownIdentity(identity: StateFlow<IdentityState>?): IdentityState? = identity?.let {

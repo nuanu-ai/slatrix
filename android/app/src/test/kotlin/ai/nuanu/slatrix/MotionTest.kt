@@ -682,10 +682,10 @@ class MotionTest {
                 1_700_000_000_000L + i * 60_000L, MessageKind.Text, MessageSendState.Sent, false, "M", 0)
         }
         lateinit var rootView: View
-        fun rowEdgePixel(bounds: Rect): Color {
+        fun bubblePixel(bounds: Rect): Color {
             val bitmap = Bitmap.createBitmap(rootView.width, rootView.height, Bitmap.Config.ARGB_8888)
             rootView.draw(Canvas(bitmap))
-            val x = (bounds.left + 8f).toInt().coerceIn(0, bitmap.width - 1)
+            val x = (bounds.left - 6f).toInt().coerceIn(0, bitmap.width - 1)
             val y = bounds.center.y.toInt().coerceIn(0, bitmap.height - 1)
             return Color(bitmap.getPixel(x, y))
         }
@@ -698,17 +698,17 @@ class MotionTest {
             }
         }
         compose.mainClock.advanceTimeBy(160)
-        val targetBounds = compose.onNodeWithText("Message 10").fetchSemanticsNode().boundsInRoot
-        val fullLit = rowEdgePixel(targetBounds)
+        val targetBounds = compose.onNodeWithText("Message 10", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val fullLit = bubblePixel(targetBounds)
 
         // Just past the hold duration, the highlight wash is fading smoothly rather than snapping off.
         compose.mainClock.advanceTimeBy(UiMetrics.HighlightMillis - 160 + 48)
-        val midFade = rowEdgePixel(targetBounds)
+        val midFade = bubblePixel(targetBounds)
 
         compose.mainClock.advanceTimeBy(1_000)
-        val cleared = rowEdgePixel(targetBounds)
+        val cleared = bubblePixel(targetBounds)
 
-        assertTrue("Jump highlight visibly tints the target row ($fullLit vs $cleared)",
+        assertTrue("Jump highlight visibly tints the target bubble ($fullLit vs $cleared)",
             abs(fullLit.blue - cleared.blue) > 0.04f)
         assertTrue("Jump highlight fades smoothly after hold instead of snapping ($midFade between $fullLit and $cleared)",
             abs(midFade.blue - cleared.blue) > 0.01f && abs(midFade.blue - fullLit.blue) > 0.01f)

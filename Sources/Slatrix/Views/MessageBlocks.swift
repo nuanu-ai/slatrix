@@ -97,10 +97,10 @@ enum MessageBlocks {
                     || next < text.length && !isProse(text, at: next, fontSize: fontSize)
                 {
                     blockSpacing(fontSize)
-                } else if text.attribute(.paragraphEnd, at: next - 1, effectiveRange: nil) != nil {
+                } else if text.attribute(.paragraphEnd, at: next - 1, effectiveRange: nil) != nil
+                    || next < text.length && quoted(line.location) != quoted(next)
+                {
                     lineBreakSpacing(fontSize) + blankLine(fontSize)
-                } else if next < text.length, quoted(line.location) != quoted(next) {
-                    blockSpacing(fontSize)
                 } else {
                     lineBreakSpacing(fontSize)
                 }

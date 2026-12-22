@@ -493,6 +493,28 @@ class MatrixActivityTest {
     }
 
     // capability: activity.badge
+    @Test fun backfillLeavesReadWhatItsConversationWasReadPast() = runTest {
+        val team = RoomSummary("!team:example.org", "Team", false, "", UnreadBadge.Bold, "T", 0)
+        val client = object : Client(NoHandle) {
+            override fun getRoom(roomId: String): Room = object : Room(NoHandle) {
+                override fun membership(): Membership = Membership.JOINED
+                override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent = throw IllegalStateException("Offline")
+                override suspend fun member(userId: String): RoomMember = throw IllegalStateException("Offline")
+                override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? = null
+            }
+        }
+        fun entry(id: String, at: Long, thread: String? = null) =
+            ServerNotificationEntry(id, team.id, "@sam:example.org", "m.room.message", at, read = false, hasHighlight = false, body = id, threadRootId = thread)
+        val activity = MatrixActivity("@alex:example.org", backgroundScope) { _, _ -> null }
+        activity.markRoomMessagesRead(team.id, throughTimestamp = 2_000)
+        activity.markThreadRead(team.id, "\$root", throughTimestamp = 1_000)
+
+        activity.ingestServerNotifications(client, listOf(team), listOf(entry("\$seen", 2_000), entry("\$new", 3_000),
+            entry("\$seen-reply", 1_000, "\$root"), entry("\$new-reply", 2_000, "\$root")))
+        assertEquals(setOf("\$new", "\$new-reply"), activity.items.value.filter { it.unread }.mapTo(HashSet()) { it.eventId })
+    }
+
+    // capability: activity.badge
     @Test fun reconcileReceiptsChecksBothPublicAndPrivateWhenLookupsFailAndMatchesReceiptEventId() = runTest {
         val receipts = mapOf<Pair<ReceiptType, ReceiptThread>, UserReceipt>(
             // Public receipt has a higher client wall-clock time on an uncached event `$other`, while private receipt matches `$edit1` directly.
