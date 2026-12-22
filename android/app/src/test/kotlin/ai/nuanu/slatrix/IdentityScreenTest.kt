@@ -7,7 +7,10 @@ import ai.nuanu.slatrix.core.IdentityStatus
 import ai.nuanu.slatrix.core.RoomListState
 import ai.nuanu.slatrix.core.RoomSummary
 import ai.nuanu.slatrix.core.UnreadBadge
+import ai.nuanu.slatrix.core.ConnectionState
 import ai.nuanu.slatrix.ui.account.ConnectedAccountScreen
+import ai.nuanu.slatrix.ui.account.ProvideConnection
+import kotlinx.coroutines.flow.MutableStateFlow
 import ai.nuanu.slatrix.ui.account.LiveHomeScreen
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import androidx.activity.ComponentActivity
@@ -48,6 +51,23 @@ class IdentityScreenTest {
         compose.onNodeWithText("Team").assertDoesNotExist()
         compose.runOnIdle { identity.value = identity.value.copy(status = IdentityStatus.Verified) }
         compose.onNodeWithText("Team").assertExists()
+    }
+
+    // capability: auth.sign-in
+    @Test fun aSessionThatExpiresBeforeItIsConfirmedShowsItsWorkspaceToSignInAgain() {
+        val expired = mutableStateOf(false)
+        compose.setContent {
+            SlatrixTheme {
+                ProvideConnection(MutableStateFlow(ConnectionState.Paused), onSignInAgain = {}.takeIf { expired.value }) {
+                    ConnectedAccountScreen(IdentityState(status = IdentityStatus.Unverified, phase = IdentityPhase.ChooseMethod), {}, {}, {}, {}, {}, {}, {}) {
+                        LiveHomeScreen("@alex:example.org", RoomListState(loading = false), {}, {}, {})
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Confirm it’s you").assertExists()
+        compose.runOnIdle { expired.value = true }
+        compose.onNodeWithText("Sign in again").assertExists()
     }
 
     @Test fun aDeviceStillCheckingItsIdentityOpensWithoutTheConfirmationScreen() {

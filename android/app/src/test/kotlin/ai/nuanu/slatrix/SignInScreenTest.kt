@@ -1,5 +1,9 @@
 package ai.nuanu.slatrix
 
+import org.junit.Assert.assertTrue
+import androidx.compose.runtime.key
+import androidx.activity.compose.setContent
+import ai.nuanu.slatrix.core.ReturningUser
 import android.app.Application
 import ai.nuanu.slatrix.ui.account.SignInMethodsScreen
 import ai.nuanu.slatrix.core.SignInOptions
@@ -21,8 +25,10 @@ import org.matrix.rustcomponents.sdk.HomeserverLoginDetails
 import org.matrix.rustcomponents.sdk.NoHandle
 import org.matrix.rustcomponents.sdk.OAuthConfiguration
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -55,6 +61,30 @@ class SignInScreenTest {
         compose.onNodeWithText("Password").performTextInput("  secret  ")
         compose.onNode(hasText("Sign in") and hasClickAction()).performClick()
         compose.runOnIdle { assertEquals(listOf("alice", "  secret  "), submitted) }
+    }
+
+    // capability: auth.sign-in
+    @Test fun signingInAgainAsksBeforeItClearsUnsentMessagesAndOnlyTheSameUserCan() {
+        // The older single sign-on can't go on with the old device, even when it is still there.
+        for ((deviceGone, method, asks) in listOf(Triple(true, "Sign in", true), Triple(false, "Sign in", false), Triple(false, "Continue in browser", true))) {
+            var signedIn = false
+            compose.runOnUiThread { compose.activity.setContent {
+                key(deviceGone, method) { SlatrixTheme {
+                    SignInMethodsScreen(options = SignInOptions("https://matrix.example.org", true, true, false,
+                        ReturningUser("@alice:example.org", unsent = 2, deviceGone = deviceGone)), connecting = false, error = null,
+                        onSignIn = { _, _ -> signedIn = true }, onBrowser = { signedIn = true }, onBack = {})
+                } }
+            } }
+            compose.onNodeWithText("@alice:example.org").assertIsNotEnabled()
+            compose.onNodeWithText("Password").performTextInput("secret")
+            compose.onNode(hasText(method) and hasClickAction()).performClick()
+            compose.runOnIdle { assertEquals("$deviceGone $method", !asks, signedIn) }
+            if (asks) {
+                compose.onNodeWithText("2 unsent messages", substring = true).assertExists()
+                compose.onNode(hasText("Sign in again") and hasClickAction()).performClick()
+                compose.runOnIdle { assertTrue(signedIn) }
+            }
+        }
     }
 
     @Test fun backFromAFailedSignInReturnsToServerChoiceInsteadOfLeavingTheApp() {
@@ -90,7 +120,7 @@ class SignInScreenTest {
         }
     }
 
-    @Test fun signingInAgainAfterAFailedRestoreForgetsTheSavedSession() {
+    @Test fun signingOutOfASessionThatCannotRestoreAsksFirst() {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val saved = File(context.noBackupFilesDir, "session.enc").apply { writeBytes("unreadable-session-fixture".toByteArray()) }
         val scope = CoroutineScope(SupervisorJob())
@@ -100,8 +130,13 @@ class SignInScreenTest {
         compose.setContent { SlatrixApp(account, null, null, null) }
         account.restore()
 
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Sign in again").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Sign in again").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Sign out").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Sign out").performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertTrue(saved.exists()) }
+        compose.onNodeWithText("Sign out").performClick()
+        compose.onNodeWithText("Sign out?").assertExists()
+        compose.onNode(hasText("Sign out") and hasAnyAncestor(isDialog()) and hasClickAction()).performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Homeserver").fetchSemanticsNodes().isNotEmpty() }
         assertFalse(saved.exists())
         scope.cancel()

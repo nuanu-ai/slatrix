@@ -21,6 +21,21 @@ class RecentSearchesTest {
         assertEquals(emptyList<String>(), RecentSearchStore(context, "@sam:example.org").recents)
     }
 
+    // capability: auth.sign-out
+    @Test fun signingOutForgetsSearchesAndThreadsAndKeepsLater() {
+        val me = "@alex:example.org"
+        RecentSearchStore(context, me).add("budget")
+        for (name in listOf(WrittenThreads.WRITTEN, CarriedDrafts.THREADS)) WrittenThreads.stored(context, name, me).add("!team:example.org", "\$root")
+        val later = SavedList.normalized(listOf(SavedMessage("!team:example.org", "\$plan", 1)), emptyList())
+        SavedMessageStore(context, me).save(later)
+        forgetWords(context)
+        assertEquals(emptyList<String>(), RecentSearchStore(context, me).recents)
+        for (name in listOf(WrittenThreads.WRITTEN, CarriedDrafts.THREADS)) {
+            assertEquals(emptyList<String>(), WrittenThreads.stored(context, name, me).of("!team:example.org"))
+        }
+        assertEquals(later, SavedMessageStore(context, me).list)
+    }
+
     @Test fun aSearchTooLongToKeepLeavesTheOthers() {
         RecentSearchStore(context, "@alex:example.org").add("budget")
         RecentSearchStore(context, "@alex:example.org").add("x".repeat(1_025))

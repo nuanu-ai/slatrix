@@ -33,7 +33,7 @@ class SendWorker(context: Context, parameters: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         val runtime = AccountRuntime.get(applicationContext as Application)
         val finished = quietly {
-            finish(RUN_MILLIS, { runtime.account.backgroundSession()?.client },
+            finish(RUN_MILLIS, { runtime.account.backgroundSession()?.takeIf { it.expiry == null }?.client },
                 runtime.account.state.map { (it as? AccountState.Connected)?.client }, runtime.rooms)
         }
         return when {

@@ -113,7 +113,7 @@ fun SlatrixApp(account: MatrixAccount, identity: IdentityVerification?, rooms: M
     search: MatrixSearch? = null, people: MatrixPeople? = null, onNotificationHandled: (NotificationTarget) -> Unit = {}) {
     val state by account.state.collectAsState()
     SlatrixApp(state, account::selectHomeserver, account::signIn, account::signInWithBrowser, account::restore,
-        account::signOut, account::cancel, identity, rooms, workspace, notification, threads, activity, search, people, onNotificationHandled)
+        account::signOut, account::cancel, identity, rooms, workspace, notification, threads, activity, search, people, onNotificationHandled, account::signInAgain)
 }
 
 @Composable
@@ -134,6 +134,8 @@ internal fun SlatrixApp(
     search: MatrixSearch? = null,
     people: MatrixPeople? = null,
     onNotificationHandled: (NotificationTarget) -> Unit = {},
+    /** False when the server can't be reached. */
+    onSignInAgain: suspend () -> Boolean = { true },
 ) {
     RequestNotificationPermission(signedIn = state is AccountState.Connected, configured = BuildConfig.PUSH_GATEWAY.isNotEmpty())
     val context = LocalContext.current
@@ -363,7 +365,12 @@ internal fun SlatrixApp(
                 val activeTheme = AppearancePreferences.resolveTheme(selectedSpaceId, theme, workspaceThemes)
                 SlatrixTheme(dark = dark, theme = activeTheme, chatWallpaper = chatWallpaper, increaseContrast = increaseContrast, messageScale = messageScale) {
                 CompositionLocalProvider(LocalAvatarLoader provides avatars, LocalPictures provides pictures) { Box(Modifier.fillMaxSize()) {
-                    ProvideConnection(rooms?.connection, rooms?.let { it::retry }) { ConnectedAccountScreen(identityState,
+                    val signInAgain: () -> Unit = {
+                        laterScope.launch {
+                            if (!onSignInAgain()) notice = "Couldn’t connect to this server. Try again."
+                        }
+                    }
+                    ProvideConnection(rooms?.connection, rooms?.let { it::retry }, signInAgain.takeIf { state.expiry != null }) { ConnectedAccountScreen(identityState,
                         { identity?.requestVerification() }, { identity?.acceptVerification() },
                         { identity?.confirmMatch() }, { identity?.rejectMismatch() }, { identity?.recover(it) },
                         { identity?.cancel() }, { identity?.retry() }) {

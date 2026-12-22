@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import org.matrix.rustcomponents.sdk.Client
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -34,6 +35,45 @@ class MatrixComposerTest {
         val reopened = MatrixComposer(backgroundScope, room) { true }
         assertEquals("Finish tomorrow\nwith <details>", reopened.state.first { !it.loading }.text)
         reopened.close()
+    }
+
+    // capability: composer.drafts
+    @Test fun draftsOfADeviceThatIsGoneMoveToTheNextOneWhenTheirConversationOpens() = runTest {
+        val threads = WrittenThreads()
+        class DraftRoom(val drafts: MutableMap<String?, ComposerDraft> = mutableMapOf()) : Room(NoHandle) {
+            override fun id() = "!team:example.org"
+            override suspend fun loadComposerDraft(threadRoot: String?) = drafts[threadRoot]
+            override suspend fun saveComposerDraft(draft: ComposerDraft, threadRoot: String?) { drafts[threadRoot] = draft }
+        }
+        val old = DraftRoom()
+        for ((root, text) in listOf(null to "Lunch?", "\$root" to "On *it*")) {
+            val composer = MatrixComposer(backgroundScope, old, root, drafts = CarriedDrafts(threads) { _, _, _ -> null }) { true }
+            composer.state.first { !it.loading }
+            composer.edit(text)
+            composer.close()
+        }
+        val kept = CarriedDrafts.read(object : Client(NoHandle) { override fun rooms(): List<Room> = listOf(old) }, threads)
+
+        val next = DraftRoom()
+        val carried = CarriedDrafts(threads) { room, root, save -> kept.single { it.roomId == room && it.threadRoot == root }.also { save(it) } }
+        for ((root, text) in listOf(null to "Lunch?", "\$root" to "On *it*")) {
+            val composer = MatrixComposer(backgroundScope, next, root, drafts = carried) { true }
+            assertEquals(text, composer.state.first { !it.loading }.text)
+            composer.close()
+            assertEquals(text, next.drafts[root]?.plainText)
+        }
+    }
+
+    // capability: composer.drafts
+    @Test fun aDraftTooLongToCarryLeavesTheOthers() = runTest {
+        fun room(id: String, text: String) = object : Room(NoHandle) {
+            override fun id() = id
+            override suspend fun loadComposerDraft(threadRoot: String?) = ComposerDraft(text, null, ComposerDraftType.NewMessage, emptyList())
+        }
+        val client = object : Client(NoHandle) {
+            override fun rooms(): List<Room> = listOf(room("!log:example.org", "x".repeat(300_000)), room("!team:example.org", "Lunch?"))
+        }
+        assertEquals(listOf("Lunch?"), CarriedDrafts.read(client, WrittenThreads()).map { it.text })
     }
 
     @Test fun typingIsSavedAfterAPauseAndSendingClearsTheStoredDraftAtOnce() = runTest {
