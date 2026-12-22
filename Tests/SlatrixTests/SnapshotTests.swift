@@ -1798,18 +1798,9 @@ struct Snapshots {
     /// The window, with its child windows such as a tooltip over it, as the window server composites them now;
     /// empty until it has the window's first frame.
     private static func image(_ window: NSWindow) -> Data {
-        // Front to back. Options: ignore framing (1) and best resolution (8).
-        var ids = ((window.childWindows ?? []) + [window]).map { UnsafeRawPointer(bitPattern: $0.windowNumber) }
-        let list = ids.withUnsafeMutableBufferPointer { CFArrayCreate(nil, $0.baseAddress, $0.count, nil) }
-        let image = list.flatMap { windowsImage(.null, $0, 1 | 8)?.takeRetainedValue() }
+        let image = composited((window.childWindows ?? []) + [window])
         return image.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) } ?? Data()
     }
-
-    /// `CGWindowListCreateImageFromArray`, unavailable in the SDK but still in the OS; reading the process's own
-    /// windows needs no screen recording permission, which ScreenCaptureKit would.
-    private static let windowsImage = unsafeBitCast(
-        dlsym(dlopen(nil, RTLD_NOW), "CGWindowListCreateImageFromArray"),
-        to: (@convention(c) (CGRect, CFArray, UInt32) -> Unmanaged<CGImage>?).self)
 
     private func write(_ png: Data, _ name: String) throws {
         let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
