@@ -190,8 +190,8 @@ data class ConversationState(
     val highlight: String? = null,
     /** Counts jumps within the open conversation, so a second one to the same message shows it again. */
     val jump: Int = 0,
-    /** A jump is waiting for its message to load, while these rows stay. */
-    val finding: Boolean = false,
+    /** The message a jump is on its way to, while these rows stay: looked up or loading. */
+    val finding: String? = null,
     /** Loaded around an older message rather than live, until the reader reaches the newest and it turns live. */
     val focused: Boolean = false,
     /** The first message after the read marker, which Slack's New line goes above; a thread has none, as on the Mac. */
@@ -349,6 +349,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** The message [pending] was opened for by a jump, which lights up as it takes over. */
     private var goingTo: String? = null
     @Volatile private var finding: Job? = null
+    /** Looks up where a message to jump to is, before [goTo]. */
+    private var lookup: Job? = null
     /** Whether this conversation can stay warm in cache: live, healthy, and without an in-flight target jump. */
     internal val canKeep: Boolean
         get() = !mutableState.value.focused && !mutableState.value.seekingTarget &&
@@ -589,7 +591,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         preview = inPreview,
                         hasMore = it.hasMore || reset || swapped,
                         focused = source.focused, highlight = arrivedAt ?: foundHighlight, firstUnread = unread,
-                        jump = if (arrivedAt == null) it.jump else it.jump + 1, finding = it.finding && arrivedAt == null, landed = it.landed && arrivedAt == null,
+                        jump = if (arrivedAt == null) it.jump else it.jump + 1, finding = it.finding.takeIf { arrivedAt == null }, landed = it.landed && arrivedAt == null,
                         startsAtUnread = it.startsAtUnread && arrivedAt == null,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
                         seekingTarget = stillSeeking,
@@ -1321,7 +1323,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 state
             } else {
                 matched = true
-                state.copy(highlight = eventId, jump = state.jump + 1, finding = false, startsAtUnread = false, landed = false)
+                state.copy(highlight = eventId, jump = state.jump + 1, finding = null, startsAtUnread = false, landed = false)
             }
         }
         return matched
@@ -1332,10 +1334,13 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * it has loaded, and until then what is on screen stays. False when nothing is loaded yet to stay on.
      */
     fun goTo(eventId: String): Boolean {
-        stay()
+        giveUp()
         if (show(eventId)) return true
         val state = mutableState.value
-        if (stopped || view != ConversationView.Timeline || state.loading || state.preview || state.failed || state.seekingTarget) return false
+        if (stopped || view != ConversationView.Timeline || state.loading || state.preview || state.failed || state.seekingTarget) {
+            stay()
+            return false
+        }
         finding = operations.launch {
             val found = try {
                 pageLock.withLock { if (threadRoot == null) goAround(eventId) else findReply(eventId) }
@@ -1345,18 +1350,32 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 currentCoroutineContext().ensureActive()
                 false
             }
-            if (!found) mutableState.update { it.copy(finding = false) }
+            if (found) return@launch
+            currentCoroutineContext().ensureActive()
+            mutableState.update { it.copy(finding = null) }
             // On its own, so the next jump doesn't leave the notice up.
-            if (!found) operations.launch { announce("Couldn’t open this message.") }
+            operations.launch { announce("Couldn’t open this message.") }
         }
-        mutableState.update { it.copy(finding = finding?.isActive == true) }
+        mutableState.update { it.copy(finding = eventId.takeIf { finding?.isActive == true }) }
         return true
     }
 
-    /** Gives up a jump still loading: whatever the reader did last is where they go. */
-    fun stay() {
+    /** The reader is on the way to [eventId] while [lookup] finds which thread it is in, then jumps. */
+    fun lookFor(eventId: String, lookup: Job) {
+        giveUp()
+        this.lookup = lookup
+        mutableState.update { it.copy(finding = eventId) }
+    }
+
+    private fun giveUp() {
+        lookup?.cancel()
         finding?.cancel()
-        mutableState.update { it.copy(finding = false) }
+    }
+
+    /** Gives up a jump still on its way: whatever the reader did last is where they go. */
+    fun stay() {
+        giveUp()
+        mutableState.update { it.copy(finding = null) }
     }
 
     /** Waits out a jump still loading. False when it went elsewhere, where a page asked for here isn't wanted. */

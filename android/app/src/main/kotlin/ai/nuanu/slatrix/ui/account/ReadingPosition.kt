@@ -5,7 +5,6 @@ import ai.nuanu.slatrix.core.ConversationRow
 import ai.nuanu.slatrix.core.DayDivider
 import ai.nuanu.slatrix.core.MessageKind
 import ai.nuanu.slatrix.core.ReadingPlace
-import ai.nuanu.slatrix.core.ReadState
 import ai.nuanu.slatrix.core.SystemNotice
 import ai.nuanu.slatrix.core.UnreadBadge
 import ai.nuanu.slatrix.core.WayBack
@@ -64,14 +63,13 @@ import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
-/** What the reader has seen and where a followed quote leads back to, by event IDs, kept in [seen] and [back]. */
-internal class ReadingPosition(private val list: LazyListState, seen: MutableState<String?>, back: MutableState<List<String>>,
+/** What the reader has seen and where a followed quote leads back to, by event IDs, kept in [seen], [back] and [pending]. */
+internal class ReadingPosition(private val list: LazyListState, seen: MutableState<String?>, back: MutableState<List<String>>, pending: MutableState<PendingBack?>,
     private val rows: () -> List<ConversationRow>, /** Opened around an older message, so the newest aren't loaded. */ private val around: () -> Boolean) {
     private var seen by seen
     var back by back
         private set
-    /** The ways back once the quote being followed shows. */
-    private var next: List<String>? = null
+    private var pending by pending
     private val messages by derivedStateOf { rows().mapNotNull { row ->
         when (row) {
             is ConversationMessage -> row.eventId?.let { ReadingPlace.Entry(it, counts = !row.own && row.kind != MessageKind.Deleted) }
@@ -91,16 +89,22 @@ internal class ReadingPosition(private val list: LazyListState, seen: MutableSta
         if (!around() && messages.none { it.id == seen }) seen = ReadingPlace.opened(messages, line)
     }
 
-    /** The reader follows the quote in the message [from]. */
-    fun follow(from: String?) { if (from != null) next = WayBack.followed(back, from) }
+    /** The reader follows the quote of [quoted] in the message [from]; [jump] is the conversation's last one. */
+    fun follow(quoted: String, from: String?, jump: Int) { pending = from?.let { PendingBack(quoted, WayBack.followed(back, it), jump) } }
 
     /** The reader takes the way back: the message it leads to. */
-    fun use(): String? = back.lastOrNull()?.also { next = WayBack.used(back) }
+    fun use(jump: Int): String? = back.lastOrNull()?.also { pending = PendingBack(it, WayBack.used(back), jump) }
 
-    /** A message opened, by its quote, the way back or otherwise, is where the reader is. */
+    /** A message opened, by its quote, the way back or otherwise, is where the reader is; [settle] has left only its own ways. */
     fun landed() {
-        back = next.orEmpty()
-        next = null
+        back = pending?.ways.orEmpty()
+        pending = null
+    }
+
+    /** As the conversation looks for [finding], or has gone to [opened] by [jump]: a quote that failed or was given up leads nowhere. */
+    fun settle(finding: String?, opened: String?, jump: Int) {
+        val target = pending?.target
+        if (finding != target && (opened != target || pending?.jump == jump)) pending = null
     }
 
     /** Follows what the reader sees, from once the conversation is where it opens. */
@@ -110,10 +114,12 @@ internal class ReadingPosition(private val list: LazyListState, seen: MutableSta
     }
 
     private fun onScreen(): Set<String> = list.layoutInfo.run {
-        visibleItemsInfo.filter { ReadState.seen(it.offset.toFloat(), (it.offset + it.size).toFloat(), 0f, clear.toFloat()) }
-            .mapNotNullTo(HashSet()) { ids[it.key] }
+        visibleItemsInfo.filter { sees(it) }.mapNotNullTo(HashSet()) { ids[it.key] }
     }
 }
+
+/** The ways back there will be once [target] opens, followed after the conversation's jump number [jump]. */
+internal data class PendingBack(val target: String, val ways: List<String>, val jump: Int) : java.io.Serializable
 
 /**
  * The buttons over the composer: back to the newest message with [count] of new ones below, and above it, after a quote

@@ -561,14 +561,8 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
     }
     val draft = composer?.state?.collectAsState()?.value ?: ComposerState()
     val scope = rememberCoroutineScope()
-    var looking by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    // A quote, a link and a pin don't know their message's thread, so it is looked up before jumping. The reader's last
-    // word wins, whichever lookup or load is slower.
-    val stay = { looking?.cancel(); conversation?.stay() }
-    val follow = { target: RoomSummary, id: String ->
-        stay()
-        looking = scope.launch { jump(target, id, main?.threadRootOf(target.id, id)) }
-    }
+    // For a quote, a link and a pin.
+    val follow = { target: RoomSummary, id: String -> main?.follow(conversation, target, id, jump) }
     var details by rememberSaveable(open.room.id) { mutableStateOf(false) }
     // A direct message's header opens the other person once its room info names exactly one, as Slack's does.
     val counterpart by produceState<Person?>(null, open.room.id, people) {
@@ -630,7 +624,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 onThreadRead(open.room.id, open.threadRoot, event, through)
             } else activity?.markRoomMessagesRead(open.room.id, throughTimestamp = through)
         }
-        LiveChannelScreen(room, timeline, draft, { composer?.edit(it); if (draft.target !is ComposerTarget.Edit) open.typing?.changed(it) }, { if (draft.target !is ComposerTarget.Edit) stay(); composer?.send(); open.typing?.stopped() },
+        LiveChannelScreen(room, timeline, draft, { composer?.edit(it); if (draft.target !is ComposerTarget.Edit) open.typing?.changed(it) }, { composer?.send(); open.typing?.stopped() },
             { owner?.back() }, { conversation?.loadOlder() },
             { event -> owner?.read(open, event) { through -> clearRead(event, through) } },
             { if (draft.error != null) composer?.retry() else if (conversation?.retry() != true) owner?.retry(open) },
@@ -652,9 +646,9 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 onNeedPeople = { composer?.loadPeople() },
                 onMention = { start, end, candidate -> composer?.mention(start, end, candidate) },
                 onFormat = { start, end, kind, href -> composer?.format(start, end, kind, href) }, onAlsoToChannel = { composer?.alsoToChannel(it) },
-                onAttach = { uris -> stay(); conversation?.attach(uris) },
+                onAttach = { uris -> conversation?.attach(uris) },
                 recentEmoji = messageActions.recent, onUseEmoji = { main?.emojiHistory?.use(it) }), { conversation?.loadNewer(it) },
-            onShowNewest = { stay(); conversation?.showNewest() },
+            onShowNewest = { conversation?.showNewest() },
             { eventId -> follow(open.room, eventId) },
             { attachment, width, height, full -> media.picture(attachment, width, height, full) },
             { openAttachment(context, media, it) }, { media.file(it) }, { counterpart?.let { onPerson(it.id, it.name) } ?: run { details = true } },

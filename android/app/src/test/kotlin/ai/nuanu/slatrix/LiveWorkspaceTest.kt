@@ -443,6 +443,37 @@ class LiveWorkspaceTest {
         channel.settle { compose.onAllNodes(hasContentDescription("Send message") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("Send message").performClick()
         channel.settle { "\$slow" in channel.givenUp }
+        assertNull("It no longer looks for it", channel.conversation?.state?.value?.finding)
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aQuoteIsLookedForFromTheTapThroughATurnOfThePhoneUntilTheReaderLeaves() = withChannel { channel ->
+        channel.items += quoting(quotedParent, "b", "\$slow")
+        var composed by mutableStateOf(true)
+        compose.setContent { SlatrixTheme { if (composed) channel.Show() } }
+        val quote = compose.onNodeWithText("Ship it?", substring = true, useUnmergedTree = true)
+        channel.settle { compose.onAllNodesWithText("Ship it?", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        fun tap() {
+            channel.lookups.clear()
+            quote.performClick()
+            channel.settle { channel.lookups.containsKey("\$slow") }
+        }
+        tap()
+        channel.settle { compose.onAllNodes(hasContentDescription("Loading")).fetchSemanticsNodes().isNotEmpty() }
+        // As the activity starts over, its screens go and come back over the same conversation.
+        composed = false
+        compose.waitForIdle()
+        composed = true
+        compose.waitForIdle()
+        channel.lookups.getValue("\$slow").complete(Unit)
+        channel.settle { channel.jumps.isNotEmpty() }
+        assertEquals(listOf("\$slow"), channel.jumps)
+
+        channel.settle { compose.onAllNodesWithText("Ship it?", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        channel.givenUp.clear()
+        tap()
+        channel.workspace.back()
+        channel.settle { "\$slow" in channel.givenUp }
     }
 
     // capability: conversation.jump-to-message
@@ -589,7 +620,7 @@ class LiveWorkspaceTest {
         fun add(item: TimelineItem) { items += item; listener!!.onUpdate(listOf(TimelineDiff.PushBack(item))) }
 
         /** Runs the conversation's work, without letting its waits pass, until [ready]. */
-        fun settle(ready: () -> Boolean) = compose.waitUntil(10_000) { scheduler.runCurrent(); ready() }
+        fun settle(ready: () -> Boolean) = compose.waitUntil(10_000) { scheduler.runCurrent(); shadowOf(android.os.Looper.getMainLooper()).idle(); ready() }
 
         @Composable fun Show(activity: MatrixActivity? = null) {
             workspace.selected.collectAsState().value?.let { open ->

@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CoroutineScope
@@ -390,6 +391,22 @@ class MatrixWorkspaceTest {
         workspace.jumpTo(alpha, "\$old", threadRoot = null)
         runCurrent()
         assertSame(conversation, workspace.selected.value?.conversation)
+        workspace.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun leavingAConversationThatIsNotKeptGivesUpTheMessageItLooksFor() = runTest {
+        val client = WorkspaceClient().apply { eventReady = CompletableDeferred() }
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+        val alpha = workspaceRoom("!alpha:example.org", "Alpha")
+        workspace.open(alpha, at = "\$plain")
+        val conversation = requireNotNull(workspace.selected.first { it?.conversation != null }?.conversation)
+        runCurrent()
+        assertFalse(conversation.canKeep)
+        workspace.follow(conversation, alpha, "\$reply") { _, id, _ -> throw AssertionError("Went to $id after leaving") }
+        client.eventAsked.await()
+        workspace.back()
+        client.eventGivenUp.await()
         workspace.close()
     }
 
@@ -803,6 +820,10 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
     val focuses = mutableListOf<TimelineFocus>()
     var failSaves = false
     var failLoads = false
+    /** Holds an event asked for back until it completes, as a slow server does. */
+    var eventReady: CompletableDeferred<Unit>? = null
+    val eventAsked = CompletableDeferred<Unit>()
+    val eventGivenUp = CompletableDeferred<Unit>()
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<TimelineListener>()
     fun emit(diff: List<TimelineDiff>) = listeners.forEach { it.onUpdate(diff) }
     private val queueListeners =java.util.concurrent.CopyOnWriteArrayList<SendQueueListener>()
@@ -853,8 +874,10 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
             check(!uniffiIsDestroyed) { "The room was closed before its draft was saved" }
             drafts["$roomId $threadRoot"] = draft
         }
-        override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent = object : TimelineEvent(NoHandle) {
-            override fun threadRootEventId(): String? = threadRoots[eventId]
+        override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent {
+            eventAsked.complete(Unit)
+            try { eventReady?.await() } catch (cancelled: CancellationException) { eventGivenUp.complete(Unit); throw cancelled }
+            return object : TimelineEvent(NoHandle) { override fun threadRootEventId(): String? = threadRoots[eventId] }
         }
         override suspend fun clearComposerDraft(threadRoot: String?) { drafts.remove("$roomId $threadRoot") }
         override suspend fun subscribeToSendQueueUpdates(listener: SendQueueListener): TaskHandle {

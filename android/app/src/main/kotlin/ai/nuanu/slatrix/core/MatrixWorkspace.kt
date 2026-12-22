@@ -188,6 +188,15 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
      */
     fun jumpTo(room: RoomSummary, eventId: String, threadRoot: String?) = open(room, at = threadRoot ?: eventId)
 
+    /**
+     * Goes to [eventId] from the open conversation [from], which doesn't know its thread, so it is looked up before [jump].
+     * What the reader does next in [from], or leaving it, gives this up.
+     */
+    fun follow(from: MatrixConversation?, room: RoomSummary, eventId: String, jump: (RoomSummary, String, String?) -> Unit) {
+        val lookup = session.launch { jump(room, eventId, threadRootOf(room.id, eventId)) }
+        from?.lookFor(eventId, lookup)
+    }
+
     /** The thread [eventId] replies in, for a caller that doesn't know, such as a search result; it may ask the server. */
     suspend fun threadRootOf(roomId: String, eventId: String): String? = withContext(Dispatchers.Default) {
         try {
@@ -305,6 +314,7 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
         if (requested?.at != null && !requested.resume && here != null &&
             mutableSelected.value === here && here.threadRoot == requested.threadRoot && here.room.id == requested.room.id &&
             here.conversation?.goTo(requested.at) == true) return
+        mutableSelected.value?.conversation?.stay()
         val token = generation.incrementAndGet()
         // Shown at once, with any kept timeline already attached so warm channels and threads never flash blank.
         mutableSelected.value = requested?.let(::attachKept)

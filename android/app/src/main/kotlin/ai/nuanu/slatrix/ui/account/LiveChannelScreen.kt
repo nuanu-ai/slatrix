@@ -6,7 +6,6 @@ import ai.nuanu.slatrix.core.ConversationMessage
 import ai.nuanu.slatrix.core.ConversationRow
 import ai.nuanu.slatrix.core.caption
 import ai.nuanu.slatrix.core.ConversationState
-import ai.nuanu.slatrix.core.ReadState
 import ai.nuanu.slatrix.core.DayDivider
 import ai.nuanu.slatrix.core.RoomSystemEvent
 import ai.nuanu.slatrix.core.SystemNotice
@@ -181,7 +180,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val around by rememberUpdatedState(state.focused)
     val seen = rememberSaveable { mutableStateOf<String?>(null) }
     val ways = rememberSaveable { mutableStateOf(emptyList<String>()) }
-    val position = remember(list) { ReadingPosition(list, seen, ways, { rows }, { around }) }
+    val pendingWay = rememberSaveable { mutableStateOf<PendingBack?>(null) }
+    val position = remember(list) { ReadingPosition(list, seen, ways, pendingWay, { rows }, { around }) }
     val date = remember(list, isThread) { FloatingDate(list, isThread) { rows } }
     // Decided as it opens: nothing that arrives while it's open, read as it comes, adds a line.
     if (!newLine.decided && ready && state.rows.any { it is ConversationMessage && it.eventId != null && it.eventId == state.firstUnread }) {
@@ -205,6 +205,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val still = isSystemMotionReduced(context)
     val reach = with(LocalDensity.current) { UiMetrics.JumpReach.toPx() }.takeUnless { still }
     val arrivals = remember(list, isThread) { Arrivals(list, isThread) }
+    LaunchedEffect(position, state.finding, state.highlight, state.jump) { position.settle(state.finding, state.highlight, state.jump) }
     LaunchedEffect(position, jumped && ready) { if (jumped && ready) position.watch() }
     val offline = connectionLost()
     LaunchedEffect(date, opened, offline) { if (opened) date.run(covered = offline) }
@@ -228,8 +229,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         if (!reading || !jumped) return@LaunchedEffect
         snapshotFlow {
             list.layoutInfo.visibleItemsInfo.any { item ->
-                item.key == latest.id && ReadState.seen(item.offset.toFloat(), (item.offset + item.size).toFloat(),
-                    list.layoutInfo.viewportStartOffset.toFloat(), list.layoutInfo.viewportEndOffset.toFloat())
+                item.key == latest.id && list.layoutInfo.sees(item)
             }
         }.distinctUntilChanged().collect { visible -> if (visible) read(event) }
     }
@@ -243,8 +243,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         if (!reading || !jumped) return@LaunchedEffect
         snapshotFlow {
             list.layoutInfo.visibleItemsInfo.any { item ->
-                item.key == row.id && ReadState.seen(item.offset.toFloat(), (item.offset + item.size).toFloat(),
-                    list.layoutInfo.viewportStartOffset.toFloat(), list.layoutInfo.viewportEndOffset.toFloat())
+                item.key == row.id && list.layoutInfo.sees(item)
             }
         }.distinctUntilChanged().collect { visible -> if (visible) highlightSeen(row) }
     }
@@ -440,8 +439,10 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                     val index = anchor?.let { item -> state.rows.indexOfFirst { it.id == item.key } } ?: -1
                     if (index >= 0) list.requestScrollToItem(index + 1, -checkNotNull(anchor).offset)
                 }
-            } else if (changed.isNotEmpty() && jumped && !arrivals.riding && !list.isScrollInProgress && !list.atBottom(false)) {
-                // Reverse layout anchors the bottom row. While reading history, keep an unchanged in-viewport reading row instead.
+            } else if ((changed.isNotEmpty() || state.rows.lastOrNull()?.id != previous.rows.lastOrNull()?.id) &&
+                jumped && !arrivals.riding && !list.isScrollInProgress && !list.atBottom(false)) {
+                // Reverse layout anchors the bottom row, and finds it again only within 100 rows of where it was. While
+                // reading history, keep an unchanged in-viewport reading row instead, however many came.
                 val anchor = list.layoutInfo.inViewport().lastOrNull { it.key in before && it.key !in changed }
                 val index = anchor?.let { item -> state.rows.indexOfLast { it.id == item.key } } ?: -1
                 if (index >= 0) list.requestScrollToItem(state.rows.size - index, -checkNotNull(anchor).offset)
@@ -546,7 +547,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         }
     }
     val openMessage by rememberUpdatedState(onOpenMessage)
-    val openQuote = remember(position) { { quoted: String, from: String? -> position.follow(from); openMessage(quoted) } }
+    val lastJump by rememberUpdatedState(state.jump)
+    val openQuote = remember(position) { { quoted: String, from: String? -> position.follow(quoted, from, lastJump); openMessage(quoted) } }
     val files = rememberCoroutineScope()
     // A file opens from the screen, not its row, so scrolling the row away doesn't cancel the download.
     var opening by remember { mutableStateOf(emptySet<String>()) }
@@ -704,11 +706,11 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 following = true
                 onShowNewest()
                 if (!state.focused) jumps.launch { list.toNewest(isThread, reach) }
-            }, onBack = { position.use()?.let(onOpenMessage) },
+            }, onBack = { position.use(state.jump)?.let(onOpenMessage) },
                 Modifier.align(Alignment.BottomEnd).padding(footerOnly).padding(UiMetrics.GapLarge))
             date.gap = with(LocalDensity.current) { UiMetrics.GapSmall.roundToPx() }
-            FloatingDateRow(date, Modifier.padding(headerOnly))
-            FindingLine(state.finding, Modifier.padding(headerOnly))
+            CompositionLocalProvider(LocalDay provides day) { FloatingDateRow(date, Modifier.padding(headerOnly)) }
+            FindingLine(state.finding != null, Modifier.padding(headerOnly))
             Box(Modifier.padding(headerOnly)) { OfflineBanner() }
             val notices = Modifier.align(Alignment.BottomCenter).padding(footerOnly).padding(UiMetrics.GapLarge)
             state.notice?.let { Snackbar(notices) { Text(it) } }

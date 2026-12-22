@@ -30,6 +30,7 @@ import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -55,7 +56,11 @@ class ReadingPlaceScreenTest {
     private var state by mutableStateOf(ConversationState())
     private var connection by mutableStateOf(ConnectionState.Connected)
     private val opened = mutableListOf<String>()
+    private val read = mutableListOf<String>()
     private var font = 1.15f
+    /** What a message opened by the reader does: shown at once, unless a check stands in for a server. */
+    private var follow: (String) -> Unit = { jumps(it) }
+    private val restoration = StateRestorationTester(compose)
 
     private fun say(n: Int, own: Boolean = false, day: Int = 0, replyTo: Int? = null) = ConversationMessage("m$n", "\$m$n",
         if (own) "@me:example.org" else "@mira:example.org", "Mira", "Message $n", null, START + day * DAY + n * 60_000L, MessageKind.Text,
@@ -63,11 +68,11 @@ class ReadingPlaceScreenTest {
 
     private fun show(rows: List<ConversationRow>, thread: Boolean = false, set: ConversationState.() -> ConversationState = { this }) {
         state = ConversationState(rows, "@me:example.org", loading = false, hasMore = false).set()
-        compose.setContent {
+        restoration.setContent {
             CompositionLocalProvider(LocalConnection provides connection, LocalDensity provides Density(LocalDensity.current.density, font)) {
                 SlatrixTheme {
-                    LiveChannelScreen(room, state, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}, threadRoot = "\$m1".takeIf { thread },
-                        onOpenMessage = { opened += it; state = state.copy(highlight = it, jump = state.jump + 1) })
+                    LiveChannelScreen(room, state, ComposerState(loading = false), {}, {}, {}, {}, onRetry = {}, onRetrySend = {}, onDeleteUnsent = {}, threadRoot = "\$m1".takeIf { thread },
+                        onOpenMessage = { opened += it; follow(it) }, onRead = { read += it })
                 }
             }
         }
@@ -165,6 +170,94 @@ class ReadingPlaceScreenTest {
         assertTrue(!button(back))
     }
 
+    private fun jumps(id: String) { state = state.copy(highlight = id, jump = state.jump + 1, finding = null) }
+    private fun change(change: () -> Unit) { compose.runOnIdle(change); compose.waitForIdle() }
+    private fun tapQuote(quoted: Int) {
+        compose.onNode(hasText("Quoted $quoted", substring = true), useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+    }
+
+    // capability: conversation.back-from-quote
+    @Test fun aQuoteThatDoesNotOpenLeavesNoWayBackBehind() {
+        show((1..100).map { if (it == 60) say(it, replyTo = 20) else say(it) })
+        // Message 20 was the last one opened, so only a new jump tells that it opened again.
+        change { jumps("\$m20") }
+        for (target in listOf("\$m30", "\$m20")) {
+            scrollTo(36)
+            follow = { state = state.copy(finding = it) }
+            tapQuote(20)
+            change { state = state.copy(finding = null) }
+            change { jumps(target) }
+            assertTrue("Opened another way, $target has none", !button(back))
+            change { jumps("\$m20") }
+        }
+    }
+
+    // capability: conversation.back-from-quote
+    @Test fun aQuoteGivenUpForAnotherMessageLeavesNoWayBackBehind() {
+        show((1..100).map { if (it == 60) say(it, replyTo = 20) else say(it) })
+        scrollTo(36)
+        follow = { state = state.copy(finding = it) }
+        tapQuote(20)
+        change { state = state.copy(finding = "\$m30") }
+        change { jumps("\$m30") }
+        assertTrue(find("Message 30") != null && !button(back))
+    }
+
+    // capability: conversation.back-from-quote
+    @Test fun aWayBackStaysWhenTheNextJumpFails() {
+        show((1..100).map { when (it) { 80 -> say(it, replyTo = 50); 50 -> say(it, replyTo = 20); else -> say(it) } })
+        scrollTo(16)
+        tapQuote(50)
+        follow = { state = state.copy(finding = it) }
+        tapQuote(20)
+        change { state = state.copy(finding = null) }
+        assertTrue("From the quote that opened", button(back))
+        compose.onNodeWithContentDescription(back).performClick()
+        compose.waitForIdle()
+        assertEquals("\$m80", opened.last())
+        change { state = state.copy(finding = null) }
+        assertTrue("The way back didn't open either", button(back))
+        follow = { jumps(it) }
+        compose.onNodeWithContentDescription(back).performClick()
+        compose.waitForIdle()
+        assertTrue(find("Message 80") != null && !button(back))
+    }
+
+    // capability: conversation.back-from-quote
+    @Test fun turningThePhoneWhileAQuoteLoadsKeepsTheWayBack() {
+        show((1..100).map { if (it == 60) say(it, replyTo = 20) else say(it) })
+        scrollTo(36)
+        follow = { state = state.copy(finding = it) }
+        tapQuote(20)
+        restoration.emulateSavedInstanceStateRestore()
+        change { jumps("\$m20") }
+        assertTrue(find("Message 20") != null && button(back))
+    }
+
+    // capability: conversation.read
+    @Test fun aMessageAllBehindTheComposerIsNeitherReadNorSeen() {
+        show((1..60).map { say(it) })
+        scrollTo(30)
+        arrives(say(61))
+        read.clear()
+        // The one before it at the composer's edge, so the newest is laid out, wholly behind the glass.
+        scrollTo(2)
+        assertTrue(button("1 new message, jump to recent"))
+        assertEquals(emptyList<String>(), read)
+        scrollTo(0)
+        assertEquals(listOf("\$m61"), read)
+    }
+
+    @Test fun howeverManyMessagesComeAtOnceTheReaderStaysWhereTheyAre() {
+        show((1..100).map { say(it) })
+        scrollTo(40)
+        val place = find("Message 58")
+        arrives(*(101..350).map { say(it) }.toTypedArray())
+        assertEquals(place, find("Message 58"))
+        assertTrue(button("99+ new messages, jump to recent"))
+    }
+
     private val days = (0..9).flatMap { day -> listOf(DayDivider("d$day", START + day * DAY)) + (1..12).map { say(day * 12 + it, day = day) } }
     private fun label(day: Int) = dayLabel(START + day * DAY)
     /** Whether the day of what is at the top floats right under the header. */
@@ -254,7 +347,7 @@ class ReadingPlaceScreenTest {
         show((1..60).map { say(it) })
         compose.mainClock.autoAdvance = false
         val rest = find("Message 58")
-        sets { copy(finding = true) }
+        sets { copy(finding = "\$old") }
         compose.mainClock.advanceTimeBy(300)
         assertTrue("A quick one shows nothing", busy().isEmpty())
         compose.mainClock.advanceTimeBy(300)
@@ -262,7 +355,7 @@ class ReadingPlaceScreenTest {
         // Material gives the line a taller box for TalkBack, centered on it.
         assertTrue("A line where the header ends, just below $header: $line", line.center.y - header in 0f..30f)
         assertEquals(rest, find("Message 58"))
-        sets { copy(finding = false) }
+        sets { copy(finding = null) }
         compose.mainClock.advanceTimeBy(300)
         assertTrue("It goes with the wait", busy().isEmpty())
         assertEquals(rest, find("Message 58"))
