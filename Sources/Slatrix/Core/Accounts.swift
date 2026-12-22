@@ -3,6 +3,8 @@ import Observation
 
 @MainActor @Observable final class Accounts {
     private var grants: [String: AgentAccess] = [:]
+    /// Permissions being set, by the account's store and the channel. Bringing an agent into a channel takes a while.
+    private(set) var changing: [String: [String: AgentPermission]] = [:]
     private(set) var restored = false
     private let credentials: SecureSessionStore
     private let roots: [URL]
@@ -234,10 +236,10 @@ import Observation
         return agents(named: name).count == 1 ? name : id
     }
 
+    // Accounts without access count too, so turning one off never hands its name to another.
     private func agents(named name: String) -> [MatrixService] {
-        let enabled = services.filter { access(for: $0).enabled }
-        if let exact = enabled.first(where: { $0.user?.id == name }) { return [exact] }
-        return enabled.filter { $0.user.map { MatrixID.localpart($0.id) } == name || access(for: $0).alias == name }
+        if let exact = services.first(where: { $0.user?.id == name }) { return [exact] }
+        return services.filter { $0.user.map { MatrixID.localpart($0.id) } == name || access(for: $0).alias == name }
     }
 
     init(credentials: SecureSessionStore = .shared, roots: [URL] = SessionStores.roots) {
@@ -355,7 +357,7 @@ import Observation
         let denied = MatrixServiceError.request("Identity or channel unavailable. Check slatrix identities and rooms.")
         func account(_ name: String) throws -> MatrixService {
             let matches = agents(named: name)
-            guard matches.count == 1, let service = matches.first else { throw denied }
+            guard matches.count == 1, let service = matches.first, access(for: service).enabled else { throw denied }
             return service
         }
         func destination(_ service: MatrixService, _ target: String, write: Bool) throws -> ChatRoom {
@@ -413,15 +415,17 @@ extension Accounts {
         let user: ChatUser
         let permission: AgentPermission
         let canPost: Bool
+        let busy: Bool
     }
 
     /// The open account's channels that this account isn't in and can join or be invited to.
     func channelsToAdd(for service: MatrixService) -> [ChatRoom] {
         guard service !== current else { return [] }
-        let joined = Set(service.rooms.filter { $0.membership == "join" }.map(\.id))
+        let known = Dictionary(service.rooms.map { ($0.id, $0.membership) }) { first, _ in first }
         return current.rooms.compactMap { room in
-            guard AgentAccess.isEligibleChannel(room), !joined.contains(room.id),
-                !room.isPrivate || room.canInvite != false
+            let membership = known[room.id]
+            guard AgentAccess.isEligibleChannel(room), membership != "join",
+                !room.isPrivate || room.canInvite != false || membership == "invite"
             else { return nil }
             var room = room
             // The open account's posting rights say nothing about this one's.
@@ -437,23 +441,38 @@ extension Accounts {
             guard access.enabled, let id = service.agentStoreID, let user = service.user else { return nil }
             let room = service.rooms.first { $0.id == roomID && AgentAccess.isEligibleChannel($0) }
             guard room != nil || channelsToAdd(for: service).contains(where: { $0.id == roomID }) else { return nil }
+            let pending = changing[id]?[roomID]
             return ChannelAgent(
-                id: id, service: service, user: user, permission: access.permissions[roomID] ?? .off,
-                canPost: room?.canPostMessages != false)
+                id: id, service: service, user: user, permission: pending ?? access.permissions[roomID] ?? .off,
+                canPost: room?.canPostMessages != false, busy: pending != nil)
+        }
+    }
+
+    /// Whether the server turned a join down, as it does without an invitation. One wouldn't help with anything else.
+    private static func isRefusal(_ error: Error) -> Bool {
+        guard case .MatrixApi(let kind, _, _, _)? = error as? ClientError else { return false }
+        switch kind {
+        case .limitExceeded, .unknownToken: return false
+        default: return true
         }
     }
 
     /// Brings the agent into a channel it isn't in yet: it joins if it may, and otherwise the open account invites it.
     func setPermission(_ permission: AgentPermission, for service: MatrixService, in roomID: String) async throws {
         let changed = MatrixServiceError.request("Channel access changed. Check the account and try again.")
-        guard let store = service.agentStoreID else { throw changed }
+        guard let store = service.agentStoreID, changing[store]?[roomID] == nil else { throw changed }
+        changing[store, default: [:]][roomID] = permission
+        defer { changing[store]?[roomID] = nil }
         let room = service.rooms.first { $0.id == roomID && AgentAccess.isEligibleChannel($0) }
         if permission != .off, room == nil {
             let owner = current
+            let session = owner.notificationSessionID
             guard let id = service.user?.id, channelsToAdd(for: service).contains(where: { $0.id == roomID }) else {
                 throw changed
             }
-            do { _ = try await service.joinRoom(roomID) } catch  where !(error is CancellationError) {
+            do { _ = try await service.joinRoom(roomID) } catch  where Self.isRefusal(error) {
+                // Another person can sign in to the window meanwhile.
+                guard owner.notificationSessionID == session else { throw changed }
                 try await owner.invite(userID: id, roomID: roomID)
                 _ = try await service.joinRoom(roomID)
             }

@@ -6,6 +6,8 @@ struct AgentAccessView: View {
     let rooms: [ChatRoom]
     var others: [ChatRoom] = []
     let access: AgentAccess
+    /// Permissions still being set, by channel.
+    var changing: [String: AgentPermission] = [:]
     @Binding var error: String?
     let setEnabled: (Bool) throws -> Void
     let setPermission: (AgentPermission, String) async throws -> Void
@@ -13,7 +15,6 @@ struct AgentAccessView: View {
     @State private var search = ""
     /// The channels listed first. They stay the ones from when the page opened, so a row never moves under the pointer.
     @State private var leading: Set<String>?
-    @State private var changing: [String: AgentPermission] = [:]
     @Environment(\.metrics) private var m
     @ThemeColors private var colors
 
@@ -88,7 +89,9 @@ struct AgentAccessView: View {
             query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.contains(query)
         }.sorted {
             let (left, right) = (first.contains($0.id), first.contains($1.id))
-            return left != right ? left : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            if left != right { return left }
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
         if results.isEmpty, !query.isEmpty {
             Text("No matching channels").foregroundStyle(colors.textSecondary)
@@ -119,10 +122,8 @@ struct AgentAccessView: View {
 
     private func change(_ level: AgentPermission, in roomID: String) {
         error = nil
-        changing[roomID] = level
         Task {
             do { try await setPermission(level, roomID) } catch { self.error = MatrixService.safeError(error) }
-            changing[roomID] = nil
         }
     }
 
@@ -146,7 +147,8 @@ struct AgentPermissionMenu: View {
         let selection = Binding<AgentPermission>(
             get: { permission },
             set: { next in
-                guard next != permission, !(next == .write && !canPost) else { return }
+                // The same choice again brings back an agent that has left the channel.
+                guard !(next == .write && !canPost) else { return }
                 onChange(next)
             })
         Menu {

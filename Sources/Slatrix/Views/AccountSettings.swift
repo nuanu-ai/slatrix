@@ -18,7 +18,6 @@ struct AccountSettings<CurrentActions: View>: View {
     @State private var forgetting: SavedAgent?
     @State private var confirming: SavedAgent?
     @State private var joining: String?
-    @State private var changing: [String: AgentPermission] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: m.sp16) {
@@ -40,7 +39,7 @@ struct AccountSettings<CurrentActions: View>: View {
                         AgentAccessView(
                             name: accounts.cliName(for: selected) ?? user.id, rooms: selected.rooms,
                             others: accounts.channelsToAdd(for: selected), access: accounts.access(for: selected),
-                            error: $error
+                            changing: accounts.changing[store] ?? [:], error: $error
                         ) { enabled in
                             guard selected.agentStoreID == store else { throw MatrixServiceError.signedOut }
                             var next = accounts.access(for: selected)
@@ -362,7 +361,6 @@ struct AccountSettings<CurrentActions: View>: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(agents) { agent in
-                        let key = agent.id + roomID
                         HStack(spacing: m.sp12) {
                             Button {
                                 selected = agent.service
@@ -381,16 +379,14 @@ struct AccountSettings<CurrentActions: View>: View {
                                 }
                             }.buttonStyle(.row).linkCursor()
                             AgentPermissionMenu(
-                                label: agent.user.name, permission: changing[key] ?? agent.permission,
-                                canPost: agent.canPost, busy: changing[key] != nil
+                                label: agent.user.name, permission: agent.permission, canPost: agent.canPost,
+                                busy: agent.busy
                             ) { level in
                                 error = nil
-                                changing[key] = level
                                 Task {
                                     do {
                                         try await accounts.setPermission(level, for: agent.service, in: roomID)
                                     } catch { self.error = MatrixService.safeError(error) }
-                                    changing[key] = nil
                                 }
                             }
                         }.padding(m.sp12)

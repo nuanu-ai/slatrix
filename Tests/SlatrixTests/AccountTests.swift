@@ -126,6 +126,9 @@ struct AccountTests {
         let third = try add("@helper:example.org")
         await #expect(throws: (any Error).self) { try await accounts.execute(["rooms", "--as", "helper"]) }
         #expect(accounts.cliName(for: third) == "@helper:example.org")
+        // Turning the first owner's access off doesn't pass the name on.
+        try accounts.save(AgentAccess(alias: "helper"), for: second)
+        await #expect(throws: (any Error).self) { try await accounts.execute(["rooms", "--as", "helper"]) }
     }
 
     // capability: agents.access
@@ -156,6 +159,44 @@ struct AccountTests {
             try await accounts.setPermission(.read, for: bot, in: "!locked:example.org")
         }
         #expect(accounts.access(for: bot).permissions == [channel.id(): .write])
+        bot.rooms = [ChatRoom(id: "!locked:example.org", name: "locked", membership: "invite")]
+        #expect(accounts.channelsToAdd(for: bot).map(\.id).contains("!locked:example.org"))
+    }
+
+    // capability: agents.access
+    @Test(
+        "While an agent joins, its permission can't change elsewhere, and a failure sends no invitation or access",
+        arguments: ["server busy", "owner replaced"])
+    func interruptedJoin(cause: String) async throws {
+        let root = try TemporaryDirectory()
+        let accounts = agents(in: root)
+        let client = FakeClient()
+        let channel = InvitingRoom("!project:example.org", letsIn: client)
+        let owner = try accounts.signIn("@owner:example.org", client: FakeClient(rooms: [channel]), in: root)
+        owner.rooms = [ChatRoom(id: channel.id(), name: "project", isPrivate: true, canInvite: true)]
+        let bot = try accounts.signIn("@bot:example.org", client: client, in: root, access: AgentAccess(enabled: true))
+        client.joinGate.arm()
+        let adding = Task { try await accounts.setPermission(.write, for: bot, in: channel.id()) }
+        try #require(await eventually { client.joinGate.isWaiting })
+        let row = try #require(accounts.channelAgents(in: channel.id()).first)
+        #expect(row.busy && row.permission == .write)
+        await #expect(throws: (any Error).self) {
+            try await accounts.setPermission(.off, for: bot, in: channel.id())
+        }
+        if cause == "server busy" {
+            client.joinFailure = ClientError.MatrixApi(
+                kind: .limitExceeded(retryAfterMs: nil), code: "M_LIMIT_EXCEEDED", msg: "Slow down", details: nil)
+        } else {
+            // Someone else signs in to the window, and may invite people here too.
+            try await owner.logoutLocally()
+            owner.configureRoomOpenForChecks(
+                client: FakeClient(rooms: [channel]), roomList: FakeRoomListService(),
+                user: ChatUser(id: "@someone:example.org", name: "Someone"), storeID: UUID().uuidString)
+        }
+        client.joinGate.release()
+        await #expect(throws: (any Error).self) { try await adding.value }
+        #expect(channel.invited.isEmpty && accounts.access(for: bot).permissions.isEmpty)
+        #expect(accounts.changing.values.allSatisfy(\.isEmpty))
     }
 
     // capability: agents.access
