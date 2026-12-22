@@ -61,8 +61,11 @@ private struct MissingContinuation: Error {}
     var seen: Bool? = false
     /// Whether delivery has asked for the pane's answer.
     @ObservationIgnored private(set) var asked = false
+    /// Whether delivery has heard that the message is seen.
+    @ObservationIgnored private(set) var saidSeen = false
     var answer: Bool? {
         asked = true
+        if seen == true { saidSeen = true }
         return seen
     }
 }
@@ -228,7 +231,7 @@ struct NotificationDeliveryTests {
         try transport.authorize(0, .success(true))
         #expect(await eventually { pane.asked })
         pane.seen = true
-        await drainMainActor()
+        #expect(await eventually { pane.saidSeen })
         pane.seen = false
         #expect(try await task.value == false)
         #expect(transport.attempts.isEmpty)
