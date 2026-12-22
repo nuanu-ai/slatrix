@@ -156,7 +156,7 @@ object UiMetrics {
     const val LargeEmojiScale = 2f
     const val TableTextScale = 0.875f
     const val TableHeaderScale = 0.75f
-    val TableCellHorizontal = 10.dp
+    val TableCellHorizontal = 8.dp
     val TableCellVertical = 6.dp
     /** The widest a table's column gets before its text wraps. */
     val TableColumnMax = 240.dp
