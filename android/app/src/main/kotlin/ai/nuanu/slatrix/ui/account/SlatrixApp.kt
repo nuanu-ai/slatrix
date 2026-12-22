@@ -280,6 +280,11 @@ internal fun SlatrixApp(
                 LaunchedEffect(rooms, activity) {
                     val source = rooms ?: return@LaunchedEffect
                     launch {
+                        source.connection.collect {
+                            if (it == ConnectionState.Connected) PushNotifications(context).clearDeleted(source.client)
+                        }
+                    }
+                    launch {
                         val act = activity ?: return@launch
                         source.connection.collect { conn ->
                             if (conn == ConnectionState.Connected) {

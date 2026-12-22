@@ -13,7 +13,10 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import ai.nuanu.slatrix.MainActivity
 import ai.nuanu.slatrix.R
+import ai.nuanu.slatrix.core.EventContentRead
 import ai.nuanu.slatrix.core.IdentityState
+import ai.nuanu.slatrix.core.readEventContent
+import ai.nuanu.slatrix.core.quietly
 import ai.nuanu.slatrix.core.IdentityStatus
 import ai.nuanu.slatrix.core.NotificationPreferences
 import androidx.core.app.NotificationCompat
@@ -69,6 +72,17 @@ class PushNotifications(private val context: Context) {
                 (throughTimestamp == null || alertTime <= 0L || alertTime <= throughTimestamp)
         }.forEach { manager.cancel(it.tag, it.id) }
 
+    /** Takes back the alerts of messages deleted since. */
+    suspend fun clearDeleted(client: Client) {
+        for (alert in manager.activeNotifications) {
+            val eventId = alert.notification.extras?.getString(EVENT_ID)?.takeIf { alert.notification.channelId == CHANNEL } ?: continue
+            val deleted = quietly {
+                client.getRoom(alert.tag)?.use { room -> room.loadOrFetchEvent(eventId).use { readEventContent(it) == EventContentRead.Redacted } }
+            }
+            if (deleted == true) manager.cancel(alert.tag, alert.id)
+        }
+    }
+
     fun show(userId: String, roomId: String, eventId: String, status: NotificationStatus?, identity: IdentityState? = null,
         mentioned: Map<String, String> = emptyMap()) = synchronized(deliveryLock) {
         val settings = NotificationPreferences(context, userId)
@@ -123,6 +137,7 @@ class PushNotifications(private val context: Context) {
         fun builder() = NotificationCompat.Builder(context, channel).setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(tap).setAutoCancel(true)
         val extras = Bundle().apply {
+            putString(EVENT_ID, eventId)
             threadId?.let { putString(THREAD_ID, it) }
             eventTimestamp?.let { putLong(EVENT_TIMESTAMP, it) }
         }

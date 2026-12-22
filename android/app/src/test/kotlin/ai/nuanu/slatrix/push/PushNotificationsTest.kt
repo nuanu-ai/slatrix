@@ -276,6 +276,37 @@ class PushNotificationsTest {
         assertEquals(setOf("\$reply"), shown())
     }
 
+    // capability: notifications.alert
+    @Test fun theAlertOfADeletedMessageIsTakenBack() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.cancelAll()
+        val notifications = PushNotifications(context)
+        val verified = IdentityState(status = IdentityStatus.Verified)
+        for (id in listOf("\$deleted", "\$kept", "\$unreachable")) {
+            notifications.show("@alex:example.org", "!team:example.org", id, notificationMessage(), verified)
+        }
+        val client = object : Client(NoHandle) {
+            override fun getRoom(roomId: String): Room = object : Room(NoHandle) {
+                override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent = object : TimelineEvent(NoHandle) {
+                    override fun content(): TimelineEventContent = when (eventId) {
+                        // What the SDK says of a redacted event.
+                        "\$deleted" -> throw ClientException.Generic("Failed to get original content", null)
+                        "\$unreachable" -> throw ClientException.Generic("Connection lost", null)
+                        else -> TimelineEventContent.MessageLike(
+                            MessageLikeEventContent.RoomMessage(MessageType.Text(TextMessageContent("Hello", null)), null))
+                    }
+                }
+            }
+        }
+
+        notifications.clearDeleted(client)
+        assertEquals(setOf("\$kept", "\$unreachable"), manager.activeNotifications.map {
+            shadowOf(it.notification.contentIntent).savedIntent.getStringExtra(PushNotifications.EVENT_ID)
+        }.toSet())
+    }
+
     @Test fun clearMessagesThroughTimestampPreservesNewerAlerts() {
         val context = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)

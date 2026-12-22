@@ -798,13 +798,13 @@ class MatrixActivity(private val userId: String, scope: CoroutineScope,
     }
 }
 
-private sealed interface EventContentRead {
+internal sealed interface EventContentRead {
     data class Ready(val content: TimelineEventContent) : EventContentRead
     data object Redacted : EventContentRead
     data object Failed : EventContentRead
 }
 
-private fun readEventContent(event: TimelineEvent): EventContentRead = try {
+internal fun readEventContent(event: TimelineEvent): EventContentRead = try {
     EventContentRead.Ready(event.content())
 } catch (error: ClientException.Generic) {
     if (error.msg == "Failed to get original content") EventContentRead.Redacted else EventContentRead.Failed
