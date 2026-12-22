@@ -14,6 +14,7 @@ import ai.nuanu.slatrix.core.SpaceSummary
 import ai.nuanu.slatrix.core.UnreadBadge
 import ai.nuanu.slatrix.core.WorkspaceMembership
 import ai.nuanu.slatrix.core.WorkspaceRail
+import ai.nuanu.slatrix.ui.designsystem.FadingImage
 import ai.nuanu.slatrix.ui.designsystem.ListHeading
 import ai.nuanu.slatrix.ui.designsystem.AvatarStyle
 import ai.nuanu.slatrix.ui.designsystem.DesignTokens
@@ -73,8 +74,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
-import androidx.compose.foundation.Image
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -916,5 +915,5 @@ internal fun OwnAvatar(userId: String, size: Dp, url: String?) =
 /** The picture at [url] over whatever sits beneath it, once it has loaded, in the same box, so nothing moves. */
 @Composable
 private fun Picture(url: String?, size: Dp) {
-    rememberAvatar(url, size)?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    FadingImage(rememberAvatar(url, size), Modifier.fillMaxSize())
 }

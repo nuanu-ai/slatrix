@@ -3,9 +3,11 @@ package ai.nuanu.slatrix.ui.account
 import ai.nuanu.slatrix.core.ConversationMessage
 import ai.nuanu.slatrix.core.FileKind
 import ai.nuanu.slatrix.core.MatrixMedia
+import ai.nuanu.slatrix.core.BlurHash
 import ai.nuanu.slatrix.core.MessageAttachment
 import ai.nuanu.slatrix.core.SvgDecoder
 import ai.nuanu.slatrix.ui.designsystem.DesignTokens
+import ai.nuanu.slatrix.ui.designsystem.FadingImage
 import ai.nuanu.slatrix.ui.designsystem.Motion
 import ai.nuanu.slatrix.ui.designsystem.SlackIcons
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
@@ -230,7 +232,7 @@ internal fun picture(attachment: MessageAttachment, width: Int, height: Int, ful
  * is true, otherwise caches and returns a static `ImageBitmap` (preventing concurrent double-fetches).
  */
 @Composable
-private fun pictureState(
+internal fun pictureState(
     attachment: MessageAttachment,
     width: Int,
     height: Int,
@@ -278,6 +280,14 @@ private fun pictureState(
     }
 }
 
+/** The colors its event gives an image, to hold its box while it loads. */
+@Composable
+internal fun blurred(attachment: MessageAttachment): ImageBitmap? = attachment.blur?.let { blur ->
+    remember(blur) {
+        android.graphics.Bitmap.createBitmap(blur.pixels, BlurHash.SIDE, BlurHash.SIDE, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
+}
+
 @Composable
 private fun AnimatedPictureView(drawable: AnimatedImageDrawable, description: String, modifier: Modifier,
     scaleType: ImageView.ScaleType) {
@@ -322,7 +332,6 @@ private fun decodeRaster(bytes: ByteArray, width: Int, height: Int, fit: Boolean
     val targetH = max(1, height)
     val decoded = runCatching {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             val w = info.size.width
             val h = info.size.height
             if (w > 0 && h > 0) {
@@ -412,11 +421,9 @@ private fun InlineImage(attachment: MessageAttachment, load: PictureLoader, onLo
                     loaded.animated, attachment.name, Modifier.fillMaxSize(),
                     if (hasDimensions) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER,
                 )
-                loaded.bitmap != null -> {
-                    val scale = if (hasDimensions) ContentScale.Crop else ContentScale.Fit
-                    Image(loaded.bitmap, null, Modifier.fillMaxSize(), contentScale = scale)
-                }
-                loaded.settled -> {
+                loaded.bitmap != null || !loaded.settled -> FadingImage(loaded.bitmap, Modifier.fillMaxSize(),
+                    if (hasDimensions) ContentScale.Crop else ContentScale.Fit, blurred(attachment))
+                else -> {
                     Column(
                         Modifier.padding(UiMetrics.GapLarge),
                         horizontalAlignment = Alignment.CenterHorizontally,

@@ -3,6 +3,7 @@ package ai.nuanu.slatrix.ui.account
 import ai.nuanu.slatrix.R
 import ai.nuanu.slatrix.core.FileKind
 import ai.nuanu.slatrix.core.MessageAttachment
+import ai.nuanu.slatrix.ui.designsystem.FadingImage
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
 import android.content.Context
@@ -10,7 +11,6 @@ import android.net.Uri
 import android.text.format.Formatter
 import android.view.LayoutInflater
 import android.widget.FrameLayout
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -56,7 +56,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -388,7 +387,7 @@ internal fun InlineVideo(attachment: MessageAttachment, load: PictureLoader, vid
                     onRelease = { it.player = null },
                 )
             } else {
-                poster?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                FadingImage(poster, Modifier.fillMaxSize())
             }
             if (player == null) {
                 Box(Modifier.align(Alignment.Center).size(UiMetrics.Touch).background(colors.mediaShade, CircleShape),

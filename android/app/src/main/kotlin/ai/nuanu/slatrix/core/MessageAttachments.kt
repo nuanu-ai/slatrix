@@ -28,6 +28,8 @@ data class MessageAttachment(
     val isVoice: Boolean = false,
     /** A Matrix m.sticker image shown compactly without cropping or caption chrome. */
     val isSticker: Boolean = false,
+    /** An image's blurred colors, for its box while it loads. */
+    val blur: BlurHash? = null,
 ) {
     enum class Kind { Image, Video, Audio, File }
 }
