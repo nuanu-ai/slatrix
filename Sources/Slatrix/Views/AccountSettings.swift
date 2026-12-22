@@ -37,7 +37,7 @@ struct AccountSettings<CurrentActions: View>: View {
                     if accounts.isAgent(selected) { invitations(selected) }
                     if let store = selected.agentStoreID {
                         AgentAccessView(
-                            name: accounts.cliName(for: selected) ?? user.id, rooms: selected.rooms,
+                            name: user.id, rooms: selected.rooms,
                             others: accounts.channelsToAdd(for: selected), access: accounts.access(for: selected),
                             changing: accounts.changing[store] ?? [:], error: $error
                         ) { enabled in

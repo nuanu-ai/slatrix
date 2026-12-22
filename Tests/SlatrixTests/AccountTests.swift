@@ -59,7 +59,9 @@ struct AccountTests {
         try accounts.save(access, for: bot)
         let names = try await accounts.execute(["identities"])
         #expect(
-            try JSONDecoder().decode([[String: String]].self, from: Data(names.utf8)).map { $0["id"] } == ["me"])
+            try JSONDecoder().decode([[String: String]].self, from: Data(names.utf8)).map { $0["id"] } == [
+                "@me:localhost"
+            ])
         bot.rooms[0].canPostMessages = false
         await #expect(throws: (any Error).self) { try await accounts.execute(args) }
         let rooms = try await accounts.execute(["rooms", "--as", "me"])
@@ -77,7 +79,6 @@ struct AccountTests {
         let history = try await accounts.execute(["read", "--as", "me", "#dev", "--limit", "1"])
         #expect(try JSONDecoder().decode([AgentMessage].self, from: Data(history.utf8)).map(\.body) == ["hello"])
         accounts.select(bot)
-        #expect(accounts.senderName == "me")
         access.enabled = false
         try accounts.save(access, for: bot)
         await #expect(throws: (any Error).self) { try await accounts.execute(args) }
@@ -104,38 +105,33 @@ struct AccountTests {
     }
 
     // capability: agents.cli
-    @Test("Accounts with one username on two servers answer to their full IDs, and an old name to its own account")
+    @Test("A username two accounts share picks neither, and an old prompt's name only the account it was made for")
     func sameUsername() async throws {
         let root = try TemporaryDirectory()
         let accounts = agents(in: root)
         func add(_ id: String, alias: String = "") throws -> MatrixService {
             try accounts.signIn(id, client: FakeClient(), in: root, access: AgentAccess(alias: alias, enabled: true))
         }
-        let first = try add("@claude:one.example")
-        #expect(accounts.cliName(for: first) == "claude")
+        _ = try add("@claude:one.example")
         let second = try add("@claude:two.example", alias: "helper")
-        #expect(accounts.cliName(for: first) == "@claude:one.example")
-        #expect(accounts.cliName(for: second) == "@claude:two.example")
+        _ = try add("@helper:example.org")
         await #expect(throws: (any Error).self) { try await accounts.execute(["rooms", "--as", "claude"]) }
         second.rooms = [ChatRoom(id: "!two:example.org", name: "two")]
         try await accounts.setPermission(.read, for: second, in: "!two:example.org")
         for name in ["helper", "@claude:two.example"] {
             #expect(try await accounts.execute(["rooms", "--as", name]).contains("!two:example.org"))
         }
-        // The old name now belongs to another account's username, so it must not pick either.
-        let third = try add("@helper:example.org")
+        // A closed session doesn't pass its name on to the account with that username.
+        try await second.logoutLocally()
         await #expect(throws: (any Error).self) { try await accounts.execute(["rooms", "--as", "helper"]) }
-        #expect(accounts.cliName(for: third) == "@helper:example.org")
-        // Turning the first owner's access off doesn't pass the name on.
-        try accounts.save(AgentAccess(alias: "helper"), for: second)
-        await #expect(throws: (any Error).self) { try await accounts.execute(["rooms", "--as", "helper"]) }
+        #expect(try await accounts.execute(["rooms", "--as", "@helper:example.org"]) == "[]")
     }
 
     // capability: agents.access
     @Test(
-        "Giving an agent a channel it isn't in brings it in: it joins an open one, and is invited to a private one",
-        arguments: [false, true])
-    func addToChannel(isPrivate: Bool) async throws {
+        "Giving an agent a channel it isn't in brings it in: you invite it if you may, and otherwise it joins an open one",
+        arguments: [(true, true), (false, true), (false, false)])
+    func addToChannel(isPrivate: Bool, canInvite: Bool) async throws {
         let root = try TemporaryDirectory()
         let accounts = agents(in: root)
         let client = FakeClient()
@@ -143,16 +139,16 @@ struct AccountTests {
         let owner = try accounts.signIn("@owner:example.org", client: FakeClient(rooms: [channel]), in: root)
         accounts.select(owner)
         owner.rooms = [
-            ChatRoom(id: channel.id(), name: "project", isPrivate: isPrivate, canInvite: true),
+            ChatRoom(id: channel.id(), name: "project", isPrivate: isPrivate, canInvite: canInvite),
             ChatRoom(id: "!locked:example.org", name: "locked", isPrivate: true, canInvite: false),
         ]
-        if !isPrivate { client.joinable[channel.id()] = channel }
+        if !canInvite { client.joinable[channel.id()] = channel }
         let bot = try accounts.signIn("@bot:example.org", client: client, in: root, access: AgentAccess(enabled: true))
         #expect(accounts.channelsToAdd(for: bot).map(\.id) == [channel.id()])
         #expect(accounts.channelAgents(in: channel.id()).map(\.user.id) == ["@bot:example.org"])
         try await accounts.setPermission(.write, for: bot, in: channel.id())
         #expect(client.joined == [channel.id()])
-        #expect(channel.invited == (isPrivate ? ["@bot:example.org"] : []))
+        #expect(channel.invited == (canInvite ? ["@bot:example.org"] : []))
         #expect(accounts.access(for: bot).permissions == [channel.id(): .write])
         #expect(accounts.current === owner)
         await #expect(throws: (any Error).self) {
@@ -164,10 +160,8 @@ struct AccountTests {
     }
 
     // capability: agents.access
-    @Test(
-        "While an agent joins, its permission can't change elsewhere, and a failure sends no invitation or access",
-        arguments: ["server busy", "owner replaced"])
-    func interruptedJoin(cause: String) async throws {
+    @Test("While an agent joins, its permission can't change elsewhere, and a failed join gives it no access")
+    func interruptedJoin() async throws {
         let root = try TemporaryDirectory()
         let accounts = agents(in: root)
         let client = FakeClient()
@@ -183,19 +177,10 @@ struct AccountTests {
         await #expect(throws: (any Error).self) {
             try await accounts.setPermission(.off, for: bot, in: channel.id())
         }
-        if cause == "server busy" {
-            client.joinFailure = ClientError.MatrixApi(
-                kind: .limitExceeded(retryAfterMs: nil), code: "M_LIMIT_EXCEEDED", msg: "Slow down", details: nil)
-        } else {
-            // Someone else signs in to the window, and may invite people here too.
-            try await owner.logoutLocally()
-            owner.configureRoomOpenForChecks(
-                client: FakeClient(rooms: [channel]), roomList: FakeRoomListService(),
-                user: ChatUser(id: "@someone:example.org", name: "Someone"), storeID: UUID().uuidString)
-        }
+        client.joinable = [:]
         client.joinGate.release()
         await #expect(throws: (any Error).self) { try await adding.value }
-        #expect(channel.invited.isEmpty && accounts.access(for: bot).permissions.isEmpty)
+        #expect(accounts.access(for: bot).permissions.isEmpty)
         #expect(accounts.changing.values.allSatisfy { $0.isEmpty })
     }
 

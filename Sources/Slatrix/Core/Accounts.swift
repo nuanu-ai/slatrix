@@ -224,22 +224,15 @@ import Observation
         Task { try? await service.signDevice(password: agent.password) }
     }
 
-    var senderName: String? {
-        guard services.count > 1, let user = current.user else { return nil }
-        return cliName(for: current) ?? user.id
-    }
+    var senderName: String? { services.count > 1 ? current.user?.id : nil }
 
-    /// What `--as` takes: the username, or the full ID when another account answers to the same name.
-    func cliName(for service: MatrixService) -> String? {
-        guard access(for: service).enabled, let id = service.user?.id else { return nil }
-        let name = MatrixID.localpart(id)
-        return agents(named: name).count == 1 ? name : id
-    }
-
-    // Accounts without access count too, so turning one off never hands its name to another.
+    /// Whom `--as` may mean: a full ID, or a username when only one account has it. An old prompt's name stays with
+    /// the account it was made for, even without access or with its session closed, so it never reaches another.
     private func agents(named name: String) -> [MatrixService] {
         if let exact = services.first(where: { $0.user?.id == name }) { return [exact] }
-        return services.filter { $0.user.map { MatrixID.localpart($0.id) } == name || access(for: $0).alias == name }
+        let owners = Set(grants.filter { $0.value.alias == name }.keys)
+        if !owners.isEmpty { return services.filter { $0.agentStoreID.map(owners.contains) == true } }
+        return services.filter { $0.user.map { MatrixID.localpart($0.id) } == name }
     }
 
     init(credentials: SecureSessionStore = .shared, roots: [URL] = SessionStores.roots) {
@@ -379,8 +372,8 @@ import Observation
         case .identities:
             return try json(
                 services.compactMap { service -> [String: String]? in
-                    guard let name = cliName(for: service), let user = service.user else { return nil }
-                    return ["id": name, "userID": user.id, "name": user.name]
+                    guard access(for: service).enabled, let user = service.user else { return nil }
+                    return ["id": user.id, "name": user.name]
                 })
         case .rooms(let name):
             let service = try account(name)
@@ -448,7 +441,7 @@ extension Accounts {
         }
     }
 
-    /// Brings the agent into a channel it isn't in yet: it joins if it may, and otherwise the open account invites it.
+    /// Brings the agent into a channel it isn't in yet, on the open account's invitation.
     func setPermission(_ permission: AgentPermission, for service: MatrixService, in roomID: String) async throws {
         let changed = MatrixServiceError.request("Channel access changed. Check the account and try again.")
         guard let store = service.agentStoreID, changing[store]?[roomID] == nil else { throw changed }
@@ -456,19 +449,15 @@ extension Accounts {
         defer { changing[store]?[roomID] = nil }
         let room = service.rooms.first { $0.id == roomID && AgentAccess.isEligibleChannel($0) }
         if permission != .off, room == nil {
-            let owner = current
-            let session = owner.notificationSessionID
-            guard let id = service.user?.id, channelsToAdd(for: service).contains(where: { $0.id == roomID }) else {
-                throw changed
-            }
-            do { _ = try await service.joinRoom(roomID) } catch {
-                guard AgentRoom.needsInvitation(error) else { throw error }
-                // Another person can sign in to the window meanwhile.
-                guard owner.notificationSessionID == session else { throw changed }
-                try await owner.invite(userID: id, roomID: roomID)
+            guard let user = service.user?.id,
+                let channel = channelsToAdd(for: service).first(where: { $0.id == roomID })
+            else { throw changed }
+            // Without the right to invite, the agent can still join an open channel by itself.
+            if channel.canInvite ?? channel.isPrivate {
+                try await current.invite(userID: user, roomID: roomID)
                 guard service.agentStoreID == store else { throw changed }
-                _ = try await service.joinRoom(roomID)
             }
+            _ = try await service.joinRoom(roomID)
         }
         // The account and its posting rights can change while the menu is open or the server answers.
         guard service.agentStoreID == store, permission != .write || room?.canPostMessages != false else {

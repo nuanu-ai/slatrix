@@ -136,7 +136,7 @@ import Testing
         let returned = try #require(try await restarted.resumeAgent(pending.id))
         #expect(returned.user?.id == "@me:localhost")
         #expect(restarted.pendingAgents.isEmpty)
-        #expect(restarted.cliName(for: returned) == nil)
+        #expect(!restarted.access(for: returned).enabled)
         for service in restarted.services { await service.stopForChecks() }
     }
 
@@ -163,7 +163,7 @@ import Testing
         let returned = try #require(try await accounts.resumeAgent(pending.id))
         #expect(returned.user?.id == "@me:localhost" && !returned.sessionExpired)
         #expect(accounts.pendingAgents.isEmpty)
-        #expect(accounts.cliName(for: returned) == nil)
+        #expect(!accounts.access(for: returned).enabled)
         #expect(accounts.current === owner)
         await returned.stopForChecks()
     }
@@ -220,7 +220,7 @@ import Testing
         #expect(accounts.current === owner)
         #expect(agent.user?.name == form.displayName)
         #expect(accounts.pendingAgents.isEmpty)
-        #expect(accounts.cliName(for: agent) == "me")
+        #expect(accounts.access(for: agent).enabled)
         #expect(accounts.access(for: agent).permissions.isEmpty)
         accounts.select(agent)
         try await agent.logoutLocally()
@@ -236,7 +236,7 @@ import Testing
         let returned = try #require(next)
         #expect(returned.user?.id == "@me:localhost")
         #expect(try agent.credentials.load()?.userId == "@someone:localhost")
-        #expect(accounts.cliName(for: returned) == nil)
+        #expect(!accounts.access(for: returned).enabled)
         #expect(accounts.current === owner)
         await returned.stopForChecks()
     }

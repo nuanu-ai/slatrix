@@ -132,14 +132,14 @@ final class FakeClient: Client, @unchecked Sendable {
     override func userId() throws -> String { "@me:example.org" }
     /// The rooms the server lets this account into, by ID.
     var joinable: [String: Room] = [:]
-    /// What the server answers about any other room.
-    var joinFailure: Error = ClientError.MatrixApi(kind: .forbidden, code: "M_FORBIDDEN", msg: "No", details: nil)
     let joinGate = Gate()
     private let joins = Recorder<String>()
     var joined: [String] { joins.all }
     override func joinRoomByIdOrAlias(roomIdOrAlias: String, serverNames: [String]) async throws -> Room {
         await joinGate.wait()
-        guard let room = joinable[roomIdOrAlias] else { throw joinFailure }
+        guard let room = joinable[roomIdOrAlias] else {
+            throw ClientError.MatrixApi(kind: .forbidden, code: "M_FORBIDDEN", msg: "No", details: nil)
+        }
         joins.append(roomIdOrAlias)
         return room
     }
