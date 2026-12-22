@@ -1,7 +1,11 @@
 package ai.nuanu.slatrix.core
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.matrix.rustcomponents.sdk.*
@@ -190,9 +194,56 @@ class MatrixThreadFeedTest {
         assertEquals(listOf(Triple("\$t1", ReceiptType.READ, "\$r1")), design.sentThreadReceipts)
         assertEquals(true, feed.state.first { it.items.none { item -> item.unread } }.items.none { it.unread })
     }
+
+    // capability: threads.feed
+    @Test fun roomsThatDontAnswerLeaveTheRestOfTheFeedAndJoinItOnceTheyDo() = runTest {
+        val answer = CompletableDeferred<Unit>()
+        val stalled = (1..40).map { n ->
+            slowRoom("!stalled$n:example.org", listOf(thread(root = event("\$late$n", "@alex:example.org", 1u, "Late"),
+                latest = event("\$late-reply$n", "@sam:example.org", n.toULong(), "Here")))) { answer.await() }
+        }
+        val design = FeedRoom("!design:example.org", listOf(
+            thread(root = event("\$started", "@alex:example.org", 1u, "Shall we ship?"),
+                latest = event("\$answer", "@sam:example.org", 50u, "Yes, Friday"))))
+        val rooms = stalled + design
+        val client = object : Client(NoHandle) {
+            override fun getRoom(roomId: String): Room? = rooms.firstOrNull { it.roomId == roomId }
+        }
+        val feed = MatrixThreadFeed(backgroundScope, client, "@alex:example.org",
+            rooms.map { RoomSummary(it.roomId, "room", false, "", UnreadBadge.None, "R", 0) }, roomMillis = 20)
+
+        assertEquals(listOf("\$started"), feed.within { !it.loading }.items.map { it.rootId })
+        answer.complete(Unit)
+        assertEquals("\$started", feed.within { it.items.size == 41 }.items.first().rootId)
+    }
+
+    // capability: threads.feed
+    @Test fun aRoomThatFailedToLoadIsAskedAgainWhenTheFeedIsRefreshed() = runTest {
+        var offline = true
+        val design = slowRoom("!design:example.org", listOf(
+            thread(root = event("\$started", "@alex:example.org", 1u, "Shall we ship?"),
+                latest = event("\$answer", "@sam:example.org", 50u, "Yes, Friday")))) { check(!offline) { "Offline" } }
+        val client = object : Client(NoHandle) { override fun getRoom(roomId: String): Room = design }
+        val feed = MatrixThreadFeed(backgroundScope, client, "@alex:example.org",
+            listOf(RoomSummary(design.roomId, "design", false, "", UnreadBadge.None, "D", 0)))
+        assertEquals(emptyList<ThreadFeedItem>(), feed.within { !it.loading }.items)
+
+        offline = false
+        feed.refresh()
+        assertEquals(listOf("\$started"), feed.within { it.items.isNotEmpty() }.items.map { it.rootId })
+    }
+
+    private suspend fun MatrixThreadFeed.within(ready: (ThreadFeedState) -> Boolean) =
+        withContext(Dispatchers.Default) { withTimeout(10_000) { state.first(ready) } }
 }
 
-private class FeedRoom(val roomId: String, private val threads: List<ThreadListItem>,
+/** A room whose thread list doesn't answer until [page] says how it ends. */
+private fun slowRoom(id: String, threads: List<ThreadListItem>, page: suspend () -> Unit) =
+    object : FeedRoom(id, threads) {
+        override suspend fun answer() = page()
+    }
+
+private open class FeedRoom(val roomId: String, private val threads: List<ThreadListItem>,
     private val receipts: Map<String, UserReceipt> = emptyMap(),
     private val privateReceipts: Map<String, UserReceipt> = emptyMap(),
     private val eventTimestamps: Map<String, ULong> = emptyMap()) : Room(NoHandle) {
@@ -207,6 +258,7 @@ private class FeedRoom(val roomId: String, private val threads: List<ThreadListI
             }
         }
     }
+    protected open suspend fun answer() = Unit
     private var loaded = emptyList<ThreadListItem>()
     private var listener: ThreadListEntriesListener? = null
     fun change(threads: List<ThreadListItem>) {
@@ -216,7 +268,7 @@ private class FeedRoom(val roomId: String, private val threads: List<ThreadListI
     override fun id(): String = roomId
     override fun threadListService(): ThreadListService = object : ThreadListService(NoHandle) {
         override fun items(): List<ThreadListItem> = loaded
-        override suspend fun paginate() { loaded = threads }
+        override suspend fun paginate() { answer(); loaded = threads }
         override fun subscribeToItemsUpdates(listener: ThreadListEntriesListener): TaskHandle {
             this@FeedRoom.listener = listener
             return object : TaskHandle(NoHandle) { override fun cancel() = Unit }

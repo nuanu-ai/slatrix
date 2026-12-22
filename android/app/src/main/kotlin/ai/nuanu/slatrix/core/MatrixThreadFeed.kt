@@ -3,6 +3,8 @@ package ai.nuanu.slatrix.core
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -63,7 +65,9 @@ data class ThreadFeedState(val items: List<ThreadFeedItem> = emptyList(), val lo
  * The threads you're in across [rooms], newest activity first, as the Mac's Threads feed lists them. You're in a thread
  * you started, replied to last, or read. The feed lives as long as [scope], which closes every room's thread list.
  */
-class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, private val userId: String, rooms: List<RoomSummary>) {
+class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, private val userId: String, rooms: List<RoomSummary>,
+    /** How long the feed waits for one room before it shows without it. */
+    private val roomMillis: Long = 5_000L) {
     private val mutableState = MutableStateFlow(ThreadFeedState(loading = rooms.isNotEmpty()))
     val state: StateFlow<ThreadFeedState> = mutableState.asStateFlow()
     private val roomChannels = ConcurrentHashMap<String, Channel<Unit>>()
@@ -149,8 +153,8 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
     }
 
     init {
-        // Thread lists come from the server one room at a time; two at once, as on the Mac.
-        val requests = Semaphore(2)
+        // Thread lists come from the server one room at a time; sixteen at once, as on the Mac.
+        val requests = Semaphore(16)
         val updates = Channel<Update>(Channel.UNLIMITED)
         scope.launch(Dispatchers.Default) {
             coroutineScope {
@@ -190,10 +194,23 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
             handle = list.subscribeToItemsUpdates(object : ThreadListEntriesListener {
                 override fun onUpdate(diff: List<ThreadListUpdate>) { channel.trySend(Unit) }
             })
-            runCatching { requests.withPermit { list.paginate() } }.onFailure { if (it is CancellationException) throw it }
-            publish(project(summary, room, list), true)
-            counted = true
-            for (change in channel) publish(project(summary, room, list), false)
+            coroutineScope {
+                suspend fun load() = quietly { list.paginate(); true } == true
+                val page = async(start = CoroutineStart.LAZY) { load() }
+                // A room that takes long gives its place to the next, and joins the feed once it answers.
+                var loaded = requests.withPermit { withTimeoutOrNull(roomMillis) { page.await() } }
+                publish(project(summary, room, list), true)
+                counted = true
+                if (loaded == null) {
+                    loaded = page.await()
+                    publish(project(summary, room, list), false)
+                }
+                for (change in channel) {
+                    // One that failed is asked again whenever the feed is refreshed.
+                    if (loaded == false) loaded = load()
+                    publish(project(summary, room, list), false)
+                }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
