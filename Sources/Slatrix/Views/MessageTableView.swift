@@ -383,6 +383,8 @@ final class TableScrollView: NSScrollView {
 
     init() {
         table = NativeSelectableMessageText.textView { TableTextView(frame: .zero, textContainer: $0) }
+        // Its columns say how wide the text is. Its frame is the last size's, and would wrap the next one while it's measured.
+        table.isMeasuring = true
         super.init(frame: .zero)
         drawsBackground = false
         borderType = .noBorder
@@ -412,9 +414,7 @@ final class TableScrollView: NSScrollView {
     override func layout() {
         super.layout()
         guard let content = table.content, bounds.width > 0 else { return }
-        table.isMeasuring = true
         table.setFrameSize(content.fit(room: bounds.width.rounded(), in: table))
-        table.isMeasuring = false
         edges.frame = bounds
         shadeEdges()
     }
