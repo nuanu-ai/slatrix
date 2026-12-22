@@ -355,7 +355,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private val localReadThreads = ConcurrentHashMap<String, Pair<String?, Long>>()
     private val receiptEventTimestamps = ConcurrentHashMap<String, Long>()
 
-    private data class ThreadCandidate(val senderId: String, val lastReplyAt: Long, val lastReplyEventId: String?)
+    private data class ThreadCandidate(val ownRoot: Boolean, val senderId: String, val lastReplyAt: Long, val lastReplyEventId: String?)
 
     private sealed interface Update {
         data class Batch(val source: Source, val diff: List<TimelineDiff>) : Update
@@ -1472,7 +1472,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             val thread = message.shownThread ?: continue
             val at = thread.lastReplyAt ?: continue
             val sender = thread.lastReplySenderId ?: continue
-            put(rootId, ThreadCandidate(sender, at, thread.lastReplyEventId))
+            put(rootId, ThreadCandidate(message.own, sender, at, thread.lastReplyEventId))
         }
     }
 
@@ -1523,6 +1523,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 )
             ) continue
             val (threadIds, threadTimes) = loadReceipts(ReceiptThread.Thread(rootId))
+            // A thread you're not in stays quiet, as the Threads list leaves it out.
+            if (!candidate.ownRoot && threadIds.isEmpty()) continue
             if (ThreadUnreadPolicy.isSummaryUnread(
                     candidate.senderId, candidate.lastReplyAt, candidate.lastReplyEventId, me,
                     (unthreadedIds + threadIds).toSet(), unthreadedTimes + threadTimes, local?.first, local?.second,

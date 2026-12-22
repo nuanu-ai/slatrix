@@ -1787,8 +1787,10 @@ class MatrixConversationTest {
 
     // capability: message.thread-summary
     @Test fun channelThreadRepliesTrackUnreadFromPublicAndPrivateReceiptsAndClearLocally() = runTest {
-        fun threadRoot(id: String, body: String, latestId: String, latestSender: String, latestAt: ULong) =
-            conversationItem(id, "\$$id", body, content = TimelineItemContent.MsgLike(MsgLikeContent(
+        fun threadRoot(id: String, body: String, latestId: String, latestSender: String, latestAt: ULong,
+            sender: String = "@sam:example.org") =
+            conversationItem(id, "\$$id", body, sender = sender, editable = sender == "@me:example.org",
+                content = TimelineItemContent.MsgLike(MsgLikeContent(
                 MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent(body, null)), body, false, null)),
                 null, null,
                 object : ThreadSummary(NoHandle) {
@@ -1806,19 +1808,24 @@ class MatrixConversationTest {
             threadRoot("t2", "Own latest reply", "\$r2", "@me:example.org", 2_000u),
             threadRoot("t3", "Privately read", "\$r3", "@sam:example.org", 2_000u),
             threadRoot("t4", "Same-ms unread", "\$r4-new", "@sam:example.org", 2_000u),
+            threadRoot("t5", "Someone else's thread", "\$r5", "@sam:example.org", 2_000u),
+            threadRoot("t6", "Your thread", "\$r6", "@sam:example.org", 2_000u, sender = "@me:example.org"),
         ))
         val room = ConversationRoom(timeline)
         // Unresolvable unthreaded receipt with huge client time must NOT clear any unread thread.
         room.receipts[ReceiptType.READ to ReceiptThread.Unthreaded] = UserReceipt("\$missing", Receipt(9_999u))
         room.receipts[ReceiptType.READ_PRIVATE to ReceiptThread.Thread("\$t3")] = UserReceipt("\$r3", Receipt(2_000u))
         room.receipts[ReceiptType.READ to ReceiptThread.Thread("\$t4")] = UserReceipt("\$r4-old", Receipt(2_000u))
+        // Reading a thread joins it, as in the Threads list; $t5 was never opened.
+        room.receipts[ReceiptType.READ to ReceiptThread.Thread("\$t1")] = UserReceipt("\$r1-old", Receipt(1_000u))
+        room.eventTimestamps["\$r1-old"] = 1_000u
         room.eventTimestamps["\$r3"] = 2_000u
         room.eventTimestamps["\$r4-old"] = 2_000u
 
         val conversation = MatrixConversation(backgroundScope, room)
         try {
             val loaded = withContext(Dispatchers.Default) {
-                withTimeout(2_000) { conversation.state.first { it.unreadThreadRoots == setOf("\$t1", "\$t4") } }
+                withTimeout(2_000) { conversation.state.first { it.unreadThreadRoots == setOf("\$t1", "\$t4", "\$t6") } }
             }
             val byId = loaded.rows.messages.associateBy { it.eventId }
             assertEquals(true, byId.getValue("\$t1").shownThread?.unread)
@@ -1831,7 +1838,7 @@ class MatrixConversationTest {
                 withTimeout(2_000) { conversation.state.first { "\$t1" !in it.unreadThreadRoots } }
             }
             assertEquals(false, afterOne.rows.messages.single { it.eventId == "\$t1" }.shownThread?.unread)
-            assertEquals(setOf("\$t4"), afterOne.unreadThreadRoots)
+            assertEquals(setOf("\$t4", "\$t6"), afterOne.unreadThreadRoots)
 
             val snapshot = conversation.snapshotThreads()
             // A newer reply arriving on `$t4` after the snapshot must keep its unread dot when the snapshot applies.
@@ -1845,7 +1852,10 @@ class MatrixConversationTest {
             }
             conversation.markAllLocalThreadsRead(snapshot)
             conversation.markLocalThreadRead("\$t4", "\$r4-old", 2_000L)
-            assertEquals("Newer reply after snapshot stays unread", setOf("\$t4"), conversation.state.value.unreadThreadRoots)
+            val afterSnapshot = withContext(Dispatchers.Default) {
+                withTimeout(2_000) { conversation.state.first { "\$t6" !in it.unreadThreadRoots } }
+            }
+            assertEquals("Newer reply after snapshot stays unread", setOf("\$t4"), afterSnapshot.unreadThreadRoots)
 
             val freshSnapshot = conversation.snapshotThreads()
             conversation.markAllLocalThreadsRead(freshSnapshot)
