@@ -582,6 +582,9 @@ final class MessageBodyRenderer: @unchecked Sendable {
         pattern: #"<!--.*?(?:-->|\z)|<(/?)([a-z][^\s/<>]*)(?:"[^"]*"|'[^']*'|[^<>"'])*+>?"#,
         options: [.caseInsensitive, .dotMatchesLineSeparators])
 
+    /// Names the part of a table a div is. Never the same in two runs of the app, so a sender can't write it.
+    private static let partAttribute = "data-part-" + UUID().uuidString.lowercased()
+
     /// Tidy lifts text that sits between a table's cells above the table. A table with such text goes in as divs, each
     /// naming the part it is, so everything stays in the order it was written.
     private static func withTextBetweenCells(_ html: String) -> String {
@@ -610,19 +613,35 @@ final class MessageBodyRenderer: @unchecked Sendable {
                 if table.hasText { renamed += table.names }
             }
         }
+        // Text after the last tag, in a table that is never closed.
+        if let table = open.indices.last, !open[table].inCell,
+            !source.substring(from: cursor).allSatisfy(\.isWhitespace)
+        {
+            open[table].hasText = true
+        }
         for table in open where table.hasText { renamed += table.names }
         let result = NSMutableString(string: html)
         for name in renamed.sorted(by: { $0.location > $1.location }) {
             let closes = source.character(at: name.location - 1) == 0x2F
             let part = source.substring(with: name).lowercased()
-            result.replaceCharacters(in: name, with: closes ? "div" : #"div data-slatrix-part="\#(part)""#)
+            result.replaceCharacters(in: name, with: closes ? "div" : #"div \#(partAttribute)="\#(part)""#)
         }
         return result as String
     }
 
     private static func name(of element: XMLElement) -> String {
-        element.attribute(forName: "data-slatrix-part")?.stringValue
+        element.attribute(forName: partAttribute)?.stringValue
             ?? (element.localName ?? element.name ?? "").lowercased()
+    }
+
+    /// A paragraph that opens a table's cell stays on its row's line.
+    private static func opensCell(_ element: XMLElement) -> Bool {
+        guard ["p", "div"].contains(name(of: element)), let cell = element.parent as? XMLElement,
+            ["td", "th"].contains(name(of: cell))
+        else { return false }
+        guard let before = element.previousSibling else { return true }
+        return before.previousSibling == nil && before.kind == .text
+            && before.stringValue?.allSatisfy(\.isWhitespace) == true
     }
 
     private static func elements(in node: XMLNode?) -> [XMLElement] {
@@ -719,11 +738,13 @@ final class MessageBodyRenderer: @unchecked Sendable {
         if element.attribute(forName: "data-mx-maths") != nil || name == "math" { throw ParseFailure.unsupported }
         // A table that shows as text is a line per row.
         if name == "td" || name == "th", context.block.cell == nil,
-            sequence(first: element as XMLNode, next: \.previousSibling).dropFirst().contains(where: {
-                $0 is XMLElement
-            })
+            let previous = sequence(first: element as XMLNode, next: \.previousSibling).dropFirst()
+                .first(where: { $0 is XMLElement })
         {
-            builder.trimEnd(spacesOnly: true)
+            // The end of the last cell's paragraph doesn't end the row. The line break before empty cells does.
+            let endsParagraph = elements(in: previous).last.map { ["p", "div"].contains(Self.name(of: $0)) } == true
+            builder.trimEnd(
+                spacesOnly: !endsParagraph || previous.stringValue?.allSatisfy(\.isWhitespace) != false)
             try builder.append(" · ", context: Context(block: context.block), literal: true)
         }
         if element.attribute(forName: "data-mx-spoiler") != nil {
@@ -759,6 +780,14 @@ final class MessageBodyRenderer: @unchecked Sendable {
         case "a":
             next.link = element.attribute(forName: "href").flatMap { safeLink($0.stringValue ?? "") }
             if let id = mentionedUser(next.link) {
+                // The label is read as text, so a spoiler in it has to be found here.
+                if (try? element.nodes(forXPath: ".//*[@data-mx-spoiler]").isEmpty) != true {
+                    builder.containsSpoilers = true
+                    if !revealSpoilers {
+                        try builder.append("[Spoiler hidden]", context: context)
+                        return
+                    }
+                }
                 next.mention = id
                 let name = (element.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let shown = name.isEmpty || name == id ? MatrixID.localpart(id) : String(name.drop { $0 == "@" })
@@ -817,7 +846,7 @@ final class MessageBodyRenderer: @unchecked Sendable {
         }
         let block = ["p", "div", "pre", "blockquote", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "tr"].contains(
             name)
-        if block { try builder.newline(endsParagraph: name == "p") }
+        if block, !opensCell(element) { try builder.newline(endsParagraph: name == "p") }
         // A header row says it's one by how the table draws it.
         if ["h1", "h2", "h3", "h4", "h5", "h6"].contains(name) || name == "th" && context.block.cell?.header != true {
             next.style.insert(.bold)

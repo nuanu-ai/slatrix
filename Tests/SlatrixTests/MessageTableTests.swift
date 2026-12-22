@@ -81,6 +81,15 @@ struct MessageTableTests {
         if case .table = last { #expect(limit.table) } else { #expect(!limit.table) }
     }
 
+    @Test("A sender can't name an element as part of a table")
+    func forgedPart() {
+        func shown(_ html: String) -> String {
+            MessageBodyRenderer().render(body: "plain body", formattedBody: html).plainText
+        }
+        #expect(shown("<p>a <span data-slatrix-part=\"header\">b</span></p>") == "a b")
+        #expect(shown("<p>a <button data-slatrix-part=\"b\">hidden</button></p>") == "a")
+    }
+
     @Test("A body of nothing but broken tags is read in a moment", arguments: ["<!--", "<a ", "<a \"", "<tr ", "<tr>"])
     func brokenTags(tag: String) {
         let html = "<table>" + String(repeating: tag, count: 60_000 / tag.count)
@@ -91,13 +100,17 @@ struct MessageTableTests {
 
     @Test("Columns are as wide as they'd like, then the widest give way, then words break, and then the table scrolls")
     func columnWidths() {
-        let columns = TableColumns(wide: [60, 300, 200], narrow: [60, 150, 90], longestWord: 120)
+        let columns = TableColumns(
+            wide: [60, 300, 200], narrow: [60, 150, 90], numeric: [false, false, false], longestWord: 120)
         #expect(columns.widths(room: 560) == [60, 300, 200])
         #expect(columns.widths(room: 520) == [60, 260, 200])
         #expect(columns.widths(room: 400) == [60, 170, 170])
         #expect(columns.widths(room: 300) == [60, 150, 90])
         #expect(columns.widths(room: 280) == [60, 120, 100])
         #expect(columns.widths(room: 269) == [60, 300, 200])
+        let numbers = TableColumns(wide: [200, 150], narrow: [180, 150], numeric: [false, true], longestWord: 120)
+        #expect(numbers.widths(room: 270) == [120, 150])
+        #expect(numbers.widths(room: 260) == [200, 150])
     }
 
     @Test("A table opens for editing, or pastes, as lines that keep its cells apart when they're sent")

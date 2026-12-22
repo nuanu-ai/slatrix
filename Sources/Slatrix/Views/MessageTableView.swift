@@ -49,12 +49,15 @@ struct TableColumns {
     var wide: [CGFloat]
     /// As narrow as each can be with its words, and numbers, whole.
     var narrow: [CGFloat]
-    /// A longer word breaks if that makes the table fit.
+    /// The columns of numbers.
+    var numeric: [Bool]
+    /// A longer word breaks if that makes the table fit. A number never does.
     var longestWord: CGFloat
 
     func widths(room: CGFloat) -> [CGFloat] {
         guard wide.reduce(0, +) > room else { return wide }
-        for least in [narrow, narrow.map { min($0, longestWord) }] where least.reduce(0, +) <= room {
+        let broken = narrow.indices.map { numeric[$0] ? narrow[$0] : min(narrow[$0], longestWord) }
+        for least in [narrow, broken] where least.reduce(0, +) <= room {
             // The widest give way first.
             func upTo(_ limit: Int) -> [CGFloat] {
                 wide.indices.map { min(wide[$0], max(least[$0], CGFloat(limit))) }
@@ -175,8 +178,10 @@ struct TableColumns {
         guard wide.reduce(0, +) > room else { return wide }
         let least = narrow ?? wide.indices.map { table.numeric[$0] ? wide[$0] : min(wide[$0], longestWord(in: $0)) }
         narrow = least
-        return TableColumns(wide: wide, narrow: least, longestWord: Metrics(zoom: look.zoom)(120).rounded())
-            .widths(room: room)
+        return TableColumns(
+            wide: wide, narrow: least, numeric: table.numeric, longestWord: Metrics(zoom: look.zoom)(120).rounded()
+        )
+        .widths(room: room)
     }
 
     /// The widest of a column's words, going by its few longest and how each starts: measuring them all would take as

@@ -66,6 +66,15 @@ struct MessageBodyRendererTests {
         }
     }
 
+    @Test("A spoiler in a mention's label can be shown, and hidden again")
+    func spoilerInMention() {
+        let html = "<a href=\"https://matrix.to/#/@anna:example.org\"><span data-mx-spoiler>secret</span></a>"
+        let hidden = render(html)
+        let shown = render(html, reveal: true)
+        #expect(hidden.containsSpoilers && hidden.plainText == "[Spoiler hidden]")
+        #expect(shown.containsSpoilers && shown.plainText == "@secret")
+    }
+
     @Test("Entities and line breaks render as text")
     func entitiesAndBreaks() {
         let text = render("<p>Hello &amp; &nbsp; &#x1F44B;<br>next</p>").plainText

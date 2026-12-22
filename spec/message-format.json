@@ -363,6 +363,12 @@
       "runs": [{ "text": "x^2" }]
     },
     {
+      "name": "A spoiler in a mention's label stays hidden",
+      "body": "secret knows",
+      "html": "<a href=\"https://matrix.to/#/@anna:example.org\"><span data-mx-spoiler>secret</span></a> knows",
+      "runs": [{ "text": "[Spoiler hidden] knows" }]
+    },
+    {
       "name": "A spoiler stays hidden when its message falls back to the plain body",
       "body": "secret 2^3",
       "html": "<span data-mx-spoiler>secret</span> 2<sup>3</sup>",

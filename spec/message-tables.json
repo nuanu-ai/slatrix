@@ -157,6 +157,16 @@
       "shown": [{"text": "both\na · [Spoiler hidden]"}]
     },
     {
+      "name": "Text after the last row of a table that is never closed stays after it",
+      "html": "<table><tr><td>A</td><td>B</td></tr>Final text",
+      "shown": [{"text": "A · B\nFinal text"}]
+    },
+    {
+      "name": "A cell's paragraphs keep to its row in lines of text",
+      "html": "<blockquote><table><tr><td><p>a</p></td><td><p>b</p></td><td><div>c</div></td></tr><tr><td></td><td><p>d</p></td></tr></table></blockquote>",
+      "shown": [{"text": "a · b · c\n · d"}]
+    },
+    {
       "name": "A row without cells is no row",
       "html": "<table><tr><td>a</td><td>b</td></tr><tr></tr><tr><td>c</td><td>d</td></tr><tr></tr></table>",
       "shown": [{"header": null, "rows": [["a", "b"], ["c", "d"]], "numeric": [false, false]}]
