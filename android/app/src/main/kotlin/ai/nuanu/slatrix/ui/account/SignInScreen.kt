@@ -128,10 +128,12 @@ fun BrowserSignInScreen(provider: String, error: String?, onOpen: () -> Unit, on
 }
 
 @Composable
-fun RestoreSessionScreen(connecting: Boolean, error: String?, onRetry: () -> Unit, onSignInAgain: () -> Unit) {
+fun RestoreSessionScreen(connecting: Boolean, error: String?, onRetry: () -> Unit, onSignOut: () -> Unit) {
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    if (confirming) SignOutQuestion(null, { confirming = false }, onSignOut)
     AccountLayout("Restore your session", error = error) {
         AccountAction("Try again", !connecting, onRetry)
-        TextButton(onClick = onSignInAgain, enabled = !connecting, shape = MaterialTheme.shapes.small) { Text("Sign in again") }
+        TextButton(onClick = { confirming = true }, enabled = !connecting, shape = MaterialTheme.shapes.small) { Text("Sign out") }
         ConnectionIndicator(connecting, null)
     }
 }

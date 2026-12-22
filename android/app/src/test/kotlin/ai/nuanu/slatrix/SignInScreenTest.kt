@@ -25,8 +25,10 @@ import org.matrix.rustcomponents.sdk.HomeserverLoginDetails
 import org.matrix.rustcomponents.sdk.NoHandle
 import org.matrix.rustcomponents.sdk.OAuthConfiguration
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -118,7 +120,7 @@ class SignInScreenTest {
         }
     }
 
-    @Test fun signingInAgainAfterAFailedRestoreForgetsTheSavedSession() {
+    @Test fun signingOutOfASessionThatCannotRestoreAsksFirst() {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val saved = File(context.noBackupFilesDir, "session.enc").apply { writeBytes("unreadable-session-fixture".toByteArray()) }
         val scope = CoroutineScope(SupervisorJob())
@@ -128,8 +130,13 @@ class SignInScreenTest {
         compose.setContent { SlatrixApp(account, null, null, null) }
         account.restore()
 
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Sign in again").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Sign in again").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Sign out").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Sign out").performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertTrue(saved.exists()) }
+        compose.onNodeWithText("Sign out").performClick()
+        compose.onNodeWithText("Sign out?").assertExists()
+        compose.onNode(hasText("Sign out") and hasAnyAncestor(isDialog()) and hasClickAction()).performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Homeserver").fetchSemanticsNodes().isNotEmpty() }
         assertFalse(saved.exists())
         scope.cancel()

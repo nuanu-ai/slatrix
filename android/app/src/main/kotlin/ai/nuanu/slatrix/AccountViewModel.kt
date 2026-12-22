@@ -12,6 +12,7 @@ import ai.nuanu.slatrix.core.WrittenThreads
 import ai.nuanu.slatrix.push.NotificationTarget
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,6 +51,7 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
     init {
         scope.launch {
             var client: Client? = null
+            var hold: CompletableJob? = null
             try {
                 account.state.collect { state ->
                     val next = (state as? AccountState.Connected)?.client
@@ -57,7 +59,9 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
                         mutableThreads.value?.close()
                         mutableWorkspace.value?.close()
                         mutableSearch.value?.close()
+                        hold?.complete()
                         client = next
+                        hold = next?.let(account::hold)
                         if (next != null) {
                             val written = WrittenThreads.stored(application, "written-threads", state.userId)
                             val drafts = CarriedDrafts(WrittenThreads.stored(application, CarriedDrafts.THREADS, state.userId), account::claimDraft)
@@ -78,6 +82,7 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
                     mutablePeople.value?.close()
                     mutableThreads.value?.close()
                     mutableWorkspace.value?.close()
+                    hold?.complete()
                 }
             }
         }

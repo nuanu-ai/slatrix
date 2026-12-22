@@ -744,6 +744,13 @@ class MatrixRoomsTest {
         rooms.close()
     }
 
+    // capability: auth.sign-in
+    @Test fun theUnsentMessagesOfAnExpiredSessionAreCountedInEveryRoom() = runTest {
+        val client = RoomsClient(emptyList())
+        client.queued = listOf("first" to "!a:example.org", "second" to "!b:example.org")
+        assertEquals(2, unsentCount(client))
+    }
+
     // capability: composer.send
     @Test fun aMessageThatHasntGoneOutByTheTimeTheQueuesGoQuietNeedsAnotherTry() = runTest {
         val client = RoomsClient(emptyList())

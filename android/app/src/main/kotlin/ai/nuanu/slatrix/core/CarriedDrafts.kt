@@ -25,7 +25,10 @@ class CarriedDrafts(val threads: WrittenThreads,
                             ?.let { KeptDraft(id, root, it.plainText, it.htmlText) }
                     }
                 }
-            }.filter { size += it.text.length + it.html.orEmpty().length; size <= LIMIT }
+            }.filter {
+                val next = size + it.text.length + it.html.orEmpty().length
+                (next <= LIMIT).also { fits -> if (fits) size = next }
+            }
         }
     }
 }

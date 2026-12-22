@@ -82,7 +82,7 @@ class LaunchTest {
         }
 
         firstRestore.complete(Unit)
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Sign in again").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Sign out").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Try again").performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("Try again") and isNotEnabled()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Restore your session").assertExists()

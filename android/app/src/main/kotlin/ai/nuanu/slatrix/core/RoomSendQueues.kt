@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,18 @@ import org.matrix.rustcomponents.sdk.TimelineFocus
 import org.matrix.rustcomponents.sdk.TimelineListener
 import uniffi.matrix_sdk_ui.TimelineReadReceiptTracking
 
+/** How many messages wait in [client]'s send queues, which the SDK tells each new listener before it returns. */
+internal suspend fun unsentCount(client: Client): Int = withContext(Dispatchers.Default) {
+    val waiting = AtomicInteger()
+    client.subscribeToSendQueueUpdates(object : SendQueueRoomUpdateListener {
+        override fun onUpdate(roomId: String, update: RoomSendQueueUpdate) {
+            if (update is RoomSendQueueUpdate.NewLocalEvent) waiting.incrementAndGet()
+            update.destroy()
+        }
+    }).use { it.cancel() }
+    waiting.get()
+}
+
 internal class RoomSendQueues(private val client: Client, private val connection: StateFlow<ConnectionState>,
     private val foreground: StateFlow<Boolean>, private val quietMillis: Long,
     private val refusedBefore: Set<String>, private val saveRefused: (Set<String>) -> Unit) {
@@ -64,7 +77,6 @@ internal class RoomSendQueues(private val client: Client, private val connection
     private val aborting = Mutex()
     /** What the queues hold, in the order it goes out. */
     private val waiting = MutableStateFlow(emptyMap<Message, Standing>())
-    val unsentCount: Int get() = waiting.value.size
     val unsent: Flow<Boolean> = waiting.map { it.canSend() }.distinctUntilChanged()
     private val updates = MutableStateFlow(0L)
     private val listening = CompletableDeferred<Unit>()
