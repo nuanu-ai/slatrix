@@ -1903,10 +1903,12 @@ struct TimelineHostedTests {
 
     @Test("A jump to an older message lands on it at once and eases in from the newer side")
     func jumpToOlderEasesIn() async throws {
-        // Lists, whose heights the guess for a row not yet measured gets wrong.
+        // Shorter than the guess for a row not yet measured, so the rows measured to fill the screen end with it and the
+        // jump passes others.
         let messages = Self.messages(0..<200).map {
             var message = $0
-            message.formattedBody = "<ul>\(String(repeating: "<li>A point</li>", count: 6))</ul>"
+            message.body = String(repeating: "word ", count: 200)
+            message.formattedBody = "<p>Short</p>"
             return message
         }
         let harness = Harness(messages: messages, width: 760, height: 700)
