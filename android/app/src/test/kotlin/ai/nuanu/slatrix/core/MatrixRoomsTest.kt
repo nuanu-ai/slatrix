@@ -1270,9 +1270,9 @@ private class RoomsSync : SyncService(NoHandle) {
     override suspend fun start() {
         beforeStart()
         if (running.value) return
-        running.value = true
+        // Queued before a test sees the sync run, so a state the test emits next lands after it rather than being cleared by it.
         emitState(SyncServiceState.RUNNING)
-        // Only once its RUNNING is queued, so a state the test emits next lands after it rather than being cleared by it.
+        running.value = true
         started.complete(Unit)
     }
     override suspend fun stop() {
