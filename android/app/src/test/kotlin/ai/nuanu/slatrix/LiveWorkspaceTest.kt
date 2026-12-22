@@ -11,6 +11,9 @@ import ai.nuanu.slatrix.core.conversationItem
 import ai.nuanu.slatrix.push.PushNotifications
 import ai.nuanu.slatrix.ui.account.LiveConversation
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Composer
+import androidx.compose.runtime.CompositionTracer
+import androidx.compose.runtime.InternalComposeTracingApi
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -382,6 +385,32 @@ class LiveWorkspaceTest {
             .map { it.notification.extras.getString(PushNotifications.EVENT_ID) })
     }
 
+    // A message, its neighbours and all their text laid out again for one reaction is what drops frames in a busy channel.
+    @OptIn(InternalComposeTracingApi::class)
+    @Test fun aReactionRedrawsItsMessageAlone() = withChannel { channel ->
+        channel.items += (1..12).map { conversationItem("m$it", "\$m$it", "Message $it", timestamp = (READ_AT + it).toULong()) }
+        compose.setContent { SlatrixTheme { channel.Show() } }
+        channel.settle { channel.reads.isNotEmpty() }
+        compose.onNodeWithText("Message 5").assertIsDisplayed()
+
+        val drawn = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        Composer.setTracer(object : CompositionTracer {
+            override fun isTraceInProgress() = true
+            override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) { drawn += info.substringBefore(' ').substringAfterLast('.') }
+            override fun traceEventEnd() = Unit
+        })
+        try {
+            channel.change(5, conversationItem("m5", "\$m5", "Message 5", timestamp = (READ_AT + 5).toULong(),
+                reactions = listOf(Reaction("👍", listOf(ReactionSenderData("@sam:example.org", READ_AT.toULong(), null))))))
+            channel.settle { compose.onAllNodesWithText("👍", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitForIdle()
+        } finally {
+            Composer.setTracer(null)
+        }
+        assertEquals("Messages redrawn", 1, drawn.count { it == "LiveMessageRow" })
+        assertEquals("Texts styled and laid out again", 0, drawn.count { it == "PillText" })
+    }
+
     // capability: conversation.read
     @Test fun readingAMessageJumpedToClearsWhatCameNoLater() = withChannel(at = "\$old") { channel ->
         val context = ApplicationProvider.getApplicationContext<Application>()
@@ -489,6 +518,7 @@ class LiveWorkspaceTest {
         val conversation get() = workspace.selected.value?.conversation
         private val media = MatrixMedia(object : Client(NoHandle) {}, "@alex:example.org", compose.activity.cacheDir)
 
+        fun change(index: Int, item: TimelineItem) { items[index] = item; listener!!.onUpdate(listOf(TimelineDiff.Set(index.toUInt(), item))) }
         fun add(item: TimelineItem) { items += item; listener!!.onUpdate(listOf(TimelineDiff.PushBack(item))) }
 
         /** Runs the conversation's work, without letting its waits pass, until [ready]. */

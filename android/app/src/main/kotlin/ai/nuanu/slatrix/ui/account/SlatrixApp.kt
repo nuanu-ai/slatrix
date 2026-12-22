@@ -561,7 +561,10 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
     val counterpart by produceState<Person?>(null, open.room.id, people) {
         if (open.room.direct) value = people?.counterpart(open.room.id)
     }
-    val profile = { id: String -> onPerson(id, timeline.rows.firstNotNullOfOrNull { (it as? ConversationMessage)?.takeIf { row -> row.senderId == id }?.senderName }) }
+    // Every row takes these callbacks, so they stay the same as the timeline changes, or each change redraws every message.
+    val shown by rememberUpdatedState(timeline)
+    val openPerson by rememberUpdatedState(onPerson)
+    val profile = remember { { id: String -> openPerson(id, shown.rows.firstNotNullOfOrNull { (it as? ConversationMessage)?.takeIf { row -> row.senderId == id }?.senderName }) } }
     var notice by remember { mutableStateOf<String?>(null) }
     notice?.let { LaunchedEffect(it) { delay(UiMetrics.NoticeMillis); notice = null } }
     val actions = remember(rooms, open.room.id, conversation) {
@@ -602,7 +605,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 if (event != null) scope.launch { jump(target, event, main?.threadRootOf(target.id, event)) }
                 else { if (open.threadRoot != null) owner?.back(); main?.open(target) }
             }, profile, { notice = it }) {
-        fun row(root: String) = timeline.rows.firstOrNull { (it as? ConversationMessage)?.eventId == root } as? ConversationMessage
+        fun row(root: String) = shown.rows.firstOrNull { (it as? ConversationMessage)?.eventId == root } as? ConversationMessage
         LaunchedEffect(room.direct, conversation) { conversation?.setDirect(room.direct) }
         LaunchedEffect(room.unread, room.latest, room.resumeAt, conversation, open.threadRoot) {
             if (open.threadRoot == null) conversation?.refreshThreadUnread()
