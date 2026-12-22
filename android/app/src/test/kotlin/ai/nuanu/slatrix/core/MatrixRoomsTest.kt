@@ -715,6 +715,34 @@ class MatrixRoomsTest {
     }
 
     // capability: composer.send
+    @Test fun whatAnExpiredSessionCouldntSendGoesOutOnceThoughTheConnectionComesBackMeanwhile() = runTest {
+        val expired = EventSendState.SendingFailed(QueueWedgeError.ExpiredAccessToken, false)
+        val timeline = ConversationTimeline(listOf(
+            conversationItem("a", "\$old", "Fixed typo", editable = true, editState = expired),
+            conversationItem("c", "txn", "On my way", local = true, sendState = expired)))
+        val sending = CompletableDeferred<Unit>()
+        timeline.onRetry = { sending.await() }
+        val client = RoomsClient(listOf(TestRoom(roomInfo("!team:example.org", "Team")).also { it.timeline = timeline }))
+        client.queued = listOf("edit" to "!team:example.org", "txn" to "!team:example.org")
+        val connected = Channel<Unit>(Channel.UNLIMITED)
+        client.resumeSending = { connected.trySend(Unit) }
+        val sync = RoomsSync()
+        client.services.trySend(sync)
+        val rooms = MatrixRooms(backgroundScope, client)
+        assertEquals(EventOrTransactionId.EventId("\$old"), timeline.retried.receive())
+        connected.receive()
+        // Connections are taken in turn, so hearing the second one means the first has been dealt with.
+        repeat(2) {
+            sync.emitState(SyncServiceState.OFFLINE)
+            sync.emitState(SyncServiceState.RUNNING)
+            connected.receive()
+        }
+        sending.complete(Unit)
+        assertEquals(EventOrTransactionId.TransactionId("txn"), timeline.retried.receive())
+        rooms.close()
+    }
+
+    // capability: composer.send
     @Test fun whatAnExpiredSessionCouldntSendIsTriedAgainWhenItsRoomCouldntBeRead() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("c", "txn", "On my way", local = true,
             sendState = EventSendState.SendingFailed(QueueWedgeError.ExpiredAccessToken, false))))
