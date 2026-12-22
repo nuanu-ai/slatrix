@@ -1,6 +1,7 @@
 package ai.nuanu.slatrix.core
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -642,7 +643,7 @@ class MatrixRoomsTest {
     @Test fun whatStillWaitsGoesOutWhileTheAppIsHidden() = runTest {
         val client = RoomsClient(emptyList())
         client.queued = listOf("offline" to "!a:example.org")
-        client.resumeSending = { client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.SentEvent("offline", "\$sent")) }
+        client.onSend = { client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.SentEvent("offline", "\$sent")) }
         val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false))
         rooms.unsent.first { it }
 
@@ -652,18 +653,29 @@ class MatrixRoomsTest {
     }
 
     // capability: composer.send
-    @Test fun aMessageTheNetworkStillStopsWaitsForAnotherTryButOneTheServerRefusedDoesNot() = runTest {
-        for ((recoverable, finished) in listOf(true to false, false to true)) {
-            val client = RoomsClient(emptyList())
-            client.queued = listOf("offline" to "!a:example.org")
-            client.resumeSending = {
-                client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.SendError(
-                    "offline", QueueWedgeError.GenericApiError("502 Bad Gateway"), recoverable))
-            }
-            val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false), sendQuietMillis = 1)
-            assertEquals(finished, rooms.finishSending())
-            rooms.close()
+    @Test fun aMessageThatHasntGoneOutByTheTimeTheQueuesGoQuietNeedsAnotherTry() = runTest {
+        val client = RoomsClient(emptyList())
+        client.queued = listOf("stalled" to "!a:example.org")
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false), sendQuietMillis = 1)
+        assertFalse(rooms.finishSending())
+        rooms.close()
+    }
+
+    // capability: composer.send
+    @Test fun whatWaitsBehindARefusedMessageIsNoWorkUntilThatOneIsSentAgain() = runTest {
+        val client = RoomsClient(emptyList())
+        client.queued = listOf("refused" to "!a:example.org", "behind" to "!a:example.org")
+        client.onSend = {
+            client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.SendError(
+                "refused", QueueWedgeError.GenericApiError("403"), false))
         }
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false))
+        assertTrue(rooms.finishSending())
+        assertFalse(rooms.unsent.first())
+
+        client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.RetryEvent("refused"))
+        assertTrue(rooms.unsent.first())
+        rooms.close()
     }
 
     // capability: people.presence
@@ -1078,7 +1090,13 @@ private class RoomsClient(var cached: List<Room>) : Client(NoHandle) {
     }
     val sendQueuesEnabled = MutableStateFlow(false)
     var resumeSending: suspend () -> Unit = {}
-    override suspend fun enableAllSendQueues(enable: Boolean) { resumeSending(); sendQueuesEnabled.value = enable }
+    /** What the queues do once they run, after the call that woke them, as in the SDK. */
+    var onSend: () -> Unit = {}
+    override suspend fun enableAllSendQueues(enable: Boolean) {
+        resumeSending()
+        sendQueuesEnabled.value = enable
+        if (enable) CoroutineScope(Dispatchers.Default).launch { onSend() }
+    }
     var spaces: SpaceService = RoomsSpaces()
     override suspend fun spaceService(): SpaceService = spaces
     val services = Channel<SyncService>(Channel.UNLIMITED)

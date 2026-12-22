@@ -43,9 +43,9 @@ internal class RoomSendQueues(private val client: Client, private val connection
     private val mutableUndone = MutableSharedFlow<List<RefusedChange>>(extraBufferCapacity = 16)
     /** What each abort took back out of the queues: refused deletions, edits and reactions. */
     val undone: SharedFlow<List<RefusedChange>> = mutableUndone
-    /** What the queues still hold and could send, and whether its last try failed in a way that passes. */
+    /** What the queues hold, in the order it goes out, and whether the server refused it. */
     private val waiting = MutableStateFlow(emptyMap<Message, Boolean>())
-    val unsent: Flow<Boolean> = waiting.map { it.isNotEmpty() }.distinctUntilChanged()
+    val unsent: Flow<Boolean> = waiting.map { it.canSend() }.distinctUntilChanged()
     private val updates = MutableStateFlow(0L)
     private val listening = CompletableDeferred<Unit>()
     private val finishing = MutableStateFlow(0)
@@ -54,10 +54,9 @@ internal class RoomSendQueues(private val client: Client, private val connection
             try {
                 when (update) {
                     is RoomSendQueueUpdate.NewLocalEvent -> waiting.update { it + (Message(roomId, update.transactionId) to false) }
-                    is RoomSendQueueUpdate.SendError -> Message(roomId, update.transactionId).let { message ->
-                        // One that can't go waits for the person, not for another try.
-                        waiting.update { if (update.isRecoverable) it + (message to true) else it - message }
-                    }
+                    is RoomSendQueueUpdate.SendError ->
+                        waiting.update { it + (Message(roomId, update.transactionId) to !update.isRecoverable) }
+                    is RoomSendQueueUpdate.RetryEvent -> waiting.update { it + (Message(roomId, update.transactionId) to false) }
                     is RoomSendQueueUpdate.SentEvent -> waiting.update { it - Message(roomId, update.transactionId) }
                     is RoomSendQueueUpdate.CancelledLocalEvent -> waiting.update { it - Message(roomId, update.transactionId) }
                     else -> Unit
@@ -77,12 +76,18 @@ internal class RoomSendQueues(private val client: Client, private val connection
         }
     }
 
+    /** Whether anything can go out: a refused message waits for the person, and so does all its room sent after it. */
+    private fun Map<Message, Boolean>.canSend(): Boolean {
+        val held = HashSet<String>()
+        return any { (message, refused) -> if (refused) held += message.room; message.room !in held }
+    }
+
     private val online get() = finishing.value > 0 || foreground.value && connection.value == ConnectionState.Connected
     fun connected() { changes.trySend(Change.Connected) }
 
     /**
-     * Sends what's still queued while the app is hidden, when no sync says the server answers. Ends once nothing is left
-     * or the queues go quiet, and returns whether what's left needs another try.
+     * Sends what's still queued while the app is hidden, when no sync says the server answers. Ends once nothing that can
+     * go is left, or false when the queues go quiet before that.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun finish(): Boolean = withContext(Dispatchers.Default) {
@@ -90,8 +95,8 @@ internal class RoomSendQueues(private val client: Client, private val connection
         try {
             listening.await()
             client.enableAllSendQueues(true)
-            combine(waiting, updates) { left, _ -> left }.mapLatest { if (it.isNotEmpty()) delay(quietMillis) }.first()
-            waiting.value.none { (_, failed) -> failed }
+            combine(waiting, updates) { left, _ -> left }.mapLatest { if (it.canSend()) delay(quietMillis) }.first()
+            !waiting.value.canSend()
         } finally {
             finishing.update { it - 1 }
         }
