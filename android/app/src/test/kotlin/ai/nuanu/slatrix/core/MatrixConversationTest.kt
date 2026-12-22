@@ -595,8 +595,8 @@ class MatrixConversationTest {
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
         val state = conversation.state.first { it.rows.isNotEmpty() }
         assertEquals(listOf(
-            MessageReaction("👍", 2, true, listOf("@mira:example.org", "@me:example.org")),
-            MessageReaction("🎉", 1, false, listOf("@sam:example.org")),
+            MessageReaction("👍", 2, true, listOf("@mira:example.org", "@me:example.org"), 1_700_000_000_000L),
+            MessageReaction("🎉", 1, false, listOf("@sam:example.org"), 1_700_000_000_000L),
         ), state.rows.messages.single().reactions)
         assertEquals("@me:example.org", state.ownUserId)
         conversation.close()

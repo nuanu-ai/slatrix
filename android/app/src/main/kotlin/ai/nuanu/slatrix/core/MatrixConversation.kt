@@ -143,8 +143,11 @@ data class ConversationMessage(
     val runs: List<MessageRun> by lazy(LazyThreadSafetyMode.PUBLICATION) { MessageBodyRenderer.render(body, formattedBody) }
 }
 
-/** One emoji's reactions: how many, whether one is yours, and who, as user IDs in the order they reacted. */
-data class MessageReaction(val key: String, val count: Int, val mine: Boolean, val senders: List<String>)
+/**
+ * One emoji's reactions: how many, whether one is yours, who, as user IDs in the order they reacted, and when the newest
+ * from someone else came.
+ */
+data class MessageReaction(val key: String, val count: Int, val mine: Boolean, val senders: List<String>, val newestAt: Long = 0)
 
 /** The quoted parent above a reply; until it loads, or when it can't, only its event ID is known. */
 data class ReplyPreview(val eventId: String, val state: State, val senderName: String = "", val body: String = "") {
@@ -1740,7 +1743,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             readBy = event.readReceipts.keys.toList(),
             reactions = event.reactions.map { reaction ->
                 MessageReaction(reaction.key, reaction.senders.size, reaction.senders.any { it.senderId == ownUserId },
-                    reaction.senders.map { it.senderId })
+                    reaction.senders.map { it.senderId },
+                    reaction.senders.filter { it.senderId != ownUserId }.maxOfOrNull { it.timestamp.toLong() } ?: 0)
             },
             replyTo = content.inReplyTo?.let { replyPreview(it, eventId) },
             repliedToThread = content.threadRoot == null && content.inReplyTo?.let { quotesOwnWords(event.sender, content.kind, it) } == true,

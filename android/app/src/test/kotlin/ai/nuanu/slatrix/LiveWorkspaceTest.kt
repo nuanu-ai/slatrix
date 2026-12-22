@@ -365,6 +365,24 @@ class LiveWorkspaceTest {
     }
 
     // capability: conversation.read
+    @Test fun readingAMessageCoversTheReactionsShownOnIt() = withChannel { channel ->
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        for ((id, at) in listOf("\$reaction" to READ_AT + 500, "\$next" to READ_AT + 1_000)) {
+            PushNotifications(context).show("@alex:example.org", channel.room.id, id, NotificationStatus.Event(notification(id, at)))
+        }
+        // Your own is no news to you, however late.
+        channel.items[0] = conversationItem("one", "\$one", "Hello", reactions = listOf(Reaction("👍", listOf(
+            ReactionSenderData("@sam:example.org", (READ_AT + 500).toULong(), null),
+            ReactionSenderData("@alex:example.org", (READ_AT + 2_000).toULong(), null)))))
+        compose.setContent { SlatrixTheme { channel.Show() } }
+        channel.settle { channel.reads.isNotEmpty() }
+        compose.waitForIdle()
+        assertEquals(listOf("\$next"), context.getSystemService(NotificationManager::class.java).activeNotifications
+            .map { it.notification.extras.getString(PushNotifications.EVENT_ID) })
+    }
+
+    // capability: conversation.read
     @Test fun theForwardPageOverTheConversationKeepsNewMessagesUnread() = withChannel { channel ->
         compose.setContent { SlatrixTheme { channel.Show() } }
         channel.settle { channel.reads.lastOrNull() == "\$one" && PushNotifications.watched == channel.room.id to null }
@@ -413,7 +431,7 @@ class LiveWorkspaceTest {
         val reads = java.util.concurrent.CopyOnWriteArrayList<String>()
         @Volatile var online = true
         @Volatile var tried = false
-        private val items = listOfNotNull(conversationItem("one", "\$one", "Hello"),
+        val items = listOfNotNull(conversationItem("one", "\$one", "Hello"),
             conversationItem("reply", "\$reply", "Hi", timestamp = READ_AT.toULong()).takeIf { inThread }).toMutableList()
         private var listener: TimelineListener? = null
         private val timeline = object : Timeline(NoHandle) {
