@@ -499,7 +499,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 val (source, batch) = update as Update.Batch
                 if (source !== shown && source !== pending) continue
                 // asEvent blocks on the SDK, so a batch is mapped off the main thread.
-                val (rows, unread) = withContext(Dispatchers.Default) {
+                val (rows, unread) = withContext(work) {
                     quietly { room.isDirect() }?.let { direct ->
                         if (direct != lastSdkDirect) {
                             lastSdkDirect = direct
@@ -1708,7 +1708,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** What the SDK holds for the reply once its request ended, read in the update loop, between batches. */
     private suspend fun Source.asked(replyId: String, attempt: Int) {
         asking.remove(replyId)
-        val details = withContext(Dispatchers.Default) {
+        val details = withContext(work) {
             quietly { timeline.getEventTimelineItemByEventId(replyId) }?.let { (it.content as? TimelineItemContent.MsgLike)?.content?.inReplyTo?.event() }
         }
         when {
