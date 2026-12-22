@@ -773,6 +773,7 @@ class MatrixActivity(private val userId: String, scope: CoroutineScope,
                         if (merged.unread) reconcileRooms += merged.roomId
                     }
                 } else {
+                    val item = if (readEarlierLocked(item)) item.copy(unread = false) else item
                     byId[item.id] = item
                     changed = true
                     if (item.unread) reconcileRooms += item.roomId
