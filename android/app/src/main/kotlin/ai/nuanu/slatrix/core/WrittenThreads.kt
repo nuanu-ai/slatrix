@@ -21,6 +21,7 @@ class WrittenThreads(kept: String? = null, private val keep: (String) -> Unit = 
     @Synchronized fun of(roomId: String) = threads.filter { it.startsWith("$roomId ") }.map { it.substringAfter(' ') }
 
     companion object {
+        const val WRITTEN = "written-threads"
         private const val LIMIT = 2_000
 
         /** [userId]'s, in the app's own storage under [name]. */

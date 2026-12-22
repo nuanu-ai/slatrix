@@ -35,6 +35,13 @@ import org.matrix.rustcomponents.sdk.OAuthConfiguration
  */
 val MatrixMain: CoroutineDispatcher = Dispatchers.Main
 
+/** Forgets what was searched for and which threads were written in; Later and the workspace layout hold no text and stay. */
+internal fun forgetWords(context: Context) {
+    for (name in listOf(RecentSearchStore.NAME, WrittenThreads.WRITTEN, CarriedDrafts.THREADS)) {
+        context.getSharedPreferences(name, Context.MODE_PRIVATE).edit(commit = true) { clear() }
+    }
+}
+
 class AccountRuntime private constructor(application: Application) {
     private val scope = CoroutineScope(SupervisorJob() + MatrixMain)
     private val callbackScheme = "com.github.nuanu-ai.slatrix" + if (application.packageName.endsWith(".dev")) ".dev" else ""
@@ -43,9 +50,10 @@ class AccountRuntime private constructor(application: Application) {
             clientUri = "https://github.com/nuanu-ai/slatrix", logoUri = null, tosUri = null, policyUri = null,
             staticRegistrations = emptyMap()),
         listOf("media", "camera", "attachments").map { File(application.cacheDir, it) } + Outbox.directory(application),
-        clearAlerts = {
+        clearTraces = {
             application.getSystemService(NotificationManager::class.java).cancelAll()
             LaterReminders(application).sync(null, SavedList()) { "" to "" }
+            forgetWords(application)
         },
         onSignOut = { client -> PushRegistration(application).unregister(client, client.userId()) },
         readLeft = { client -> Left(CarriedDrafts.read(client, WrittenThreads.stored(application, CarriedDrafts.THREADS, client.userId())), unsentCount(client)) })

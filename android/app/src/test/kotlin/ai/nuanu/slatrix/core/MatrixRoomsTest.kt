@@ -715,6 +715,24 @@ class MatrixRoomsTest {
     }
 
     // capability: composer.send
+    @Test fun whatAnExpiredSessionCouldntSendIsTriedAgainWhenItsRoomCouldntBeRead() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("c", "txn", "On my way", local = true,
+            sendState = EventSendState.SendingFailed(QueueWedgeError.ExpiredAccessToken, false))))
+        val room = TestRoom(roomInfo("!team:example.org", "Team"))
+        val client = RoomsClient(listOf(room))
+        client.queued = listOf("txn" to "!team:example.org")
+        val sync = RoomsSync()
+        client.services.trySend(sync)
+        val rooms = MatrixRooms(backgroundScope, client)
+        room.opened.receive()
+        room.timeline = timeline
+        sync.emitState(SyncServiceState.OFFLINE)
+        sync.emitState(SyncServiceState.RUNNING)
+        assertEquals(EventOrTransactionId.TransactionId("txn"), timeline.retried.receive())
+        rooms.close()
+    }
+
+    // capability: composer.send
     @Test fun whatStillWaitsGoesOutWhileTheAppIsHidden() = runTest {
         val client = RoomsClient(emptyList())
         client.queued = listOf("offline" to "!a:example.org")
@@ -1304,7 +1322,12 @@ private class RoomsClient(var cached: List<Room>) : Client(NoHandle) {
 
 private class TestRoom(var info: RoomInfo, var latest: LatestEventValue = LatestEventValue.None) : Room(NoHandle) {
     var timeline: Timeline? = null
-    override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline = checkNotNull(timeline)
+    val opened = Channel<Unit>(Channel.UNLIMITED)
+    override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline {
+        val now = timeline
+        opened.trySend(Unit)
+        return checkNotNull(now)
+    }
     val sendQueueEnabled = MutableStateFlow(true)
     override fun isSendQueueEnabled() = sendQueueEnabled.value
     override fun enableSendQueue(enable: Boolean) { sendQueueEnabled.value = enable }
