@@ -1,5 +1,10 @@
 package ai.nuanu.slatrix.core
 
+import org.matrix.rustcomponents.sdk.TimelineConfiguration
+import org.matrix.rustcomponents.sdk.Timeline
+import org.matrix.rustcomponents.sdk.QueueWedgeError
+import org.matrix.rustcomponents.sdk.EventOrTransactionId
+import org.matrix.rustcomponents.sdk.EventSendState
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -691,6 +696,24 @@ class MatrixRoomsTest {
     }
 
     // capability: composer.send
+    @Test fun whatAnExpiredSessionCouldntSendGoesOutAfterSigningInAgain() = runTest {
+        val expired = EventSendState.SendingFailed(QueueWedgeError.ExpiredAccessToken, false)
+        val timeline = ConversationTimeline(listOf(
+            conversationItem("a", "\$old", "Fixed typo", editable = true, editState = expired),
+            conversationItem("b", "refused", "Too big", local = true,
+                sendState = EventSendState.SendingFailed(QueueWedgeError.GenericApiError("403"), false)),
+            conversationItem("c", "txn", "On my way", local = true, sendState = expired)))
+        val client = RoomsClient(listOf(TestRoom(roomInfo("!team:example.org", "Team")).also { it.timeline = timeline }))
+        client.queued = listOf("edit" to "!team:example.org", "refused" to "!team:example.org", "txn" to "!team:example.org")
+        val sync = RoomsSync()
+        client.services.trySend(sync)
+        val rooms = MatrixRooms(backgroundScope, client)
+        assertEquals(EventOrTransactionId.EventId("\$old"), timeline.retried.receive())
+        assertEquals(EventOrTransactionId.TransactionId("txn"), timeline.retried.receive())
+        rooms.close()
+    }
+
+    // capability: composer.send
     @Test fun whatStillWaitsGoesOutWhileTheAppIsHidden() = runTest {
         val client = RoomsClient(emptyList())
         client.queued = listOf("offline" to "!a:example.org")
@@ -1239,6 +1262,8 @@ private class RoomsClient(var cached: List<Room>) : Client(NoHandle) {
 }
 
 private class TestRoom(var info: RoomInfo, var latest: LatestEventValue = LatestEventValue.None) : Room(NoHandle) {
+    var timeline: Timeline? = null
+    override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline = checkNotNull(timeline)
     val sendQueueEnabled = MutableStateFlow(true)
     override fun isSendQueueEnabled() = sendQueueEnabled.value
     override fun enableSendQueue(enable: Boolean) { sendQueueEnabled.value = enable }
