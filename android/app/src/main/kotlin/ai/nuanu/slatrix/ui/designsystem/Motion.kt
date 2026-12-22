@@ -5,8 +5,11 @@ import android.content.Context
 import android.provider.Settings
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
@@ -69,6 +72,24 @@ object Motion {
     /** Smooth exit and fade spring for highlight wash fade-out, scrims, and blur settle. */
     fun <T> gentle(visibilityThreshold: T? = null): SpringSpec<T> =
         spring(dampingRatio = GentleDamping, stiffness = GentleStiffness, visibilityThreshold = visibilityThreshold)
+
+    /** The end of a long press, over which a bubble gives. */
+    const val HoldMillis = 200
+
+    /** A bubble giving under a finger held on it. */
+    fun <T> hold(): TweenSpec<T> = tween(HoldMillis)
+
+    /** A tick turning into another. */
+    fun <T> ticks(): TweenSpec<T> = tween(120)
+
+    /** A deleted message's words leaving before its bubble shrinks. */
+    fun <T> deleted(): TweenSpec<T> = tween(80)
+
+    /** A new reaction. */
+    fun <T> chip(visibilityThreshold: T? = null): SpringSpec<T> = spring(0.9f, 700f, visibilityThreshold)
+
+    /** A reaction's count rolling to the next. */
+    fun <T> roll(): TweenSpec<T> = tween(150, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))
 }
 
 /** True when Android's animator duration scale is zero (Accessibility "Remove animations" or developer setting). */
