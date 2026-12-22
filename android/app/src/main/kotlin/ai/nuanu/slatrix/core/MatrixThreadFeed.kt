@@ -1,13 +1,18 @@
 package ai.nuanu.slatrix.core
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,9 +66,12 @@ data class ThreadFeedState(val items: List<ThreadFeedItem> = emptyList(), val lo
 
 /**
  * The threads you're in across [rooms], newest activity first, as the Mac's Threads feed lists them. You're in a thread
- * you started, replied to last, or read. The feed lives as long as [scope], which closes every room's thread list.
+ * you started, wrote in, or read. The feed lives as long as [scope], which closes every room's thread list.
  */
-class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, private val userId: String, rooms: List<RoomSummary>) {
+class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, private val userId: String, rooms: List<RoomSummary>,
+    /** How long the feed waits for one room before it shows without it. */
+    private val roomMillis: Long = 5_000L, private val written: WrittenThreads = WrittenThreads(),
+    private val work: CoroutineDispatcher = Dispatchers.Default) {
     private val mutableState = MutableStateFlow(ThreadFeedState(loading = rooms.isNotEmpty()))
     val state: StateFlow<ThreadFeedState> = mutableState.asStateFlow()
     private val roomChannels = ConcurrentHashMap<String, Channel<Unit>>()
@@ -149,10 +157,10 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
     }
 
     init {
-        // Thread lists come from the server one room at a time; two at once, as on the Mac.
-        val requests = Semaphore(2)
+        // Thread lists come from the server one room at a time; sixteen at once, as on the Mac.
+        val requests = Semaphore(16)
         val updates = Channel<Update>(Channel.UNLIMITED)
-        scope.launch(Dispatchers.Default) {
+        scope.launch(work) {
             coroutineScope {
                 for (summary in rooms) launch { follow(summary, requests) { items, done -> updates.trySend(Update(summary.id, items, done)) } }
                 val byRoom = mutableMapOf<String, List<ThreadFeedItem>>()
@@ -181,7 +189,8 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
         var service: ThreadListService? = null
         var handle: TaskHandle? = null
         var changes: Channel<Unit>? = null
-        var counted = false
+        val waited = AtomicBoolean(true)
+        fun first() = waited.getAndSet(false)
         try {
             room = client.getRoom(summary.id) ?: return
             val list = room.threadListService().also { service = it }
@@ -190,10 +199,23 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
             handle = list.subscribeToItemsUpdates(object : ThreadListEntriesListener {
                 override fun onUpdate(diff: List<ThreadListUpdate>) { channel.trySend(Unit) }
             })
-            runCatching { requests.withPermit { list.paginate() } }.onFailure { if (it is CancellationException) throw it }
-            publish(project(summary, room, list), true)
-            counted = true
-            for (change in channel) publish(project(summary, room, list), false)
+            coroutineScope {
+                // However long its threads or their receipts take, the feed waits for a room only so long.
+                val late = launch(start = CoroutineStart.LAZY) { delay(roomMillis); publish(null, first()) }
+                // A room that takes long gives its place to the next, and joins the feed once it answers.
+                suspend fun load(): Boolean {
+                    val page = async(start = CoroutineStart.LAZY) { quietly { list.paginate(); true } == true }
+                    return requests.withPermit { late.start(); withTimeoutOrNull(roomMillis) { page.await() } } ?: page.await()
+                }
+                var loaded = load()
+                publish(project(summary, room, list), first())
+                late.cancel()
+                for (change in channel) {
+                    // One that failed is asked again whenever the feed is refreshed.
+                    if (!loaded) loaded = load()
+                    publish(project(summary, room, list), false)
+                }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -203,7 +225,7 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
             handle?.let { runCatching { it.cancel() }; it.close() }
             service?.close()
             room?.close()
-            if (!counted) publish(null, true)
+            if (first()) publish(null, true)
         }
     }
 
@@ -211,13 +233,26 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
         val threads = list.items()
         try {
             val attempted = HashSet<String>()
+            // Once one receipt's message doesn't come, the rest aren't waited for either.
+            var answering = true
+            /** A receipt's message's own server time; the receipt's is another clock's. */
+            suspend fun timestampOf(eventId: String): Long? {
+                receiptEventTimestamps[summary.id to eventId]?.let { return it }
+                if (!answering || !attempted.add(eventId)) return null
+                var found: Long? = null
+                answering = withTimeoutOrNull(roomMillis) {
+                    found = quietly { room.loadOrFetchEvent(eventId).use { it.timestamp() } }
+                        ?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong()
+                } != null
+                return found?.also { receiptEventTimestamps[summary.id to eventId] = it }
+            }
             suspend fun resolveReceipts(thread: ReceiptThread): Pair<List<String>, List<Long>> {
                 val ids = ArrayList<String>(2)
                 val times = ArrayList<Long>(2)
                 for (type in RECEIPT_TYPES) {
                     val receipt = loadReceipt(room, type, thread) ?: continue
                     ids += receipt.eventId
-                    resolvedTimestamp(summary.id, room, receipt.eventId, attempted)?.let(times::add)
+                    timestampOf(receipt.eventId)?.let(times::add)
                 }
                 return ids to times
             }
@@ -226,7 +261,10 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
             return threads.mapNotNull { thread ->
                 val latest = thread.latestEvent
                 val (threadIds, threadTimes) = resolveReceipts(ReceiptThread.Thread(thread.rootEvent.eventId))
-                if (!thread.rootEvent.isOwn && latest?.isOwn != true && threadIds.isEmpty()) return@mapNotNull null
+                if (latest?.isOwn == true) written.add(summary.id, thread.rootEvent.eventId)
+                if (!thread.rootEvent.isOwn && threadIds.isEmpty() && !written.contains(summary.id, thread.rootEvent.eventId)) {
+                    return@mapNotNull null
+                }
                 val key = summary.id to thread.rootEvent.eventId
                 if (latest != null) latestEventIds[key] = latest.eventId
                 val unread = if (latest == null || latest.isOwn) false else {
@@ -261,17 +299,6 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
         throw cancelled
     } catch (_: Exception) {
         null
-    }
-
-    /** Resolves a receipt target event's server origin timestamp; never falls back to client receipt wall-clock time. */
-    private suspend fun resolvedTimestamp(roomId: String, room: Room, eventId: String, attempted: MutableSet<String>): Long? {
-        val cacheKey = roomId to eventId
-        receiptEventTimestamps[cacheKey]?.let { return it }
-        if (!attempted.add(eventId)) return null
-        val ts = quietly { room.loadOrFetchEvent(eventId).use { it.timestamp() } }
-            ?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong() ?: return null
-        receiptEventTimestamps[cacheKey] = ts
-        return ts
     }
 
     private companion object {

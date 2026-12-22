@@ -87,6 +87,7 @@ import androidx.compose.ui.text.withLink
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -131,7 +132,11 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     /** Opens a thread to reply in it, from a message's menu; [onOpenThread] opens one to read. */
     onReplyInThread: (rootEventId: String) -> Unit = onOpenThread,
     /** Told once a jumped-to highlighted message is decrypted and visible in the viewport. */
-    onHighlightSeen: (ConversationMessage) -> Unit = {}) {
+    onHighlightSeen: (ConversationMessage) -> Unit = {},
+    /** Told whether the reader is looking at the newest messages, where one that arrives is seen. */
+    onWatching: (Boolean) -> Unit = {},
+    /** Told once the conversation is where it opens, at a jump or the New line. */
+    onLanded: () -> Unit = {}) {
     val colors = SlatrixTheme.colors
     val context = LocalContext.current
     val list = rememberLazyListState()
@@ -160,19 +165,20 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             var back: Pair<String, Int>? = null
         }
     }
+    val landed = remember(state.highlight, state.jump) { state.landed }
     // Decided as it opens: nothing that arrives while it's open, read as it comes, adds a line.
     if (!newLine.decided && ready && state.rows.any { it is ConversationMessage && it.eventId != null && it.eventId == state.firstUnread }) {
         newLine.at = state.firstUnread
     }
     if (!newLine.decided && ready && state.rows.any { it is ConversationMessage }) {
         newLine.decided = true
-        newLine.start = newLine.at.takeIf { !isThread && state.startsAtUnread && state.highlight == null }
-        newLine.back = place?.takeIf { (id) -> newLine.start == null && state.highlight == null && state.rows.any { it.id == id } }
+        newLine.start = newLine.at.takeIf { !isThread && state.startsAtUnread && state.highlight == null && !landed }
+        newLine.back = place?.takeIf { (id) -> newLine.start == null && (state.highlight == null || landed) && state.rows.any { it.id == id } }
     }
     val line = newLine.at
     // Threads lay out top-down (`reverseLayout = false`) with root at index 0, so only jumps or restored scroll offsets
     // need an opening scroll.
-    val opensAt = state.highlight ?: newLine.start ?: newLine.back?.first
+    val opensAt = state.highlight?.takeUnless { landed } ?: newLine.start ?: newLine.back?.first
     fun opens(row: ConversationRow) = row.id == opensAt || (row as? ConversationMessage)?.eventId == opensAt
     var jumped by remember(opensAt, state.jump, newLine.decided) { mutableStateOf(opensAt == null) }
     val latest = (state.rows.lastOrNull { it is ConversationMessage && it.eventId != null } as ConversationMessage?)
@@ -184,10 +190,15 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         if (connected && !hadConnection.value) reconnects++
         hadConnection.value = connected
     }
+    // The row and its tile's pixels, saved, so the viewer stays open on the same image when the phone turns.
+    var viewing by rememberSaveable { mutableStateOf<Pair<String, Pair<Int, Int>>?>(null) }
+    // Under a picture, or with nothing live to show, the reader doesn't see what comes.
+    val covered = viewing?.let { (id) -> state.rows.any { it.id == id && (it as? ConversationMessage)?.viewable == true } } == true
+    val reading = resumed && ready && !covered && !state.failed
     val read by rememberUpdatedState(onRead)
-    LaunchedEffect(latest?.id, latest?.eventId, latest?.kind, state.ackToken, state.seekingTarget, ready, resumed, jumped, reconnects) {
+    LaunchedEffect(latest?.id, latest?.eventId, latest?.kind, state.ackToken, reading, jumped, reconnects) {
         val event = latest?.eventId ?: return@LaunchedEffect
-        if (!resumed || !jumped || !ready || state.seekingTarget) return@LaunchedEffect
+        if (!reading || !jumped) return@LaunchedEffect
         snapshotFlow {
             list.layoutInfo.visibleItemsInfo.any { item ->
                 item.key == latest.id && ReadState.seen(item.offset.toFloat(), (item.offset + item.size).toFloat(),
@@ -199,10 +210,10 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val highlightedRow = state.highlight?.let { targetId ->
         state.rows.firstOrNull { it is ConversationMessage && it.eventId == targetId } as? ConversationMessage
     }
-    LaunchedEffect(highlightedRow?.id, highlightedRow?.eventId, highlightedRow?.kind, state.jump, ready, resumed, jumped, reconnects) {
+    LaunchedEffect(highlightedRow?.id, highlightedRow?.eventId, highlightedRow?.kind, state.jump, reading, jumped, reconnects) {
         val row = highlightedRow ?: return@LaunchedEffect
         if (row.eventId == null || row.kind == MessageKind.Encrypted || row.sendState != MessageSendState.Sent) return@LaunchedEffect
-        if (!resumed || !jumped || !ready || state.seekingTarget) return@LaunchedEffect
+        if (!reading || !jumped) return@LaunchedEffect
         snapshotFlow {
             list.layoutInfo.visibleItemsInfo.any { item ->
                 item.key == row.id && ReadState.seen(item.offset.toFloat(), (item.offset + item.size).toFloat(),
@@ -233,6 +244,14 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             following = !scrolling && list.atBottom(isThread)
         }
     }
+    val showsNewest by rememberUpdatedState(reading && jumped && !state.focused)
+    val watch by rememberUpdatedState(onWatching)
+    LaunchedEffect(lifecycle) {
+        // Leaving the app stops its frames, so this ends with the lifecycle rather than with a recomposition.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try { snapshotFlow { showsNewest && following }.collect { watch(it) } } finally { watch(false) }
+        }
+    }
     LaunchedEffect(if (isThread) newest else newest?.id) {
         // Not while it opens somewhere else, which scrolls there instead; skip when already at the newest edge so
         // scrollToItem never resets LazyColumn's item animator and cancels live arrival animations.
@@ -256,6 +275,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     // A jump shows its message a third of the way up and highlights it briefly, then fades the wash out smoothly.
     var lit by remember(opensAt, state.jump) { mutableStateOf<String?>(null) }
     val highlightAlpha = remember(opensAt, state.jump) { Animatable(0f) }
+    val land by rememberUpdatedState(onLanded)
     LaunchedEffect(opensAt, state.jump, newLine.decided, isThread) {
         val target = opensAt ?: return@LaunchedEffect
         val index = snapshotFlow {
@@ -267,7 +287,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         }.first { it >= 0 }
         try {
             val listIndex = if (isThread) index + 1 else rows.size - index
-            if (state.highlight == null) {
+            if (target != state.highlight) {
                 newLine.back?.takeIf { it.first == target }?.let { (_, offset) ->
                     following = false
                     list.scrollToItem(listIndex, offset)
@@ -290,6 +310,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                             if (delta != 0) list.scrollBy(delta.toFloat())
                         }
                     }
+                    land()
                     return@LaunchedEffect
                 }
             }
@@ -305,6 +326,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 list.scrollBy(-list.layoutInfo.viewportSize.height / 3f)
             }
             jumped = true
+            land()
             lit = target
             highlightAlpha.snapTo(1f)
             delay(UiMetrics.HighlightMillis)
@@ -412,13 +434,10 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             { sheetTop = it }) { menu = null }
     }
     var reacted by remember { mutableStateOf<ConversationMessage?>(null) }
-    // The row and its tile's pixels, saved, so the viewer stays open on the same image when the phone turns.
-    var viewing by rememberSaveable { mutableStateOf<Pair<String, Pair<Int, Int>>?>(null) }
     viewing?.let { (id, tile) ->
         val viewerItems = remember(state.rows) {
             state.rows.filterIsInstance<ConversationMessage>().mapNotNull { row ->
-                val att = row.attachment?.takeIf { it.kind == MessageAttachment.Kind.Image && row.kind != MessageKind.Deleted }
-                    ?: return@mapNotNull null
+                val att = row.attachment?.takeIf { row.viewable } ?: return@mapNotNull null
                 val safeCaption = row.caption?.let { fallback ->
                     row.runs.joinToString("") { it.text }.takeIf { it.isNotBlank() } ?: fallback
                 }
@@ -888,3 +907,6 @@ internal fun typingLabel(names: List<String>) = when (names.size) {
     2 -> "${names[0]} and ${names[1]} are typing…"
     else -> "Several people are typing…"
 }
+
+/** Whether the viewer can show its picture. */
+private val ConversationMessage.viewable get() = attachment?.kind == MessageAttachment.Kind.Image && kind != MessageKind.Deleted
