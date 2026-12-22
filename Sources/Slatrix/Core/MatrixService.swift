@@ -322,6 +322,9 @@ enum SendWaitStatus: Hashable {
         self == .waitingToReconnect || self == .blockedByEarlierFailure
     }
 
+    /// A change to a message already sent.
+    var isChange: Bool { self == .savingEdit || self == .deleting }
+
     static func resolve(
         pendingSend: Bool, sendFailure: MessageSendFailure?, pendingChange: ChatMessage.PendingChange?,
         waitingToReconnect: Bool, blockedByEarlierFailure: Bool

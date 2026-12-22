@@ -1575,6 +1575,70 @@ struct Snapshots {
             await settledImage(hosting), "reaction-tooltip-\(long ? "long-" : "")\(Int(zoom * 100))-\(theme.rawValue)")
     }
 
+    @Test(
+        "Message rows: line, paragraph and message gaps, marks, code, sends and the hover band",
+        arguments: MessageDensity.allCases, [(1, Theme.light), (1, .dark), (1.1, .light), (1.1, .dark)])
+    func messageRows(density: MessageDensity, look: (zoom: Double, theme: Theme)) async throws {
+        let defaults = try #require(UserDefaults(suiteName: "snapshot-rows"))
+        defer { defaults.removePersistentDomain(forName: "snapshot-rows") }
+        let appearance = AppearanceStore(defaults: defaults)
+        appearance.density = density
+        let comfortable = density == .comfortable
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func message(_ sender: String, _ body: String, html: String? = nil, at time: Date) -> ChatMessage {
+            ChatMessage(
+                id: body, roomID: "!room:example.org", senderID: "@\(sender.lowercased()):example.org",
+                senderName: sender, body: body, formattedBody: html, timestamp: time)
+        }
+        var sending = message("Maya", "On my way, sent just now", at: Date())
+        sending.sendState = "sending"
+        let pills =
+            "Set <code>RETRIES</code>, <code>DELAY</code> and <code>LIMIT</code> to <code>1</code>, then ask "
+            + "<a href=\"https://matrix.to/#/@alice:example.org\">Alice</a> "
+            + "<a href=\"https://matrix.to/#/@me:example.org\">Maya</a> to run <code>deploy --region eu --dry-run</code>"
+        var edited = message("Sam", "--", html: pills, at: start)
+        edited.isEdited = true
+        let paragraphs = """
+            Invoices for March are generated on the new pipeline and match the old totals to the cent, line by line.
+            The dashboard reads from the new tables.
+
+            What's left is the tax export and the dunning emails.
+            """
+        let blocks =
+            "<p>Two paragraphs from a bot.</p><p>The second one, then a list:</p><ul><li>First item</li>"
+            + "<li>Second item</li></ul><h3>Heading</h3><p>Text under it.</p>"
+        let (window, hosting) = try themedWindow(
+            VStack(spacing: 0) {
+                MessageRow(message: message("Julia", paragraphs, at: start), isSaved: true, isPinned: true)
+                MessageRow(message: message("Julia", "A second message.", at: start), grouped: comfortable)
+                MessageRow(
+                    message: message("Julia", "A third one, saved and pinned.", at: start), grouped: comfortable,
+                    isSaved: true, isPinned: true)
+                MessageRow(message: message("Sam", "-", html: blocks, at: start), hovered: true)
+                MessageRow(
+                    message: edited, grouped: comfortable, isSaved: true,
+                    hovered: true)
+                MessageRow(
+                    message: message(
+                        "Alex", "---", html: "<pre><code>timeout: 300s\ncp build-2026-11-18.log /tmp</code></pre>",
+                        at: start))
+                MessageRow(
+                    message: message(
+                        "Alex", "----",
+                        html:
+                            "<pre><code class=\"language-swift\">let delay = 300 // seconds\nlet name = v2</code></pre>",
+                        at: start), grouped: comfortable)
+                MessageRow(message: sending, own: true)
+                MessageRow(message: message("Maya", "Already there.", at: start), grouped: comfortable, own: true)
+            }
+            .environment(\.mentions, MentionContext(me: "@me:example.org"))
+            .environment(\.metrics, Metrics(zoom: look.zoom)).frame(width: 620 * look.zoom),
+            theme: look.theme, appearance: appearance)
+        defer { window.close() }
+        try write(
+            await settledImage(hosting), "rows-\(density)-\(Int(look.zoom * 100))-\(look.theme.rawValue)")
+    }
+
     @Test("The New line over the first unread message", arguments: Theme.allCases)
     func newLine(theme: Theme) async throws {
         let appearance = AppearanceStore()
