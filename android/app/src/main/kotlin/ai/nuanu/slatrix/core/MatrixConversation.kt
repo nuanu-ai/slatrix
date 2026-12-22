@@ -248,6 +248,8 @@ internal fun opening(root: ConversationMessage?, error: String? = null, openedWi
         replies = ThreadRepliesLine.count(false, emptyList(), root?.thread?.replies, openedWith), preview = rows.isNotEmpty())
 }
 private const val NOTICE_MILLIS = 4_000L
+/** Waits before a read receipt the network lost goes out again. */
+private val READ_RETRY_MILLIS = listOf(1_000L, 5_000L, 25_000L)
 private val RECEIPT_TYPES = listOf(ReceiptType.READ, ReceiptType.READ_PRIVATE)
 /** Requests in a row for one reply's parent before its quote says it is unavailable. */
 private const val QUOTE_ATTEMPTS = 2
@@ -313,6 +315,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private var lastRead: Pair<String, Int>? = null
     /** Marked unread on this visit, so reading stops; guarded by [readLock]. */
     private var heldUnread = false
+    /** How often the reader marked it unread; a read that was waiting for the network then no longer counts. */
+    private var unreadMarks = 0
     /** True after [clearVisit] already reset per-visit read state, so a warm [revisit] doesn't double-send a receipt. */
     @Volatile private var visitCleared = false
     /** The timeline on screen; it and [pending] change only on [operations], which runs on one thread. */
@@ -1155,39 +1159,46 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     suspend fun markRead(eventId: String): Boolean {
         if (!lifetime.isActive) return false
-        val task = operations.async {
-            readLock.withLock {
-                try {
-                    val timeline = timeline()
-                    // Drain already-queued SDK diffs so a newly arrived undecrypted message isn't marked read prematurely.
-                    caughtUp()
-                    val token = mutableState.value.ackToken
-                    if (heldUnread || !isLatestRemote(eventId)) return@withLock false
-                    if (lastRead == eventId to token) return@withLock true
-                    // On the timeline's latest event, not the message: the SDK never points a receipt at your own
-                    // message, so after one the server would still count what others added to it, a reaction say, as
-                    // unread. A thread's timeline sends this for the thread; the channel's marker and unread flag stay.
-                    timeline.markAsRead(ReceiptType.READ)
-                    currentCoroutineContext().ensureActive()
-                    if (!isLatestRemote(eventId)) return@withLock false
-                    if (threadRoot != null) { lastRead = eventId to token; return@withLock true }
-                    timeline.sendReadReceipt(ReceiptType.FULLY_READ, eventId)
-                    currentCoroutineContext().ensureActive()
-                    if (!isLatestRemote(eventId)) return@withLock false
-                    room.setUnreadFlag(false)
-                    currentCoroutineContext().ensureActive()
-                    if (!isLatestRemote(eventId)) return@withLock false
-                    lastRead = eventId to token
-                    true
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // The next visible message sends it again.
-                    false
-                }
+        // Goes on without its caller, so leaving the conversation doesn't leave what was read unread.
+        return operations.async {
+            val marks = unreadMarks
+            for (wait in READ_RETRY_MILLIS) {
+                sendRead(eventId, marks)?.let { return@async it }
+                delay(wait)
             }
+            sendRead(eventId, marks) ?: false
+        }.await()
+    }
+
+    /** Null when the network lost it; [marks] is [unreadMarks] when the message was seen. */
+    private suspend fun sendRead(eventId: String, marks: Int): Boolean? = readLock.withLock {
+        try {
+            val timeline = timeline()
+            // Drain already-queued SDK diffs so a newly arrived undecrypted message isn't marked read prematurely.
+            caughtUp()
+            val token = mutableState.value.ackToken
+            if (heldUnread || marks != unreadMarks || !isLatestRemote(eventId)) return@withLock false
+            if (lastRead == eventId to token) return@withLock true
+            // On the timeline's latest event, not the message: the SDK never points a receipt at your own
+            // message, so after one the server would still count what others added to it, a reaction say, as
+            // unread. A thread's timeline sends this for the thread; the channel's marker and unread flag stay.
+            timeline.markAsRead(ReceiptType.READ)
+            currentCoroutineContext().ensureActive()
+            if (!isLatestRemote(eventId)) return@withLock false
+            if (threadRoot != null) { lastRead = eventId to token; return@withLock true }
+            timeline.sendReadReceipt(ReceiptType.FULLY_READ, eventId)
+            currentCoroutineContext().ensureActive()
+            if (!isLatestRemote(eventId)) return@withLock false
+            room.setUnreadFlag(false)
+            currentCoroutineContext().ensureActive()
+            if (!isLatestRemote(eventId)) return@withLock false
+            lastRead = eventId to token
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
-        return try { task.await() } finally { task.cancel() }
     }
 
     /**
@@ -1273,7 +1284,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         if (!lifetime.isActive) return false
         val task = operations.async {
             // After any read already under way, so that read can't clear the flag.
-            val marked = readLock.withLock { (quietly { room.setUnreadFlag(true) } != null).also { heldUnread = it } }
+            val marked = readLock.withLock { unreadMarks++; (quietly { room.setUnreadFlag(true) } != null).also { heldUnread = it } }
             if (!marked) operations.launch { announce("Couldn’t mark this conversation unread.") }
             marked
         }
@@ -1326,7 +1337,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 }
             }
         }
-        return try { task.await() } finally { task.cancel() }
+        return task.await()
     }
 
     private enum class TargetedReceiptDecision { Send, AlreadyCovered, UnknownOrder }

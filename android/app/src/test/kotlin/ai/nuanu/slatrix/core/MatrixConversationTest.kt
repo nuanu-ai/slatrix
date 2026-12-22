@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -80,17 +81,55 @@ class MatrixConversationTest {
         conversation.close()
     }
 
-    @Test fun aFailedReadReceiptStaysQuietAndALaterReadRetries() = runTest {
+    @Test fun aReadReceiptTheNetworkLostGoesOutLaterByItself() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val room = ConversationRoom(timeline)
+        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
         conversation.state.first { it.rows.messages.isNotEmpty() }
         timeline.receiptFailure = IllegalStateException("Offline")
 
-        assertFalse(conversation.markRead("\$one"))
-        assertNull(conversation.state.value.error)
+        val read = async { conversation.markRead("\$one") }
+        runCurrent()
+        assertNull("It stays quiet", conversation.state.value.error)
         timeline.receiptFailure = null
-        assertTrue(conversation.markRead("\$one"))
-        assertEquals(ReceiptType.READ to "\$one", timeline.receipts.receive())
+        assertTrue(read.await())
+        assertFalse(room.markedUnread)
+        conversation.close()
+    }
+
+    // capability: conversation.read
+    @Test fun leavingTheConversationDoesNotCallBackItsReadReceipt() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
+        val room = ConversationRoom(timeline)
+        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
+        conversation.state.first { it.rows.messages.isNotEmpty() }
+        val sending = CompletableDeferred<Unit>().also { timeline.receiptSending = it }
+
+        val screen = launch { conversation.markRead("\$one") }
+        runCurrent()
+        screen.cancel()
+        sending.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(room.markedUnread)
+        conversation.close()
+    }
+
+    // capability: conversation.mark-unread
+    @Test fun markingUnreadDropsAReadThatStillWaitsForTheNetwork() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
+        val room = ConversationRoom(timeline)
+        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
+        conversation.state.first { it.rows.messages.isNotEmpty() }
+        timeline.receiptFailure = IllegalStateException("Offline")
+        launch { conversation.markRead("\$one") }
+        runCurrent()
+
+        assertTrue(conversation.markUnread())
+        // Marking unread leaves the conversation, which ends the visit's hold.
+        conversation.clearVisit()
+        timeline.receiptFailure = null
+        advanceUntilIdle()
+        assertTrue(room.markedUnread)
         conversation.close()
     }
 
@@ -2275,6 +2314,8 @@ private class ConversationTimeline(private val cached: List<TimelineItem>) : Tim
         return try { page.await() } finally { pageCancelled.complete(Unit) }
     }
     var receiptFailure: Exception? = null
+    /** Holds a receipt on its way until it completes. */
+    var receiptSending: CompletableDeferred<Unit>? = null
     override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) {
         receiptFailure?.let { throw it }
         receipts.send(receiptType to eventId)
@@ -2284,6 +2325,7 @@ private class ConversationTimeline(private val cached: List<TimelineItem>) : Tim
     var unshownLatest: String? = null
     override suspend fun markAsRead(receiptType: ReceiptType) {
         receiptFailure?.let { throw it }
+        receiptSending?.await()
         receipts.send(receiptType to checkNotNull(unshownLatest ?: held.lastOrNull { it != null }))
     }
     private fun eventIdOf(item: TimelineItem) = (item.asEvent()?.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId
