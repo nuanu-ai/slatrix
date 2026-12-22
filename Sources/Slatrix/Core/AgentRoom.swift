@@ -8,6 +8,15 @@ struct AgentMessage: Codable, Sendable {
 }
 
 enum AgentRoom {
+    /// Whether an invitation could get past a failed join. A server that isn't in the room says it doesn't know it.
+    static func needsInvitation(_ error: Error) -> Bool {
+        guard case .MatrixApi(let kind, _, _, _)? = error as? ClientError else { return false }
+        switch kind {
+        case .forbidden, .notFound, .unknown: return true
+        default: return false
+        }
+    }
+
     static func read(_ room: Room, limit: Int) async throws -> [AgentMessage] {
         guard limit > 0 else { return [] }
         let configuration = TimelineConfiguration(

@@ -196,7 +196,7 @@ struct AccountTests {
         client.joinGate.release()
         await #expect(throws: (any Error).self) { try await adding.value }
         #expect(channel.invited.isEmpty && accounts.access(for: bot).permissions.isEmpty)
-        #expect(accounts.changing.values.allSatisfy(\.isEmpty))
+        #expect(accounts.changing.values.allSatisfy { $0.isEmpty })
     }
 
     // capability: agents.access

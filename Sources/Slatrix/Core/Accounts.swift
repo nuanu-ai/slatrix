@@ -448,15 +448,6 @@ extension Accounts {
         }
     }
 
-    /// Whether the server turned a join down, as it does without an invitation. One wouldn't help with anything else.
-    private static func isRefusal(_ error: Error) -> Bool {
-        guard case .MatrixApi(let kind, _, _, _)? = error as? ClientError else { return false }
-        switch kind {
-        case .limitExceeded, .unknownToken: return false
-        default: return true
-        }
-    }
-
     /// Brings the agent into a channel it isn't in yet: it joins if it may, and otherwise the open account invites it.
     func setPermission(_ permission: AgentPermission, for service: MatrixService, in roomID: String) async throws {
         let changed = MatrixServiceError.request("Channel access changed. Check the account and try again.")
@@ -470,10 +461,12 @@ extension Accounts {
             guard let id = service.user?.id, channelsToAdd(for: service).contains(where: { $0.id == roomID }) else {
                 throw changed
             }
-            do { _ = try await service.joinRoom(roomID) } catch  where Self.isRefusal(error) {
+            do { _ = try await service.joinRoom(roomID) } catch {
+                guard AgentRoom.needsInvitation(error) else { throw error }
                 // Another person can sign in to the window meanwhile.
                 guard owner.notificationSessionID == session else { throw changed }
                 try await owner.invite(userID: id, roomID: roomID)
+                guard service.agentStoreID == store else { throw changed }
                 _ = try await service.joinRoom(roomID)
             }
         }

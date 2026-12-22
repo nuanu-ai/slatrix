@@ -280,7 +280,11 @@ struct AccountSettings<CurrentActions: View>: View {
     }
 
     @ViewBuilder private func invitations(_ service: MatrixService) -> some View {
-        let invitations = service.rooms.filter { $0.membership == "invite" && !$0.isDirect }
+        // A channel listed below is joined by choosing its permission.
+        let listed = Set(accounts.access(for: service).enabled ? accounts.channelsToAdd(for: service).map(\.id) : [])
+        let invitations = service.rooms.filter {
+            $0.membership == "invite" && !$0.isDirect && !listed.contains($0.id)
+        }
         if !invitations.isEmpty {
             VStack(alignment: .leading, spacing: m.sp8) {
                 Text("Invitations").font(m.font(.body, .semibold))
