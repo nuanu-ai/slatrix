@@ -2,6 +2,7 @@ package ai.nuanu.slatrix
 
 import ai.nuanu.slatrix.core.MessageAttachment
 import ai.nuanu.slatrix.ui.account.LocalPictures
+import ai.nuanu.slatrix.ui.account.PictureKey
 import ai.nuanu.slatrix.ui.account.PictureLoadState
 import ai.nuanu.slatrix.ui.account.SessionPictures
 import ai.nuanu.slatrix.ui.account.picture
@@ -15,12 +16,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -117,6 +120,38 @@ class PictureTest {
         compose.waitForIdle()
         assertEquals("Also in a tile of its own", 1, displayed())
         assertEquals("Without a frame between", emptyList<Int>(), bare)
+    }
+
+    // capability: message.image
+    @Test fun aMovingPictureStopsOnceAnimationsAreOffThoughItsStillDoesNotLoad() {
+        val gif = java.util.Base64.getDecoder().decode("R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7")
+        val moves = mutableStateOf(true)
+        var state = PictureLoadState()
+        compose.setContent {
+            CompositionLocalProvider(LocalPictures provides remember { SessionPictures() }) {
+                state = pictureState(attachment.copy(name = "wave.gif", mimeType = "image/gif"), 16, 16, false, moves.value) { _, _, _, _ ->
+                    if (moves.value) gif else error("offline")
+                }
+            }
+        }
+        compose.waitUntil { state.settled }
+        assertTrue("It moves to begin with", state.animated != null)
+        compose.runOnIdle { moves.value = false }
+        compose.waitUntil { state.settled && !moves.value }
+        compose.waitForIdle()
+        assertEquals(null, state.animated)
+    }
+
+    // capability: message.image
+    @Test fun aPictureSeenAgainStandsInOnceItsOtherSizeIsDropped() {
+        val pictures = SessionPictures()
+        fun size(side: Int) = PictureKey("photo" to null, side, side, full = false, playable = false)
+        val small = ImageBitmap(16, 16)
+        pictures.keep(size(16), small)
+        pictures.keep(size(32), ImageBitmap(32, 32))
+        pictures.kept(size(16))
+        pictures.trimToSize(16 * 16 * 4)
+        assertSame(small, pictures.standIn("photo" to null))
     }
 
     private fun changedSource(thumbnail: Boolean) {

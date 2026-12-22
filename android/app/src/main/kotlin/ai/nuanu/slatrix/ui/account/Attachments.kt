@@ -212,13 +212,15 @@ typealias PictureLoader = suspend (MessageAttachment, width: Int, height: Int, f
 
 /** Shared across conversations only within the connected client. */
 internal class SessionPictures : LruCache<PictureKey, ImageBitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
-    /** The size each picture was last kept at. */
+    /** The size each picture was last seen at, so the last to be dropped. */
     private val sizes = ConcurrentHashMap<Pair<String, String?>, PictureKey>()
 
     fun keep(key: PictureKey, picture: ImageBitmap) {
         if (!key.full) sizes[key.source] = key
         put(key, picture)
     }
+
+    fun kept(key: PictureKey): ImageBitmap? = get(key)?.also { if (!key.full) sizes[key.source] = key }
 
     /** The picture at another size, to show until the one asked for loads. */
     fun standIn(source: Pair<String, String?>): ImageBitmap? = sizes[source]?.let(::get)
@@ -263,7 +265,7 @@ internal fun pictureState(
         attachment.mimeType?.equals("image/gif", ignoreCase = true) == true ||
         attachment.mimeType?.equals("image/webp", ignoreCase = true) == true)
     val cacheKey = PictureKey(source, width, height, full, maybeAnimated)
-    fun kept() = pictures[cacheKey]?.let { PictureLoadState(bitmap = it, settled = true) }
+    fun kept() = pictures.kept(cacheKey)?.let { PictureLoadState(bitmap = it, settled = true) }
     fun standIn() = if (full) null else pictures.standIn(source)?.let { PictureLoadState(bitmap = it) }
     return key(pictures) {
         val state by produceState(
@@ -274,7 +276,7 @@ internal fun pictureState(
                 value = source to it
                 return@produceState
             }
-            val shown = value?.takeIf { it.first == source }?.second ?: standIn()
+            val shown = value?.takeIf { it.first == source && (maybeAnimated || it.second.animated == null) }?.second ?: standIn()
             value = shown?.let { source to it }
             val result = try {
                 load(attachment, width, height, full)?.let { bytes ->
