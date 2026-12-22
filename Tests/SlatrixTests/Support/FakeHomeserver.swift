@@ -34,6 +34,7 @@ final class FakeHomeserver: @unchecked Sendable {
     private var sent: [String: String] = [:]
     /// Accounts whose registration this server has seen, answered or not.
     private var registrations: [String] = []
+    private func attempts(_ username: String) -> Int { registrations.count { $0 == username } }
     private var deviceKeys: [String: Any]?
     private var identityPassword: String?
     /// The password that authorized the account's cross-signing keys; nil until the server has them.
@@ -134,10 +135,12 @@ final class FakeHomeserver: @unchecked Sendable {
         {
             registrations.append(username)
             switch username {
-            // The server took "lost" but its answer went missing; it never took the first "interrupted".
+            // The server took "lost" but its answer went missing. It never took the first "interrupted", and took the
+            // first "late" only by the time of the second.
             case "lost",
-                "interrupted" where registrations.filter({ $0 == username }).count == 1:
+                "interrupted" where attempts(username) == 1, "late" where attempts(username) == 1:
                 return (502, [:])
+            case "late": return (400, ["errcode": "M_USER_IN_USE"])
             case "refused": return (400, ["errcode": "M_UNKNOWN", "error": "Refused"])
             case "waiting", "waiting2": return (403, ["errcode": "ORG.MATRIX.MSC3866_USER_AWAITING_APPROVAL"])
             case "taken": return (400, ["errcode": "M_USER_IN_USE"])
@@ -155,10 +158,10 @@ final class FakeHomeserver: @unchecked Sendable {
             let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
             let identifier = body?["identifier"] as? [String: String]
             let user = identifier?["user"] ?? ""
-            if user == "interrupted", registrations.filter({ $0 == user }).count < 2 {
+            if ["interrupted", "late"].contains(user), attempts(user) < 2 {
                 return (403, ["errcode": "M_FORBIDDEN", "error": "No such account"])
             }
-            let id = ["waiting", "lost", "interrupted"].contains(user) ? "@\(user):localhost" : "@me:localhost"
+            let id = ["waiting", "lost", "interrupted", "late"].contains(user) ? "@\(user):localhost" : "@me:localhost"
             return (200, ["access_token": "test", "user_id": id, "device_id": "TEST"])
         }
         if method == "POST", path.hasSuffix("/logout") { return (200, [:]) }

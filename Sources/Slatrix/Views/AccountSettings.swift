@@ -16,6 +16,7 @@ struct AccountSettings<CurrentActions: View>: View {
     @State private var pendingID: UUID?
     @State private var copiedRequest: String?
     @State private var forgetting: SavedAgent?
+    @State private var confirming: SavedAgent?
     @State private var joining: String?
     @State private var joinByAddress = false
 
@@ -120,6 +121,15 @@ struct AccountSettings<CurrentActions: View>: View {
                         matrix: selected, kind: .join, onCreated: { _, _, _ in }, onClose: { joinByAddress = false })
                 }
             }
+            .modal(item: $confirming) { agent in
+                let warning = accounts.signInWarning(for: agent)
+                ConfirmModal(
+                    title: warning?.title ?? "", message: warning?.message ?? "", action: warning?.action ?? "",
+                    onConfirm: {
+                        confirming = nil
+                        resume(agent)
+                    }, onCancel: { confirming = nil })
+            }
             .modal(item: $forgetting) { agent in
                 ConfirmModal(
                     title: "Forget the password for \(agent.registrationAddress)?",
@@ -134,6 +144,8 @@ struct AccountSettings<CurrentActions: View>: View {
                     }, onCancel: { forgetting = nil })
             }
     }
+
+    private func resume(_ agent: SavedAgent) { run { try await accounts.resumeAgent(agent.id) } }
 
     private func run(_ operation: @escaping @MainActor () async throws -> MatrixService?) {
         error = nil
@@ -198,7 +210,7 @@ struct AccountSettings<CurrentActions: View>: View {
     private func status(_ agent: SavedAgent) -> String {
         switch agent.phase {
         case .approval: "Awaiting approval"
-        case .unconfirmed: "Not created yet"
+        case .unconfirmed: "Registration unconfirmed"
         case .registered: "Finish account setup"
         case .configured: "Signed out"
         }
@@ -223,8 +235,7 @@ struct AccountSettings<CurrentActions: View>: View {
         case .approval:
             Text("Ask your admin to approve this account and invite it to the workspace.")
             copyRequest(agent.approvalRequest)
-        case .unconfirmed:
-            Text("The server didn’t answer. Try again to finish creating this agent.")
+        case .unconfirmed: EmptyView()
         case .configured:
             Text("Sign in with the saved password. You can enable agent access after signing in.")
         case .registered:
@@ -234,7 +245,9 @@ struct AccountSettings<CurrentActions: View>: View {
         HStack(spacing: m.sp12) {
             Spacer()
             DelayedProgress(active: accounts.creatingAgent).frame(width: m.sp16)
-            Button(resumeTitle(agent)) { run { try await accounts.resumeAgent(agent.id) } }.buttonStyle(.primary)
+            Button(resumeTitle(agent)) {
+                if accounts.signInWarning(for: agent) == nil { resume(agent) } else { confirming = agent }
+            }.buttonStyle(.primary)
         }
     }
 

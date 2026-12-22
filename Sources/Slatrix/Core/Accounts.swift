@@ -22,10 +22,12 @@ import Observation
         }
     }
 
-    /// The open account's window has its own way to sign in again, and warns first when unsent messages would go.
-    private func needsSignIn(_ service: MatrixService) -> Bool {
-        service.sessionExpired && service !== current && service.queuedSendCount == 0
-            && service.failedSendRoomIDs.isEmpty
+    /// The open account's window has its own way to sign in again.
+    private func needsSignIn(_ service: MatrixService) -> Bool { service.sessionExpired && service !== current }
+
+    /// What signing in again would clear from an agent's expired session.
+    func signInWarning(for agent: SavedAgent) -> SignOutWarning? {
+        services.first { $0.credentials.slot == agent.slot }?.expiredSessionWarning
     }
 
     func isAgent(_ service: MatrixService) -> Bool {
@@ -113,10 +115,10 @@ import Observation
             userID: userID, phase: .unconfirmed)
         // Commit before the POST. A lost response can still mean the account exists.
         try updateAgent(agent)
-        return try await register(agent)
+        return try await register(agent, retry: false)
     }
 
-    private func register(_ saved: SavedAgent) async throws -> MatrixService? {
+    private func register(_ saved: SavedAgent, retry: Bool) async throws -> MatrixService? {
         var agent = saved
         let result: AgentRegistration.Result
         do {
@@ -124,7 +126,7 @@ import Observation
                 homeserver: agent.form.server(),
                 username: agent.form.username, password: agent.password)
         } catch {
-            throw MatrixServiceError.request("The server didn’t answer. Try again to finish creating the agent.")
+            throw MatrixServiceError.request("Couldn’t confirm registration. Check your connection and try again.")
         }
         switch result {
         case .awaitingApproval:
@@ -132,7 +134,8 @@ import Observation
             try updateAgent(agent)
             return nil
         case .rejected(let message):
-            try updateAgent(agent, remove: true)
+            // The first request can still go through after a retry's sign-in failed, and then only this password fits.
+            if !retry { try updateAgent(agent, remove: true) }
             throw MatrixServiceError.request(message)
         case .registered(let id):
             agent.userID = id
@@ -154,7 +157,7 @@ import Observation
         do { return try await connect(agent) } catch let error as MatrixServiceError {
             guard var agent = savedAgents.first(where: { $0.id == id }) else { throw error }
             switch error {
-            case .wrongPassword: return try await register(agent)
+            case .wrongPassword: return try await register(agent, retry: true)
             case .awaitingApproval:
                 agent.phase = .approval
                 try updateAgent(agent)
@@ -172,28 +175,17 @@ import Observation
             agent.slot = UUID().uuidString
             try updateAgent(agent)
         }
-        // A session that ended or never opened can't be revived, so it makes way for a new one.
-        if let stale = services.first(where: {
-            $0.credentials.slot == agent.slot && ($0.user == nil || needsSignIn($0))
-        }) {
-            if stale.sessionExpired { try await stale.logoutLocally() }
-            services.removeAll { $0 === stale }
+        let existing = services.first { $0.credentials.slot == agent.slot }
+        let service = existing ?? MatrixService(credentials: credentials.scoped(to: agent.slot), storeRoots: roots)
+        if needsSignIn(service) { try await service.logoutLocally() }
+        if service.user == nil, try service.credentials.load() != nil { await service.restore() }
+        // A saved session that still doesn't open is replaced once the password works.
+        if service.user == nil {
+            try await service.login(
+                homeserver: agent.form.homeserver, username: agent.form.username, password: agent.password,
+                acceptUser: agent.accepts)
         }
-        let service: MatrixService
-        if let existing = services.first(where: { $0.credentials.slot == agent.slot }) {
-            service = existing
-        } else {
-            let credentials = self.credentials.scoped(to: agent.slot)
-            service = MatrixService(credentials: credentials, storeRoots: roots)
-            if try credentials.load() != nil {
-                await service.restore()
-            } else {
-                try await service.login(
-                    homeserver: agent.form.homeserver, username: agent.form.username,
-                    password: agent.password, acceptUser: agent.accepts)
-            }
-            if service.user != nil { services.append(service) }
-        }
+        if existing == nil { services.append(service) }
         guard let user = service.user, agent.accepts(user.id), let storeID = service.agentStoreID else {
             throw MatrixServiceError.request("Couldn’t restore the agent. Try again.")
         }
@@ -260,9 +252,16 @@ import Observation
     }
 
     func signedOut(_ service: MatrixService, signingInAgain: Bool = false) {
-        guard service === current, service.status == .signedOut, !service.sessionCleanupPending,
-            let other = services.first(where: { $0 !== service && $0.user != nil })
-        else { return }
+        guard service === current, service.status == .signedOut, !service.sessionCleanupPending else { return }
+        // Only Slatrix knows an agent's password, so its sign-in form can't be left to the person.
+        if signingInAgain, let agent = pendingAgents.first(where: { $0.slot == service.credentials.slot }) {
+            Task {
+                do { _ = try await resumeAgent(agent.id) } catch {
+                    service.errorMessage = MatrixService.safeError(error)
+                }
+            }
+        }
+        guard let other = services.first(where: { $0 !== service && $0.user != nil }) else { return }
         if signingInAgain { previous = other } else { select(other) }
     }
 

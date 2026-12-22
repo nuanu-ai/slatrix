@@ -872,12 +872,7 @@ struct RootView: View {
                     onCancel: logoutRecovery.cancel)
             }
             .modal(isPresented: $logoutConfirmation) {
-                let expiredWarning =
-                    matrix.sessionExpired
-                    ? SignOutWarning.forExpiredSession(
-                        queuedCount: matrix.queuedSendCount, hasFailedSends: !matrix.failedSendRoomIDs.isEmpty,
-                        isSoftLogout: matrix.sessionExpiredIsSoftLogout)
-                    : nil
+                let expiredWarning = matrix.expiredSessionWarning
                 ConfirmModal(
                     title: expiredWarning?.title ?? "Sign out of Slatrix?",
                     message: expiredWarning?.message
@@ -3132,10 +3127,7 @@ struct RootView: View {
         if matrix.isPreview {
             leavePreview()
         } else if matrix.sessionExpired {
-            if SignOutWarning.forExpiredSession(
-                queuedCount: matrix.queuedSendCount, hasFailedSends: !matrix.failedSendRoomIDs.isEmpty,
-                isSoftLogout: matrix.sessionExpiredIsSoftLogout) != nil
-            {
+            if matrix.expiredSessionWarning != nil {
                 logoutConfirmation = true
             } else {
                 beginLogout()

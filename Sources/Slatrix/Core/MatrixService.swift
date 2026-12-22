@@ -1107,6 +1107,12 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     private(set) var canRetryConnection = false
     private(set) var sessionExpired = false
     private(set) var sessionExpiredIsSoftLogout = false
+    var expiredSessionWarning: SignOutWarning? {
+        guard sessionExpired else { return nil }
+        return SignOutWarning.forExpiredSession(
+            queuedCount: queuedSendCount, hasFailedSends: !failedSendRoomIDs.isEmpty,
+            isSoftLogout: sessionExpiredIsSoftLogout)
+    }
     /// Increments each time sync transitions back to `.running`, so views can retry failed reads and gates.
     private(set) var reconnectCount = 0
     private var clientDelegateHandle: TaskHandle?
@@ -2047,7 +2053,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
 
     func restore() async {
-        guard status == .signedOut, canChangeAuthentication else { return }
+        guard user == nil, status == .signedOut || status == .error, canChangeAuthentication else { return }
         authOperation = .signingIn
         defer { authOperation = nil }
         let account = sessionGeneration
@@ -6434,11 +6440,14 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             return nil
         }
     }
+    @ObservationIgnored private var signingDevice = false
     /// Signs this device with the account's own identity, replacing one whose keys are gone. Element exchanges
     /// encrypted messages only with signed devices. For an account that has no other device to vouch for this one.
     func signDevice(password: String) async throws {
-        guard let id = user?.id else { throw MatrixServiceError.signedOut }
+        guard !signingDevice, let id = user?.id else { return }
         let encryption = try requireClient().encryption()
+        signingDevice = true
+        defer { signingDevice = false }
         // Startup reads the saved device first; asking sooner would reset an identity that is already good.
         await encryption.waitForE2eeInitializationTasks()
         guard encryption.verificationState() == .unverified, let reset = try await encryption.resetIdentity()

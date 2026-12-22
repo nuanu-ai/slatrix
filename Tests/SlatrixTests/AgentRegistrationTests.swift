@@ -59,8 +59,8 @@ import Testing
     }
 
     @Test(
-        "After a lost reply the password is kept, and trying again finishes whether or not the server made the account",
-        arguments: ["lost", "interrupted"])
+        "After a lost reply the password is kept, and trying again finishes whenever the server made the account",
+        arguments: ["lost", "interrupted", "late"])
     func lostReply(username: String) async throws {
         let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
         let root = try TemporaryDirectory()
@@ -75,6 +75,10 @@ import Testing
         let stored = try #require(credentials.agents().first)
         let preserved = stored.password == pending.password && !stored.password.isEmpty
         #expect(preserved)
+        // The lost request can go through between the retry's sign-in and its registration, which is then refused.
+        if username == "late" {
+            await #expect(throws: (any Error).self) { try await accounts.resumeAgent(pending.id) }
+        }
         let agent = try #require(try await accounts.resumeAgent(pending.id))
         #expect(agent.user?.id == "@\(username):localhost")
         #expect(accounts.pendingAgents.isEmpty)
@@ -104,8 +108,10 @@ import Testing
         #expect(try credentials.agents().isEmpty)
     }
 
-    @Test("An agent that failed to open at launch signs in once the cause is gone")
-    func failedRestore() async throws {
+    @Test(
+        "An agent that failed to open at launch can sign in, whether or not its session opens now",
+        arguments: [false, true])
+    func failedRestore(opens: Bool) async throws {
         let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
         let root = try TemporaryDirectory()
         let credentials = SecureSessionStore(file: root.path("sessions"))
@@ -129,11 +135,13 @@ import Testing
         let restarted = Accounts(credentials: credentials, roots: roots)
         await restarted.restore()
         let pending = try #require(restarted.pendingAgents.first)
-        await #expect(throws: (any Error).self) { try await restarted.resumeAgent(pending.id) }
-        try FileManager.default.removeItem(at: folder)
-        try FileManager.default.moveItem(at: aside, to: folder)
+        if opens {
+            try FileManager.default.removeItem(at: folder)
+            try FileManager.default.moveItem(at: aside, to: folder)
+        }
         let returned = try #require(try await restarted.resumeAgent(pending.id))
         #expect(returned.user?.id == "@me:localhost")
+        #expect((returned.agentStoreID == folder.lastPathComponent) == opens)
         #expect(restarted.pendingAgents.isEmpty)
         for service in restarted.services { await service.stopForChecks() }
     }
@@ -150,8 +158,9 @@ import Testing
         let created = try await accounts.createAgent(
             AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude", alias: "claude-agent"))
         let agent = try #require(created)
-        agent.expireSessionForChecks()
+        agent.expireSessionForChecks(isSoftLogout: true)
         let pending = try #require(accounts.pendingAgents.first)
+        #expect(accounts.signInWarning(for: pending) != nil)
         #expect(
             accounts.settingsAccounts.contains {
                 if case .pending(let row) = $0.account { return row.id == pending.id }
@@ -163,6 +172,26 @@ import Testing
         #expect(accounts.activeAlias(for: returned) == nil)
         #expect(accounts.current === owner)
         await returned.stopForChecks()
+    }
+
+    @Test("Signing in again to an agent open in the window uses its saved password")
+    func expiredCurrentAgent() async throws {
+        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
+        let root = try TemporaryDirectory()
+        let accounts = Accounts(
+            credentials: SecureSessionStore(file: root.path("sessions")),
+            roots: [root.path("data"), root.path("cache")])
+        accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
+        let created = try await accounts.createAgent(
+            AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude", alias: "claude-agent"))
+        let agent = try #require(created)
+        accounts.select(agent)
+        agent.expireSessionForChecks()
+        try await agent.logout()
+        accounts.signedOut(agent, signingInAgain: true)
+        #expect(await eventually { accounts.current.user?.id == "@me:localhost" && accounts.pendingAgents.isEmpty })
+        #expect(accounts.current === agent && !agent.sessionExpired)
+        await agent.stopForChecks()
     }
 
     @Test("A new agent signs its own device, so people on Element can exchange encrypted messages with it")
