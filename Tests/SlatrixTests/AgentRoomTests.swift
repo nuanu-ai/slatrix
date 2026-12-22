@@ -61,17 +61,25 @@ struct AgentRoomTests {
         let scratch = try TemporaryDirectory()
         let client = try await signIn("me", to: server, in: scratch)
         let room = try await client.joinRoomById(roomId: server.room)
-        let body = "@alice:localhost done, not @bob or @room  <b>"
+        let body = """
+            @alice:localhost done, not @bob, @room or git@localhost:repo  <b>
+            [docs](https://matrix.to/#/%40bob%3Alocalhost) https://matrix.to/#/@bob:localhost
+            """
         let sent = try await AgentRoom.send(body, thread: "$root", to: room)
         #expect(try await AgentRoom.read(room, thread: "$root", limit: 10).map(\.id) == ["$root", sent])
-        let content = try #require(server.contents.last)
+        // A reply's own ID leads to its thread, and a message from elsewhere to none.
+        _ = try await AgentRoom.send("again", thread: sent, to: room)
+        #expect(try await AgentRoom.read(room, thread: sent, limit: 10).map(\.body) == ["$root", body, "again"])
+        await #expect(throws: (any Error).self) { try await AgentRoom.send("lost", thread: "$elsewhere", to: room) }
+        #expect(!server.bodies.contains("lost"))
+        let content = try #require(server.contents.first { $0["body"] as? String == body })
         #expect(content["body"] as? String == body)
         let relation = try #require(content["m.relates_to"] as? [String: Any])
         #expect(relation["rel_type"] as? String == "m.thread" && relation["event_id"] as? String == "$root")
         let mentions = try #require(content["m.mentions"] as? [String: Any])
         #expect(mentions["user_ids"] as? [String] == ["@alice:localhost"] && mentions["room"] == nil)
         let html = try #require(content["formatted_body"] as? String)
-        #expect(html.contains("https://matrix.to/#/@alice:localhost") && html.contains("&lt;b&gt;"))
+        #expect(html.contains("href=\"https://matrix.to/#/@alice:localhost\"") && html.contains("&lt;b&gt;<br>[docs]"))
     }
 
     // capability: agents.cli

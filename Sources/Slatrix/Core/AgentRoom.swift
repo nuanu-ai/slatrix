@@ -24,13 +24,14 @@ struct AgentMessage: Codable, Sendable {
 enum AgentRoom {
     static func read(_ room: Room, thread: String? = nil, limit: Int) async throws -> [AgentMessage] {
         guard limit > 0 else { return [] }
-        let configuration = TimelineConfiguration(
-            focus: thread.map { .thread(rootEventId: $0) } ?? .live(hideThreadedEvents: false), filter: .all,
-            internalIdPrefix: nil,
-            dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false)
-        let timeline = try await room.timelineWithConfiguration(configuration: configuration)
-        // A new subscription starts with a snapshot. The old subscription may still be delivering the page's diffs.
-        func snapshot() async -> [AgentMessage] {
+        let root = if let thread { try await threadRoot(thread, in: room) } else { String?.none }
+        func open() async throws -> Timeline {
+            try await room.timelineWithConfiguration(
+                configuration: TimelineConfiguration(
+                    focus: root.map { .thread(rootEventId: $0) } ?? .live(hideThreadedEvents: false), filter: .all,
+                    internalIdPrefix: nil, dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false))
+        }
+        func messages(in timeline: Timeline) async -> [AgentMessage] {
             let collector = TimelineCollector()
             let handle = await timeline.addListener(listener: collector)
             defer { handle.cancel() }
@@ -43,34 +44,49 @@ enum AgentRoom {
         }
 
         let pageSize = UInt16(min(max(limit, 20), 100))
-        var messages = await snapshot()
+        var timeline = try await open()
+        var found = await messages(in: timeline)
         // Bound work when a busy channel contains mostly membership changes.
         var reachedStart = false
         for _ in 0..<20 {
-            guard messages.count < limit, !reachedStart else { break }
+            guard found.count < limit, !reachedStart else { break }
             try Task.checkCancellation()
             reachedStart = try await timeline.paginateBackwards(numEvents: pageSize)
-            messages = await snapshot()
+            // A page reaches the timeline that asked for it a moment later. A new one starts with it.
+            timeline = try await open()
+            found = await messages(in: timeline)
         }
         try Task.checkCancellation()
-        guard reachedStart || messages.count >= limit else {
+        guard reachedStart || found.count >= limit else {
             throw MatrixServiceError.request("History incomplete. Try a smaller limit.")
         }
-        return Array(messages.suffix(limit))
+        return Array(found.suffix(limit))
+    }
+
+    /// The thread a message is in or can start. Matrix ignores a reply to another channel's message and shows it on
+    /// its own, so the message has to be here.
+    private static func threadRoot(_ id: String, in room: Room) async throws -> String {
+        guard let event = try? await room.loadOrFetchEvent(eventId: id) else {
+            throw MatrixServiceError.request("Couldn’t find that thread in this channel.")
+        }
+        return event.threadRootEventId() ?? id
     }
 
     static func send(_ text: String, thread: String? = nil, to room: Room) async throws -> String {
+        let root = if let thread { try await threadRoot(thread, in: room) } else { String?.none }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
-        let content = String(decoding: try encoder.encode(Content(text, thread: thread)), as: UTF8.self)
+        let content = String(decoding: try encoder.encode(Content(text, thread: root)), as: UTF8.self)
         do {
             return try await room.sendRaw(eventType: "m.room.message", content: content)
         } catch {
             // Only these say the server turned the message down. After anything else it may still have arrived.
             if case .MatrixApi(let kind, _, _, _)? = error as? ClientError {
                 switch kind {
-                case .forbidden, .tooLarge, .limitExceeded, .unknownToken:
-                    throw MatrixServiceError.request(await MatrixService.safeError(error))
+                case .forbidden: throw MatrixServiceError.request("Not sent. This account can’t post here.")
+                case .tooLarge: throw MatrixServiceError.request("Not sent. The message is too long.")
+                case .limitExceeded:
+                    throw MatrixServiceError.request("Not sent. Too many messages at once. Try again in a moment.")
                 default: break
                 }
             }
@@ -112,14 +128,25 @@ enum AgentRoom {
             case relation = "m.relates_to"
         }
 
+        /// Not the end of an address like `git@host:path`, nor part of a link.
+        private static let people = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_/])" + MatrixID.userPattern)
+
         /// The text goes out as written; only the people it names in full are linked and notified.
         init(_ text: String, thread: String?) {
-            let message = ComposerFormat.message(draft: ComposerFormat.draft(plain: text))
             body = text
-            mentions = Mentions(userIDs: message.mentions.filter(MatrixID.isUser))
-            if !mentions.userIDs.isEmpty {
+            var markup = ComposerFormat.escape(text)
+            var people: Set<String> = []
+            let range = NSRange(markup.startIndex..., in: markup)
+            for match in (Self.people?.matches(in: markup, range: range) ?? []).reversed() {
+                guard let range = Range(match.range, in: markup) else { continue }
+                let id = String(markup[range])
+                people.insert(id)
+                markup.replaceSubrange(range, with: "<a href=\"\(MatrixID.permalink(id))\">\(id)</a>")
+            }
+            mentions = Mentions(userIDs: people.sorted())
+            if !people.isEmpty {
                 format = "org.matrix.custom.html"
-                html = message.html
+                html = markup.replacingOccurrences(of: "\n", with: "<br>")
             }
             relation = thread.map { Relation(root: $0, reply: Reply(id: $0)) }
         }
