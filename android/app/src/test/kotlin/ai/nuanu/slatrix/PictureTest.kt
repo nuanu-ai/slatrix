@@ -2,13 +2,18 @@ package ai.nuanu.slatrix
 
 import ai.nuanu.slatrix.core.MessageAttachment
 import ai.nuanu.slatrix.ui.account.LocalPictures
+import ai.nuanu.slatrix.ui.account.PictureLoadState
 import ai.nuanu.slatrix.ui.account.SessionPictures
 import ai.nuanu.slatrix.ui.account.picture
+import ai.nuanu.slatrix.ui.account.pictureState
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -16,6 +21,7 @@ import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,6 +71,53 @@ class PictureTest {
 
     // capability: message.image
     @Test fun aNewThumbnailCannotReuseTheOldPreview() = changedSource(true)
+
+    // capability: message.image
+    @Test fun aStillPictureInAFormatThatCanMoveIsKeptForItsReturn() {
+        val shown = mutableStateOf(true)
+        var first: PictureLoadState? = null
+        val webp = attachment.copy(name = "photo.webp", mimeType = "image/webp")
+        compose.setContent {
+            CompositionLocalProvider(LocalPictures provides remember { SessionPictures() }) {
+                if (shown.value) {
+                    val state = pictureState(webp, 16, 16, false, allowAnimation = true) { _, _, _, _ -> png() }
+                    SideEffect { if (first == null) first = state }
+                    state.bitmap?.let { Image(it, "Private picture") }
+                }
+            }
+        }
+        compose.waitUntil { displayed() == 1 }
+        compose.runOnIdle { shown.value = false }
+        compose.waitForIdle()
+        first = null
+        compose.runOnIdle { shown.value = true }
+        compose.waitForIdle()
+        assertTrue("There at its first frame, with nothing to load", first?.bitmap != null && first?.settled == true)
+    }
+
+    // capability: message.image
+    @Test fun aPictureStaysWhenItsTileChangesSizeAndTheNewSizeDoesNotLoad() {
+        val size = mutableIntStateOf(16)
+        val moved = mutableStateOf(false)
+        val bare = mutableListOf<Int>()
+        compose.setContent {
+            CompositionLocalProvider(LocalPictures provides remember { SessionPictures() }) {
+                key(moved.value) {
+                    val image = picture(attachment, size.intValue, size.intValue, false) { _, width, _, _ -> if (width == 16) png() else error("offline") }
+                    SideEffect { if (size.intValue != 16 && image == null) bare += size.intValue }
+                    image?.let { Image(it, "Private picture") }
+                }
+            }
+        }
+        compose.waitUntil { displayed() == 1 }
+        compose.runOnIdle { size.intValue = 32 }
+        compose.waitForIdle()
+        assertEquals("Still shown once the new size failed", 1, displayed())
+        compose.runOnIdle { size.intValue = 48; moved.value = true }
+        compose.waitForIdle()
+        assertEquals("Also in a tile of its own", 1, displayed())
+        assertEquals("Without a frame between", emptyList<Int>(), bare)
+    }
 
     private fun changedSource(thumbnail: Boolean) {
         val current = mutableStateOf(if (thumbnail) attachment.copy(thumbnail = Source("first")) else attachment)

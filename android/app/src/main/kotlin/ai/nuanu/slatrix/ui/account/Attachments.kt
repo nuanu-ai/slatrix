@@ -98,6 +98,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -211,9 +212,25 @@ typealias PictureLoader = suspend (MessageAttachment, width: Int, height: Int, f
 
 /** Shared across conversations only within the connected client. */
 internal class SessionPictures : LruCache<PictureKey, ImageBitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
+    /** The size each picture was last kept at. */
+    private val sizes = ConcurrentHashMap<Pair<String, String?>, PictureKey>()
+
+    fun keep(key: PictureKey, picture: ImageBitmap) {
+        if (!key.full) sizes[key.source] = key
+        put(key, picture)
+    }
+
+    /** The picture at another size, to show until the one asked for loads. */
+    fun standIn(source: Pair<String, String?>): ImageBitmap? = sizes[source]?.let(::get)
+
     override fun sizeOf(key: PictureKey, value: ImageBitmap) = value.width * value.height * 4
+
+    override fun entryRemoved(evicted: Boolean, key: PictureKey, oldValue: ImageBitmap, newValue: ImageBitmap?) {
+        if (newValue == null) sizes.remove(key.source, key)
+    }
 }
-internal data class PictureKey(val source: Pair<String, String?>, val width: Int, val height: Int, val full: Boolean)
+/** [playable] asked for the animation if there is one, so what is kept under it is known to be a still picture. */
+internal data class PictureKey(val source: Pair<String, String?>, val width: Int, val height: Int, val full: Boolean, val playable: Boolean)
 internal val LocalPictures = staticCompositionLocalOf<SessionPictures?> { null }
 
 internal data class PictureLoadState(
@@ -245,21 +262,20 @@ internal fun pictureState(
     val maybeAnimated = allowAnimation && (attachment.animated ||
         attachment.mimeType?.equals("image/gif", ignoreCase = true) == true ||
         attachment.mimeType?.equals("image/webp", ignoreCase = true) == true)
-    val cacheKey = PictureKey(source, width, height, full)
+    val cacheKey = PictureKey(source, width, height, full, maybeAnimated)
+    fun kept() = pictures[cacheKey]?.let { PictureLoadState(bitmap = it, settled = true) }
+    fun standIn() = if (full) null else pictures.standIn(source)?.let { PictureLoadState(bitmap = it) }
     return key(pictures) {
         val state by produceState(
-            if (!maybeAnimated) pictures[cacheKey]?.let { source to PictureLoadState(bitmap = it, settled = true) } else null,
+            (kept() ?: standIn())?.let { source to it },
             cacheKey,
-            maybeAnimated,
         ) {
-            if (!maybeAnimated) {
-                val cached = pictures[cacheKey]
-                if (cached != null) {
-                    value = source to PictureLoadState(bitmap = cached, settled = true)
-                    return@produceState
-                }
+            kept()?.let {
+                value = source to it
+                return@produceState
             }
-            value = value?.takeIf { it.first == source }
+            val shown = value?.takeIf { it.first == source }?.second ?: standIn()
+            value = shown?.let { source to it }
             val result = try {
                 load(attachment, width, height, full)?.let { bytes ->
                     withContext(Dispatchers.Default) {
@@ -273,8 +289,9 @@ internal fun pictureState(
             } catch (_: Exception) {
                 PictureLoadState(settled = true)
             }
-            result.bitmap?.let { pictures.put(cacheKey, it) }
-            value = source to result
+            result.bitmap?.let { pictures.keep(cacheKey, it) }
+            // What is on screen stays when another size of it doesn't load.
+            value = source to if (shown != null && result.bitmap == null && result.animated == null) shown.copy(settled = true) else result
         }
         state?.takeIf { it.first == source }?.second ?: PictureLoadState()
     }
