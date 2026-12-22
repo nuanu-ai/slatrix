@@ -1566,6 +1566,31 @@ class MatrixConversationTest {
         conversation.close()
     }
 
+    // capability: conversation.unread-line
+    @Test fun anUnreadConversationWithoutItsReadMarkerYetHasItsNewLineForThatVisitOnly() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"), conversationItem("next", "\$next", "Unread")))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), at = "\$old", resume = true)
+        assertEquals("\$next", conversation.state.first { !it.loading }.firstUnread)
+
+        conversation.clearVisit()
+        assertNull("Read by then", conversation.state.first { it.firstUnread == null }.firstUnread)
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("later", "\$later", "Later"))))
+        assertNull(conversation.state.first { it.rows.messages.size == 3 }.firstUnread)
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aSecondJumpToTheSameMessageLandsAgain() = runTest {
+        val conversation = MatrixConversation(backgroundScope,
+            ConversationRoom(ConversationTimeline(listOf(conversationItem("one", "\$one", "Hello")))), at = "\$one")
+        assertFalse(conversation.state.first { it.highlight == "\$one" }.landed)
+        conversation.landed()
+        assertTrue(conversation.state.value.landed)
+        assertTrue(conversation.show("\$one"))
+        assertFalse(conversation.state.value.landed)
+        conversation.close()
+    }
+
     @Test fun anUnreadConversationWhoseReadMarkerIsOnAThreadReplyOpensLive() = runTest {
         // Around a thread reply the SDK shows only its thread, so the channel stays live, as on the Mac.
         val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))

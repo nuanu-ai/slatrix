@@ -287,6 +287,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     cachedRows: List<ConversationRow> = emptyList(),
     private val work: CoroutineDispatcher = Dispatchers.Default) {
     @Volatile private var target = at
+    /** The event an unread conversation opened at; it places the New line until the SDK's marker arrives, this visit only. */
+    @Volatile private var anchor = at.takeIf { resume }
     @Volatile private var openedCount = openedWith
     @Volatile private var root = root?.asThreadRoot()
     /** The root's row as the channel holds it now; while the channel holds none, the thread's own row stands. */
@@ -1212,6 +1214,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** Clears per-visit jump/unread state when parking a conversation in cache so Frame 1 of reuse never flashes it. */
     internal fun clearVisit() {
         target = null
+        forgetAnchor()
         visitCleared = true
         mutableState.update { it.copy(highlight = null, startsAtUnread = false, landed = false, seekingTarget = false) }
         operations.launch { readLock.withLock { heldUnread = false; lastRead = null } }
@@ -1223,6 +1226,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     fun revisit(root: ConversationMessage? = null, openedWith: Int? = null, listedRoot: Boolean = false) {
         target = null
+        forgetAnchor()
         val needsReset = !visitCleared
         visitCleared = false
         val nextRoot = root?.asThreadRoot()
@@ -1624,7 +1628,15 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             is ConversationMessage -> UnreadLine.Mark(shown = it.eventId, own = it.own)
             else -> UnreadLine.Mark()
         }
-    })
+    }, anchor)
+
+    private fun forgetAnchor() {
+        anchor ?: return
+        anchor = null
+        mutableState.update { it.copy(firstUnread = null) }
+        // Maps the rows again, now by the SDK's marker alone.
+        shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+    }
 
     private object ReadMarker
 
