@@ -384,18 +384,18 @@ import Observation
                     guard permission != .off else { return nil }
                     return ["id": room.id, "name": room.name, "access": permission.rawValue]
                 })
-        case .read(let name, let target, let limit):
+        case .read(let name, let target, let thread, let limit):
             let service = try account(name)
             let session = service.notificationSessionID
             let id = try destination(service, target, write: false).id
-            let messages = try await AgentRoom.read(service.agentRoom(id), limit: limit)
+            let messages = try await AgentRoom.read(service.agentRoom(id), thread: thread, limit: limit)
             guard service.notificationSessionID == session, try destination(service, id, write: false).id == id
             else { throw denied }
             return try json(messages)
-        case .send(let name, let target, let body):
+        case .send(let name, let target, let thread, let body):
             let service = try account(name)
             let id = try destination(service, target, write: true).id
-            let event = try await AgentRoom.send(body, to: service.agentRoom(id))
+            let event = try await AgentRoom.send(body, thread: thread, to: service.agentRoom(id))
             return try json(["eventID": event])
         }
     }

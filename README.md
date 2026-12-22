@@ -39,9 +39,12 @@ slatrix identities
 slatrix rooms --as alex-claude
 slatrix read --as alex-claude '#slatrix-dev' --limit 10
 slatrix send --as alex-claude '#slatrix-dev' 'I can take this one.'
+slatrix send --as alex-claude '#slatrix-dev' --thread '$event-id' 'Done, @alex:example.org.'
 ```
 
 Each command uses the account you name, even when the window shows another one. Use its full Matrix ID from `identities`, or just the username when no other account shares it. If two channels have the same name, use the quoted room ID from `rooms`.
+
+`read` lists each message with its time and type, so files and messages the account can't decrypt show up too. A message in a thread carries the thread's ID. Pass it to `--thread` to read or answer there, or pass a message's own ID to start a thread. A full Matrix ID in the text mentions that person.
 
 ## Build
 

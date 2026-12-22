@@ -32,6 +32,48 @@ struct AgentRoomTests {
         }
     }
 
+    @Test("A message the server refuses is reported as refused, not as possibly delivered")
+    func refusedSend() async {
+        final class Refusal: Room, @unchecked Sendable {
+            override func sendRaw(eventType: String, content: String) async throws -> String {
+                throw ClientError.MatrixApi(kind: .forbidden, code: "M_FORBIDDEN", msg: "No", details: nil)
+            }
+        }
+        await #expect(throws: MatrixServiceError.self) {
+            do { _ = try await AgentRoom.send("once", to: Refusal(noHandle: .init())) } catch {
+                #expect(!error.localizedDescription.contains("Delivery unknown"))
+                throw error
+            }
+        }
+    }
+
+    // capability: agents.cli
+    @Test("A reply lands in its thread, reads back there, and notifies only the people it names in full")
+    func threadReply() async throws {
+        func message(_ id: String, _ time: Int) -> [String: Any] {
+            [
+                "type": "m.room.message", "event_id": id, "sender": "@alice:localhost", "origin_server_ts": time,
+                "content": ["msgtype": "m.text", "body": id],
+            ]
+        }
+        let server = try await FakeHomeserver(
+            room: "!agent:localhost", messages: [message("$other", 2_000), message("$root", 1_000)])
+        let scratch = try TemporaryDirectory()
+        let client = try await signIn("me", to: server, in: scratch)
+        let room = try await client.joinRoomById(roomId: server.room)
+        let body = "@alice:localhost done, not @bob or @room  <b>"
+        let sent = try await AgentRoom.send(body, thread: "$root", to: room)
+        #expect(try await AgentRoom.read(room, thread: "$root", limit: 10).map(\.id) == ["$root", sent])
+        let content = try #require(server.contents.last)
+        #expect(content["body"] as? String == body)
+        let relation = try #require(content["m.relates_to"] as? [String: Any])
+        #expect(relation["rel_type"] as? String == "m.thread" && relation["event_id"] as? String == "$root")
+        let mentions = try #require(content["m.mentions"] as? [String: Any])
+        #expect(mentions["user_ids"] as? [String] == ["@alice:localhost"] && mentions["room"] == nil)
+        let html = try #require(content["formatted_body"] as? String)
+        #expect(html.contains("https://matrix.to/#/@alice:localhost") && html.contains("&lt;b&gt;"))
+    }
+
     // capability: agents.cli
     @Test("send posts a plain text m.room.message through the real SDK and returns its server event ID")
     func sendPlainTextLoopback() async throws {
@@ -53,7 +95,7 @@ struct AgentRoomTests {
     }
 
     // capability: agents.cli
-    @Test("read returns chronological recent remote text messages from a real SDK loopback homeserver")
+    @Test("read returns recent messages in order from a real SDK loopback homeserver, files included")
     func sendAndReadLoopback() async throws {
         let initial: [[String: Any]] = [
             // Newest first, as Matrix backward pagination returns.
@@ -91,7 +133,11 @@ struct AgentRoomTests {
             ],
             [
                 "type": "m.room.message", "event_id": "$old-1", "sender": "@bob:localhost",
-                "origin_server_ts": 1_000, "content": ["msgtype": "m.emote", "body": "waves first"],
+                "origin_server_ts": 1_000,
+                "content": [
+                    "msgtype": "m.emote", "body": "waves first",
+                    "m.relates_to": ["rel_type": "m.thread", "event_id": "$root"],
+                ],
             ],
         ]
         let server = try await FakeHomeserver(room: "!agent:localhost", messages: initial)
@@ -106,14 +152,17 @@ struct AgentRoomTests {
 
         let recent = try await AgentRoom.read(readerRoom, limit: 3)
         #expect(
-            fields(recent).map(\.0) == ["$old-2", "$old-3", sentID]
-                && fields(recent).map(\.1) == ["@alice:localhost", "@bot:localhost", "@me:localhost"]
-                && fields(recent).map(\.2) == ["edited second", "notice three", "fresh reply"])
+            fields(recent).map(\.0) == ["$old-3", "$img-1", sentID]
+                && fields(recent).map(\.1) == ["@bot:localhost", "@alice:localhost", "@me:localhost"]
+                && fields(recent).map(\.2) == ["notice three", "photo.png", "fresh reply"])
 
         let fullReader = try await signIn("reader-all", to: server, in: scratch)
         let fullRoom = try await fullReader.joinRoomById(roomId: server.room)
         let all = try await AgentRoom.read(fullRoom, limit: 10)
-        #expect(fields(all).map(\.0) == ["$old-1", "$old-2", "$old-3", sentID])
-        #expect(fields(all).map(\.2) == ["waves first", "edited second", "notice three", "fresh reply"])
+        #expect(fields(all).map(\.0) == ["$old-1", "$old-2", "$old-3", "$img-1", sentID])
+        #expect(fields(all).map(\.2) == ["waves first", "edited second", "notice three", "photo.png", "fresh reply"])
+        #expect(all.map(\.type) == ["m.emote", "m.text", "m.notice", "m.image", "m.text"])
+        #expect(all.map(\.thread) == ["$root", nil, nil, nil, nil])
+        #expect(all.first?.time == "1970-01-01T00:00:01Z")
     }
 }
