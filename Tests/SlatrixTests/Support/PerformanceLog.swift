@@ -59,12 +59,12 @@ func performanceMessages(since date: Date) async -> [(date: Date, message: Strin
             let deadline = ContinuousClock.now + .seconds(20)
             while ContinuousClock.now < deadline {
                 guard let store = try? OSLogStore(scope: .currentProcessIdentifier),
-                    let entries = try? store.getEntries(at: store.position(date: date), matching: predicate)
+                    let entries = try? store.getEntries(at: store.position(date: date - 1), matching: predicate)
                 else { break }
-                let found = entries.compactMap { $0 as? OSLogEntryLog }.filter { $0.date >= date }
+                let found = entries.compactMap { $0 as? OSLogEntryLog }
                     .map { (date: $0.date, message: $0.composedMessage) }
                 if found.contains(where: { $0.message == sentinel }) {
-                    return continuation.resume(returning: found.filter { $0.message != sentinel })
+                    return continuation.resume(returning: found.filter { $0.date >= date && $0.message != sentinel })
                 }
             }
             continuation.resume(returning: [])
