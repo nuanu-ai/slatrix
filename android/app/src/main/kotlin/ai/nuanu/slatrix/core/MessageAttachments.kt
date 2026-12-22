@@ -28,9 +28,12 @@ data class MessageAttachment(
     val isVoice: Boolean = false,
     /** A Matrix m.sticker image shown compactly without cropping or caption chrome. */
     val isSticker: Boolean = false,
-    /** An image's blurred colors, for its box while it loads. */
-    val blur: BlurHash? = null,
+    /** An image's own small code for its blurred colors, as its sender wrote it. */
+    val blurhash: String? = null,
 ) {
+    /** Those colors, for its box while it loads; a conversation's mapping decodes them off the main thread, as it renders text. */
+    val blur: BlurHash? by lazy(LazyThreadSafetyMode.PUBLICATION) { BlurHash.decode(blurhash) }
+
     enum class Kind { Image, Video, Audio, File }
 }
 

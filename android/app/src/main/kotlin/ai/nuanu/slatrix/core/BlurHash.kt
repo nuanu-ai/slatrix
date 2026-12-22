@@ -8,7 +8,7 @@ import kotlin.math.withSign
 
 /**
  * A picture's blurred colors, which its event carries, shown while it loads: [SIDE] × [SIDE] opaque ARGB [pixels] to
- * stretch over its box. Decoded once as its message is mapped, off the main thread, so its row has them at first sight.
+ * stretch over its box.
  */
 class BlurHash private constructor(private val hash: String, val pixels: IntArray) {
     override fun equals(other: Any?) = other is BlurHash && other.hash == hash
@@ -26,23 +26,24 @@ class BlurHash private constructor(private val hash: String, val pixels: IntArra
             val rows = number(0, 1) / 9 + 1
             if (rows > 9 || hash.length != 4 + 2 * columns * rows) return null
             val average = number(2, 6)
-            if (average > 0xFFFFFF) return null
+            val waves = (1 until columns * rows).map { number(4 + 2 * it, 6 + 2 * it) }
+            if (average > 0xFFFFFF || waves.any { it >= 19 * 19 * 19 }) return null
             val strongest = (number(1, 2) + 1) / 166f
             // Each color as linear red, green and blue: the average, then how far each wave strays from it.
             val colors = Array(columns * rows) { index ->
                 if (index == 0) FloatArray(3) { linear(average shr 16 - 8 * it and 0xFF) }
-                else number(4 + 2 * index, 6 + 2 * index).let { value ->
+                else waves[index - 1].let { value ->
                     intArrayOf(value / 361, value / 19 % 19, value % 19)
                         .map { ((it - 9) / 9f).let { part -> (part * part).withSign(part) } * strongest }.toFloatArray()
                 }
             }
-            val waves = Array(9) { wave -> FloatArray(SIDE) { cos(PI * wave * it / SIDE).toFloat() } }
+            val cosines = Array(9) { wave -> FloatArray(SIDE) { cos(PI * wave * it / SIDE).toFloat() } }
             return BlurHash(hash, IntArray(SIDE * SIDE) { pixel ->
                 var argb = 0xFF
                 for (channel in 0..2) {
                     var sum = 0f
                     for (row in 0 until rows) for (column in 0 until columns) {
-                        sum += colors[row * columns + column][channel] * waves[column][pixel % SIDE] * waves[row][pixel / SIDE]
+                        sum += colors[row * columns + column][channel] * cosines[column][pixel % SIDE] * cosines[row][pixel / SIDE]
                     }
                     argb = argb shl 8 or encoded(sum)
                 }

@@ -29,7 +29,7 @@ class BlurHashTest {
     // capability: message.image
     @Test fun `anything but a whole hash is no picture`() {
         val hashes = listOf(null, "", "00TSU", "LEHV6nWB2yk8pyo0adR*.7kCMdn", "LEHV6nWB2yk8pyo0adR*.7kCMdnjj", "LEHV6nWB2yk8pyo0adR*.7kCMd\"j",
-            "00~~~~", "~" + "0".repeat(43), "L".repeat(100_000))
+            "00~~~~", "100000~~", "~" + "0".repeat(43), "L".repeat(100_000))
         for (hash in hashes) assertNull(hash?.take(40), BlurHash.decode(hash))
     }
 }
