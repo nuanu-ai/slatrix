@@ -20,7 +20,24 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,9 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.compositeOver
@@ -57,52 +72,56 @@ import androidx.compose.ui.text.font.FontWeight
 
 /**
  * Slack's reaction chips on a message's bottom edge, from its author's side, each its emoji and count: a tap adds or takes
- * back yours, a long press shows who reacted. They lie half on the wallpaper, so each is opaque with an edge. Chips already on a message stay still as history scrolls; newly added or toggled chips spring-pop in.
+ * back yours, a long press shows who reacted. They lie half on the wallpaper, so each is opaque with an edge. Chips already on a message stay still as history scrolls; a new one springs in.
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-internal fun Reactions(reactions: List<MessageReaction>, own: Boolean, me: String?, names: Map<String, String>,
+internal fun Reactions(reactions: List<MessageReaction>, settled: MutableSet<String>, own: Boolean, me: String?, names: Map<String, String>, modifier: Modifier,
     onToggle: ((String) -> Unit)?, onShowWho: () -> Unit) {
     val colors = SlatrixTheme.colors
     val context = LocalContext.current
-    val mounted = remember { reactions.mapTo(mutableSetOf()) { it.key } }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapTiny, if (own) Alignment.End else Alignment.Start),
+    val haptics = LocalHapticFeedback.current
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapTiny, if (own) Alignment.End else Alignment.Start),
         verticalArrangement = Arrangement.spacedBy(UiMetrics.GapTiny)) {
         for (reaction in reactions) {
             key(reaction.key) {
-                val existed = remember { reaction.key in mounted }
-                val scale = remember { Animatable(if (existed) 1f else 0.6f) }
+                val existed = remember { reaction.key in settled }
+                val scale = remember { Animatable(if (existed) 1f else 0.85f) }
                 LaunchedEffect(Unit) {
-                    mounted += reaction.key
+                    settled += reaction.key
                     if (!existed) {
                         if (coroutineContext.isMotionReduced(context)) scale.snapTo(1f)
-                        else scale.animateTo(1f, Motion.snappy(Motion.UnitThreshold))
+                        else scale.animateTo(1f, Motion.chip(Motion.UnitThreshold))
                     }
                 }
-                var lastCount by remember { mutableIntStateOf(reaction.count) }
-                LaunchedEffect(reaction.count, reaction.mine) {
-                    if (reaction.count != lastCount) {
-                        lastCount = reaction.count
-                        if (!coroutineContext.isMotionReduced(context)) {
-                            scale.snapTo(0.86f)
-                            scale.animateTo(1f, Motion.snappy(Motion.UnitThreshold))
-                        }
-                    }
-                }
+                val touch = remember { MutableInteractionSource() }
+                val pressed by touch.collectIsPressedAsState()
+                // It gives at once and springs back.
+                val press = animateFloatAsState(if (pressed) 0.95f else 1f, if (pressed) snap() else Motion.snappy(Motion.UnitThreshold))
                 // Yours is tinted with the accent, as on the Mac.
                 val fill = if (reaction.mine) colors.accentTint.compositeOver(colors.chip) else colors.chip
                 Row(Modifier.heightIn(min = UiMetrics.ChipHeight)
-                    .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-                    .background(fill, CircleShape)
+                    .graphicsLayer { scaleX = scale.value * press.value; scaleY = scaleX }
+                    .clip(CircleShape)
+                    .background(fill)
                     .border(UiMetrics.Divider, if (reaction.mine) colors.accent else colors.bubbleRule, CircleShape)
                     .semantics { selected = reaction.mine; contentDescription = chip(reaction, names, me) }
-                    .combinedClickable(onLongClickLabel = "See who reacted", onLongClick = onShowWho) { onToggle?.invoke(reaction.key) }
+                    .combinedClickable(touch, LocalIndication.current, onLongClickLabel = "See who reacted", onLongClick = onShowWho) {
+                        if (onToggle != null) {
+                            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                            onToggle(reaction.key)
+                        }
+                    }
                     .padding(horizontal = UiMetrics.GapSmall, vertical = UiMetrics.LineGap),
                     horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapTiny), verticalAlignment = Alignment.CenterVertically) {
                     // Another client's reaction can be a word of any length.
                     Text(reaction.key, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${reaction.count}", style = MaterialTheme.typography.labelLarge, maxLines = 1,
-                        color = if (reaction.mine) colors.accent else colors.textPrimary)
+                    AnimatedContent(reaction.count, transitionSpec = {
+                        val up = if (targetState > initialState) 1 else -1
+                        (slideInVertically(Motion.roll()) { up * it } + fadeIn(Motion.roll())) togetherWith (slideOutVertically(Motion.roll()) { -up * it } + fadeOut(Motion.roll())) using null
+                    }, label = "count") {
+                        Text("$it", style = MaterialTheme.typography.labelLarge, maxLines = 1, color = if (reaction.mine) colors.accent else colors.textPrimary)
+                    }
                 }
             }
         }
@@ -111,12 +130,12 @@ internal fun Reactions(reactions: List<MessageReaction>, own: Boolean, me: Strin
 
 /** The bar at the foot of a thread's root bubble, as wide as the bubble: who replied last, how many replies and when; a tap opens the thread. */
 @Composable
-internal fun ThreadReplies(thread: MessageThread, onOpen: () -> Unit) {
+internal fun ThreadReplies(thread: MessageThread, shape: Shape, onOpen: () -> Unit) {
     val colors = SlatrixTheme.colors
     Column {
         HorizontalDivider(color = colors.bubbleRule)
         Row(Modifier.semantics { if (thread.unread) stateDescription = "Unread replies" }
-            .clickable(onClickLabel = "View thread", onClick = onOpen)
+            .clip(shape).clickable(onClickLabel = "View thread", onClick = onOpen)
             .padding(horizontal = UiMetrics.BubbleInset, vertical = UiMetrics.GapSmall),
             horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall), verticalAlignment = Alignment.CenterVertically) {
             thread.lastReplier?.let {
@@ -129,9 +148,16 @@ internal fun ThreadReplies(thread: MessageThread, onOpen: () -> Unit) {
                     fontWeight = if (thread.unread) FontWeight.SemiBold else FontWeight.Normal,
                     color = colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 thread.lastReplyAt?.let { at ->
-                    val now = System.currentTimeMillis()
-                    val spoken = remember(at) { lastReplySpoken(at, now) }
-                    Text(remember(at) { lastReplyLabel(at, now) }, Modifier.weight(1f, fill = false).semantics { contentDescription = spoken },
+                    // Counts the minutes while they are what it shows.
+                    val now by produceState(System.currentTimeMillis(), at) {
+                        value = System.currentTimeMillis()
+                        while (value - at < DateUtils.HOUR_IN_MILLIS) {
+                            delay(DateUtils.MINUTE_IN_MILLIS - Math.floorMod(value - at, DateUtils.MINUTE_IN_MILLIS))
+                            value = System.currentTimeMillis()
+                        }
+                    }
+                    val spoken = remember(at, now) { lastReplySpoken(at, now) }
+                    Text(remember(at, now) { lastReplyLabel(at, now) }, Modifier.weight(1f, fill = false).semantics { contentDescription = spoken },
                         style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

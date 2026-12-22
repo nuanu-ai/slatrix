@@ -68,6 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -404,13 +405,16 @@ internal fun InlineVideo(attachment: MessageAttachment, load: PictureLoader, vid
                         overflow = TextOverflow.Ellipsis)
                 }
                 // At the top, as Telegram has it: the message's time takes the bottom. A video too small for both keeps the play mark.
-                else attachment.durationMillis?.takeIf {
-                    val line = MaterialTheme.typography.labelMedium.run { with(LocalDensity.current) { fontSize.toDp() } * (lineHeight.value / fontSize.value) }
-                    height / 2 - UiMetrics.Touch / 2 >= UiMetrics.GapSmall + line
-                }?.let {
-                    Text(durationLabel(it), Modifier.align(Alignment.TopStart).padding(UiMetrics.GapSmall)
+                else attachment.durationMillis?.let(::durationLabel)?.let { length ->
+                    val style = MaterialTheme.typography.labelMedium
+                    val text = rememberTextMeasurer().measure(length, style, softWrap = false).size
+                    val fits = with(LocalDensity.current) {
+                        height / 2 - UiMetrics.Touch / 2 >= UiMetrics.GapSmall + text.height.toDp() &&
+                            width >= UiMetrics.GapSmall * 2 + UiMetrics.GapTiny * 2 + text.width.toDp()
+                    }
+                    if (fits) Text(length, Modifier.align(Alignment.TopStart).padding(UiMetrics.GapSmall)
                         .background(colors.mediaShade, MaterialTheme.shapes.small).padding(horizontal = UiMetrics.GapTiny),
-                        style = MaterialTheme.typography.labelMedium, color = colors.onMedia)
+                        style = style, color = colors.onMedia, softWrap = false)
                 }
             }
             // Over the player, which as a view would take the taps itself.

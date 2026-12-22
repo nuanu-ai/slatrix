@@ -98,6 +98,13 @@ class SlatrixThemeTest {
                     val outMentionYouBg = onFill.mentionYouFill.compositeOver(colors.accentFill)
                     assertTrue("$tag outgoing @room/@you mention contrast=${contrast(onFill.mentionYouText, outMentionYouBg)}",
                         contrast(onFill.mentionYouText, outMentionYouBg) >= 4.5f)
+                    for ((side, roles) in listOf("incoming" to colors, "outgoing" to onFill)) {
+                        val lit = roles.bubbleHighlight.compositeOver(roles.bubbleIn)
+                        for ((name, fg) in listOf("textBody" to roles.textBody, "textSecondary" to roles.textSecondary)) {
+                            val ratio = contrast(fg.compositeOver(lit), lit)
+                            assertTrue("$tag $side $name on a highlight=$ratio", ratio >= 4.5f)
+                        }
+                    }
                     val inCodeBg = colors.inlineCode.compositeOver(colors.bubbleIn)
                     assertTrue("$tag incoming inlineCode contrast=${contrast(colors.textBody, inCodeBg)}",
                         contrast(colors.textBody, inCodeBg) >= 4.5f)
