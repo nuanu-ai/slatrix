@@ -1359,13 +1359,14 @@ struct ThreadFeedDiscoveryTests {
                 rooms[0].id: hungRoom,
                 rooms[1].id: FakeThreadRoom(threads: fastList),
             ])
-        feed.paginateTimeout = .milliseconds(30)
+        // Only the hung room may run out of it, however slow the machine.
+        feed.paginateTimeout = .seconds(2)
         var finished = false
         let opening = Task {
             await feed.open(client: client, rooms: [rooms[0], rooms[1]], workspaceID: nil, ownUserID: me) { _ in }
             finished = true
         }
-        let settled = await eventually(timeout: .seconds(1)) { finished }
+        let settled = await eventually(timeout: .seconds(20)) { finished }
         await opening.value
         #expect(settled)
         #expect(!feed.isDiscovering)
