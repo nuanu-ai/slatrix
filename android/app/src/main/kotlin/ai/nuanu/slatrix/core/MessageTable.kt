@@ -10,6 +10,7 @@ data class TableCell(val table: Int, val row: Int, val column: Int, val header: 
 data class MessageTable(val header: List<List<MessageRun>>?, val rows: List<List<List<MessageRun>>>, val numeric: List<Boolean>) {
     companion object {
         const val MAX_COLUMNS = 20
+        /** In all of a message's tables, the empty cells that short rows get included. */
         const val MAX_CELLS = 300
         private const val MAX_NUMBER = 32
         private const val SPACE = "[ \\u00A0\\u2009\\u202F]"

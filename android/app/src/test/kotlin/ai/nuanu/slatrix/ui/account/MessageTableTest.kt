@@ -8,6 +8,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonParser
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MessageTableTest {
@@ -51,9 +52,11 @@ class MessageTableTest {
     // capability: message.tables
     @Test fun `a table past the shared limits is lines of text`() {
         for (limit in spec["limits"].asJsonArray.map { it.asJsonObject }) {
-            val row = "<tr>" + "<td>1</td>".repeat(limit["columns"].asInt) + "</tr>"
-            val parts = shown("<table>" + row.repeat(limit["rows"].asInt) + "</table>")
-            assertEquals(limit["name"].asString, limit["table"].asBoolean, parts.single() !is String)
+            val rows = List(limit["rows"].asInt) { if (it > 0 && limit["short"]?.asBoolean == true) 1 else limit["columns"].asInt }
+            val table = "<table>" + rows.joinToString("") { "<tr>" + "<td>1</td>".repeat(it) + "</tr>" } + "</table>"
+            val last = shown(table.repeat(limit["tables"]?.asInt ?: 1)).last()
+            if (limit["table"].asBoolean) assertTrue(limit["name"].asString, last is List<*>)
+            else assertEquals(limit["name"].asString, rows.joinToString("\n") { List(it) { "1" }.joinToString(" · ") }, last)
         }
     }
 }

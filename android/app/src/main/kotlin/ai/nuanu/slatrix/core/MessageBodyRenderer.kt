@@ -135,6 +135,7 @@ object MessageBodyRenderer {
         private var visited = 0
         private var nextCodeBlockId = 0
         private var nextTableId = 0
+        private var tableCells = 0
         private val last: Char? get() = runs.lastOrNull()?.text?.lastOrNull()
 
         fun append(value: String, style: MessageRun, literal: Boolean = false) {
@@ -187,6 +188,11 @@ object MessageBodyRenderer {
             val name = node.normalName()
             if (name in dropped) return
             if (node.hasAttr("data-mx-maths") || name == "math") throw Failure()
+            // A table that shows as text is a line per row.
+            if (name in cells && style.block.cell == null && node.previousElementSibling() != null) {
+                trimEnd(spacesOnly = true)
+                append(" · ", MessageRun("", block = style.block), literal = true)
+            }
             if (node.hasAttr("data-mx-spoiler")) return append(SPOILER, style)
             var next = style
             when (name) {
@@ -228,10 +234,6 @@ object MessageBodyRenderer {
             } else if (name == "th" && style.block.cell?.header != true) {
                 next = next.styled(MessageTextStyle.Bold)
             }
-            // A table that shows as text is a line per row.
-            if (name in cells && style.block.cell == null && node.previousElementSibling() != null) {
-                append(" · ", MessageRun("", block = style.block), literal = true)
-            }
             for (child in node.childNodes()) walk(child, next, depth + 1)
             if (block) newline(endsParagraph = name == "p")
         }
@@ -239,19 +241,24 @@ object MessageBodyRenderer {
         /** A table's cells, each opened by its marker, or false for one that shows as text by the rule in spec/message-tables.json. */
         private fun table(node: Element, style: MessageRun, depth: Int): Boolean {
             val children = node.children()
-            val rows = children.flatMap { if (it.normalName() == "tr") listOf(it) else it.children() }
+            val lines = children.flatMap { if (it.normalName() == "tr") listOf(it) else it.children() }
+            val rows = lines.filter { it.childrenSize() > 0 }
             val columns = rows.maxOfOrNull { it.childrenSize() } ?: 0
             val headed = rows.firstOrNull()?.let { row ->
-                row.parent()?.normalName() == "thead" || row.childrenSize() > 0 && row.children().all { it.normalName() == "th" }
+                row.parent()?.normalName() == "thead" || row.children().all { it.normalName() == "th" }
             } == true
-            if (style.block != MessageBlock() || columns !in 2..MessageTable.MAX_COLUMNS || columns * rows.size > MessageTable.MAX_CELLS ||
+            if (style.block != MessageBlock() || columns !in 2..MessageTable.MAX_COLUMNS ||
+                tableCells + columns * rows.size > MessageTable.MAX_CELLS ||
                 headed && rows.size == 1 || children.any { it.normalName() != "tr" && it.normalName() !in sections } ||
-                rows.any { row -> row.normalName() != "tr" || row.children().any { it.normalName() !in cells || merged(it) } } ||
+                lines.any { row -> row.normalName() != "tr" || row.children().any { it.normalName() !in cells || merged(it) } } ||
                 // Hidden whole, or not to be shown at all.
-                (children + rows).any { it.hasAttr("data-mx-spoiler") || it.hasAttr("data-mx-maths") } ||
+                (children + lines).any { it.hasAttr("data-mx-spoiler") || it.hasAttr("data-mx-maths") } ||
+                // Text outside the cells has no place in the table, and nothing a sender wrote may go missing.
+                (listOf(node) + children + lines).any { part -> part.childNodes().any { it is TextNode && it.wholeText.isNotBlank() } } ||
                 node.allElements.any { it !== node && it.normalName() in unfit }) return false
             newline()
             val id = ++nextTableId
+            tableCells += columns * rows.size
             rows.forEachIndexed { row, line ->
                 if (++visited > MAX_NODES) throw Failure()
                 line.children().forEachIndexed { column, cell ->

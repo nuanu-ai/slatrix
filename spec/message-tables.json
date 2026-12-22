@@ -1,5 +1,5 @@
 {
-  "about": "Which <table> in a message's html shows as a table. shown is what the message shows from top to bottom: text, its line breaks included, or a table with its header (null without one), its rows and whether each column is numeric, which sets it against its end. A cell is its text or, when formatted, its runs as in message-format.json. A table needs two columns, a row under its header, plain lines of text in its cells and no merged ones, and sits in no quote, list or other table; any other is a line of text per row, its cells set apart by \" · \". A column is numeric when its cells under the header are numbers, each with a sign, a currency and a unit of up to three letters at most; blanks and dashes don't count, but one of them must be a number. A message's plain body is \"plain body\". limits: how large a table of that many cells, each holding 1, may be before it turns into lines of text.",
+  "about": "Which <table> in a message's html shows as a table. shown is what the message shows from top to bottom: text, its line breaks included, or a table with its header (null without one), its rows and whether each column is numeric, which sets it against its end. A cell is its text or, when formatted, its runs as in message-format.json. A table needs two columns, a row under its header, plain lines of text in its cells, none merged and no text outside them, and sits in no quote, list or other table; any other is a line of text per row, its cells set apart by \" · \". A column is numeric when its cells under the header are numbers, each with a sign, a currency and a unit of up to three letters at most; blanks and dashes don't count, but one of them must be a number. A message's plain body is \"plain body\". limits: how much of a table a message holds before one turns into lines of text. A message is as many tables as tables says, or one, each of that many columns and rows and each cell holding 1; short rows hold one cell but the first. table is whether the last one shows as a table.",
   "cases": [
     {
       "name": "A header row and body rows",
@@ -132,6 +132,31 @@
       "shown": [{"text": "a · b\n[Spoiler hidden]"}]
     },
     {
+      "name": "Text between a table's cells is never lost: the table is lines of text",
+      "html": "<table><tr><td>Pay</td> NOT <td>approved</td></tr></table>",
+      "shown": [{"text": "Pay NOT · approved"}]
+    },
+    {
+      "name": "So is text between its rows",
+      "html": "<table><tr><td>a</td><td>b</td></tr>and then<tr><td>c</td><td>d</td></tr></table>",
+      "shown": [{"text": "a · b\nand then\nc · d"}]
+    },
+    {
+      "name": "A spoiler keeps its place in a line of text too",
+      "html": "<table><tr><td colspan=\"2\">both</td></tr><tr><td>a</td><td data-mx-spoiler>secret</td></tr></table>",
+      "shown": [{"text": "both\na · [Spoiler hidden]"}]
+    },
+    {
+      "name": "A row without cells is no row",
+      "html": "<table><tr><td>a</td><td>b</td></tr><tr></tr><tr><td>c</td><td>d</td></tr><tr></tr></table>",
+      "shown": [{"header": null, "rows": [["a", "b"], ["c", "d"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "So a header with only such a row under it is a line of text",
+      "html": "<table><tr><th>Name</th><th>Role</th></tr><tr></tr></table>",
+      "shown": [{"text": "Name · Role"}]
+    },
+    {
       "name": "A table without cells shows the plain body",
       "html": "<table><tr></tr></table>",
       "shown": [{"text": "plain body"}]
@@ -141,6 +166,9 @@
     { "name": "Twenty columns", "columns": 20, "rows": 2, "table": true },
     { "name": "Twenty-one columns", "columns": 21, "rows": 2, "table": false },
     { "name": "Three hundred cells", "columns": 3, "rows": 100, "table": true },
-    { "name": "More than three hundred cells", "columns": 3, "rows": 101, "table": false }
+    { "name": "More than three hundred cells", "columns": 3, "rows": 101, "table": false },
+    { "name": "Short rows count with the empty cells they get", "columns": 20, "rows": 16, "short": true, "table": false },
+    { "name": "Three hundred cells in two tables", "columns": 3, "rows": 50, "tables": 2, "table": true },
+    { "name": "A table that takes its message past three hundred cells", "columns": 3, "rows": 51, "tables": 2, "table": false }
   ]
 }
