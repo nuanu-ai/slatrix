@@ -68,20 +68,27 @@ class Outbox(context: Context, private val directory: File = directory(context),
     private fun account(userId: String) = File(directory, Uri.encode(userId))
 
     /** Runs [send] once all that was picked for [roomId] before is in its send queue, so files arrive as they were picked. */
-    suspend fun inTurn(roomId: String, send: suspend () -> Unit) {
+    suspend fun inTurn(roomId: String, send: suspend () -> Unit) = counted { turns.getOrPut(roomId) { Mutex() }.withLock { send() } }
+
+    private suspend fun <T> counted(send: suspend () -> T): T {
         going.update { it + 1 }
-        try {
-            turns.getOrPut(roomId) { Mutex() }.withLock { send() }
-        } finally {
-            going.update { it - 1 }
-        }
+        try { return send() } finally { going.update { it - 1 } }
     }
 
-    fun pick(userId: String, roomId: String, threadRoot: String?, uris: List<Uri>): List<PickedFile> = uris.map { uri ->
-        // The pickers that offer it let a file be read after a restart too.
-        runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        val folder = File(account(userId), serial.incrementAndGet().toString()).apply { check(mkdirs()) }
-        PickedFile(roomId, threadRoot, uri, folder).also(::write)
+    /** Records [uris], or none of them when one can't be. */
+    fun pick(userId: String, roomId: String, threadRoot: String?, uris: List<Uri>): List<PickedFile> {
+        val folders = uris.map { File(account(userId), serial.incrementAndGet().toString()) }
+        try {
+            return uris.zip(folders) { uri, folder ->
+                // The pickers that offer it let a file be read after a restart too.
+                runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                check(folder.mkdirs())
+                PickedFile(roomId, threadRoot, uri, folder).also(::write)
+            }
+        } catch (failure: Exception) {
+            folders.forEach { it.deleteRecursively() }
+            throw failure
+        }
     }
 
     suspend fun prepare(pick: PickedFile): OutgoingAttachment = import.describe(pick.copied ?: import.copy(pick.uri, pick.folder).also {
@@ -102,8 +109,8 @@ class Outbox(context: Context, private val directory: File = directory(context),
         }.onFailure { folder.deleteRecursively() }.getOrNull()
     }
 
-    @Synchronized fun copies(userId: String): List<OwedCopy> = File(account(userId), COPIES).takeIf { it.exists() }?.readLines().orEmpty()
-        .map { it.split(' ') }.map { OwedCopy(it[0], it[1], it.getOrNull(2)) }
+    @Synchronized fun copies(userId: String): List<OwedCopy> = runCatching { File(account(userId), COPIES).readLines() }.getOrDefault(emptyList())
+        .map { it.split(' ') }.filter { it.size in 2..3 }.map { OwedCopy(it[0], it[1], it.getOrNull(2)) }
 
     /** Remembers [copy], in place of what was known of it before. */
     @Synchronized fun owe(userId: String, copy: OwedCopy) = save(userId, copies(userId).filter { it.transaction != copy.transaction } + copy)
@@ -124,6 +131,11 @@ class Outbox(context: Context, private val directory: File = directory(context),
         // Read before anything new can be picked, which would then go twice.
         val picked = picks(userId).groupBy { it.roomId }
         val copies = copies(userId)
+        // A copy that failed and a sign-out leave theirs, and the system allows an app only so many.
+        val needed = picked.values.flatten().filter { it.copied == null }.mapTo(HashSet()) { it.uri }
+        for (grant in resolver.persistedUriPermissions) if (grant.uri !in needed) runCatching {
+            resolver.releasePersistableUriPermission(grant.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
         return scope.launch(work) {
             for ((roomId, picks) in picked) launch(start = CoroutineStart.UNDISPATCHED) {
                 val room = client.getRoom(roomId) ?: rooms.first { list -> list.rooms.any { it.id == roomId } }.let { client.getRoom(roomId) } ?: return@launch
@@ -142,7 +154,7 @@ class Outbox(context: Context, private val directory: File = directory(context),
                     }
                 }
             }
-            for (copy in copies) launch { quietly { client.getRoom(copy.roomId)?.use { settle(it, userId, copy, connection) } } }
+            for (copy in copies) launch(start = CoroutineStart.UNDISPATCHED) { quietly { client.getRoom(copy.roomId)?.use { settle(it, userId, copy, connection) } } }
             looked()
         }.also { it.invokeOnCompletion { looked() } }
     }
@@ -154,12 +166,19 @@ class Outbox(context: Context, private val directory: File = directory(context),
             try { if (echo.follow(copy.transaction)) echo.sent.await() else null } finally { echo.cancel() }
         } ?: return settle(userId, copy.transaction)
         owe(userId, copy.copy(eventId = reply))
-        connection.first { it == ConnectionState.Connected }
+        // Once at once, for a run in the background, which has no connection to wait for and stays until this is done.
+        if (counted { quietly { post(room, reply) } } == null) {
+            connection.first { it == ConnectionState.Connected }
+            post(room, reply)
+        }
+        settle(userId, copy.transaction)
+    }
+
+    private suspend fun post(room: Room, reply: String) {
         val text = room.loadOrFetchEvent(reply).use { event ->
             (((event.content() as? TimelineEventContent.MessageLike)?.content as? MessageLikeEventContent.RoomMessage)?.messageType as? MessageType.Text)?.content
         }
         if (text != null) room.sendRaw("m.room.message", ChannelCopy.content(ComposerMessage(text.body, text.formatted?.body, emptyList(), false), reply))
-        settle(userId, copy.transaction)
     }
 
     /** Written aside and moved into place, so a process that dies meanwhile leaves the old one. */

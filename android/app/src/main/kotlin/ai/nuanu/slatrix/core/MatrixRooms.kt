@@ -231,8 +231,12 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
 
     /** Sends what still waits though the app is hidden; false when some of it needs another try. */
     suspend fun finishSending(): Boolean {
-        outgoing.first { !it }
-        return sendQueues.finish()
+        do {
+            outgoing.first { !it }
+            if (!sendQueues.finish()) return false
+            // A reply that just went may owe the channel its copy.
+        } while (outgoing.first())
+        return true
     }
 
     fun retry() { retries.trySend(Unit); spaceRequests.trySend(SpaceRequest.Rebuild) }

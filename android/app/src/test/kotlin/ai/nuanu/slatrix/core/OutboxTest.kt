@@ -56,9 +56,10 @@ class OutboxTest {
     /** One run of the app; cancelling it is the process ending. */
     private fun TestScope.process() = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext.job))
     private fun TestScope.outbox() = Outbox(context, work = work)
-    private fun TestScope.reopen(outbox: Outbox, room: Room, userId: String = me) = outbox.resume(backgroundScope,
+    private fun TestScope.reopen(outbox: Outbox, room: Room, userId: String = me,
+        connection: MutableStateFlow<ConnectionState> = MutableStateFlow(ConnectionState.Connected)) = outbox.resume(backgroundScope,
         object : Client(NoHandle) { override fun getRoom(roomId: String): Room? = room.takeIf { it.id() == roomId } },
-        userId, MutableStateFlow(RoomListState()), MutableStateFlow(ConnectionState.Connected))
+        userId, MutableStateFlow(RoomListState()), connection)
 
     // capability: composer.attachments
     @Test fun filesPickedBeforeTheAppClosedGoOutInTheirOrderOnceItOpensAgainForTheirAccountAlone() = runTest {
@@ -157,10 +158,61 @@ class OutboxTest {
         assertEquals(emptyList<OwedCopy>(), outbox().copies(me))
     }
 
+    // capability: thread.send-to-channel
+    @Test fun aBackgroundRunSendsAnOwedCopyWithoutAConnectionAndWaitsForOneOnlyWhenThatFails() = runTest {
+        for (fails in listOf(false, true)) {
+            outbox().owe(me, OwedCopy("!team:example.org", "txn", "\$reply"))
+            val connection = MutableStateFlow<ConnectionState>(ConnectionState.Paused)
+            val outbox = outbox()
+            val room = QueueRoom(failures = if (fails) 1 else 0)
+            reopen(outbox, room, connection = connection)
+            assertTrue("The run stays until it was tried", outbox.waits.first())
+            outbox.waits.first { !it }
+            runCurrent()
+            assertEquals(fails, room.raw.isEmpty)
+            connection.value = ConnectionState.Connected
+            room.raw.receive()
+            runCurrent()
+            assertEquals(emptyList<OwedCopy>(), outbox().copies(me))
+        }
+    }
+
+    // capability: thread.send-to-channel
+    @Test fun aDamagedLineLeavesTheOtherCopies() = runTest {
+        outbox().owe(me, OwedCopy("!team:example.org", "txn", "\$reply"))
+        val saved = Outbox.directory(context).walk().single { it.isFile }
+        saved.writeText("!team:exa\n\n" + saved.readText())
+        val room = QueueRoom()
+        reopen(outbox(), room).join()
+        assertTrue(room.raw.receive().contains("On it"))
+    }
+
+    // capability: composer.attachments
+    @Test fun aBatchThatCannotBeRecordedLeavesNothingToSendLater() = runTest {
+        val outbox = outbox()
+        val uri = Uri.fromFile(File(context.filesDir, "a.txt"))
+        val first = outbox.pick(me, "!team:example.org", null, listOf(uri)).single()
+        // Something in the way of the second file's folder.
+        File(first.folder.parentFile, "3").writeText("")
+        assertTrue(runCatching { outbox.pick(me, "!team:example.org", null, listOf(uri, uri)) }.isFailure)
+        assertEquals(listOf(first.folder), outbox().picks(me).map { it.folder })
+    }
+
+    // capability: composer.attachments
+    @Test fun onlyFilesStillToBeReadKeepTheirPermission() = runTest {
+        val resolver = context.contentResolver
+        val (waiting, left) = listOf("waiting", "left").map { Uri.parse("content://com.example.files/$it") }
+        val outbox = outbox()
+        for (uri in listOf(waiting, left)) resolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        outbox.pick(me, "!elsewhere:example.org", null, listOf(waiting))
+        reopen(outbox(), QueueRoom())
+        assertEquals(listOf(waiting), resolver.persistedUriPermissions.map { it.uri })
+    }
+
     private fun file(name: String) = OutgoingAttachment("/cache/1/$name", name, "text/plain", 1, null, null)
 
     private inner class QueueRoom(private val opens: Boolean = true, private val copies: Boolean = true,
-        private val queued: List<String> = emptyList()) : Room(NoHandle) {
+        private val queued: List<String> = emptyList(), private var failures: Int = 0) : Room(NoHandle) {
         val opening = Channel<Unit>(Channel.UNLIMITED)
         /** Files handed to the send queue, with the thread each goes to. */
         val files = Channel<Pair<String, String?>>(Channel.UNLIMITED)
@@ -180,6 +232,7 @@ class OutboxTest {
                 MessageLikeEventContent.RoomMessage(MessageType.Text(TextMessageContent("On it", null)), null))
         }
         override suspend fun sendRaw(eventType: String, content: String): String {
+            if (failures-- > 0) error("offline")
             copying.send(Unit)
             if (!copies) awaitCancellation()
             raw.send(content)
