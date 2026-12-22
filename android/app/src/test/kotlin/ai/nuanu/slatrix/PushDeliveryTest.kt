@@ -17,6 +17,7 @@ import ai.nuanu.slatrix.core.ConnectionState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -66,7 +67,7 @@ class PushDeliveryTest {
 
     // capability: composer.send
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    @Test fun leavingTheAppWithAMessageStillWaitingSchedulesItsDelivery() = runTest {
+    @Test fun aMessageStillWaitingSchedulesItsDeliveryInTheOpenAppOnceItHasntGoneAndAtOnceWhenLeavingIt() = runTest {
         val application = ApplicationProvider.getApplicationContext<Application>()
         val workManager = try {
             WorkManager.getInstance(application)
@@ -77,16 +78,25 @@ class PushDeliveryTest {
         fun scheduled() = workManager.getWorkInfosForUniqueWork("send").get()
         // A process a push or this delivery itself woke, before anyone opens the app.
         val foreground = MutableStateFlow(false)
-        val unsent = MutableStateFlow(true)
+        val unsent = MutableStateFlow(false)
         val following = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             SendWorker.follow(application, foreground, unsent)
         }
         try {
+            unsent.value = true
             assertTrue("The delivery already scheduled must not start over", scheduled().isEmpty())
+            unsent.value = false
             foreground.value = true
-            assertTrue("The open app sends by itself", scheduled().isEmpty())
+            unsent.value = true
+            unsent.value = false
+            advanceTimeBy(5_000)
+            assertTrue("One that goes at once needs no delivery", scheduled().isEmpty())
+            unsent.value = true
+            advanceTimeBy(5_000)
+            val open = scheduled().single()
+            assertEquals(androidx.work.NetworkType.CONNECTED, open.constraints.requiredNetworkType)
             foreground.value = false
-            assertEquals(androidx.work.NetworkType.CONNECTED, scheduled().single().constraints.requiredNetworkType)
+            assertTrue("Leaving doesn't wait out an earlier failure's pause", scheduled().single().id != open.id)
         } finally {
             following.cancel()
         }
