@@ -134,6 +134,27 @@ class MatrixConversationTest {
     }
 
     // capability: conversation.read
+    @Test fun aReadThatWaitsForTheNetworkLeavesWhatCameAfterItUnread() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
+        val room = ConversationRoom(timeline)
+        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
+        conversation.state.first { it.rows.messages.isNotEmpty() }
+        timeline.receiptFailure = IllegalStateException("Offline")
+        val read = async { conversation.markRead("\$one") }
+        runCurrent()
+
+        val edited = TimelineItemContent.MsgLike(MsgLikeContent(
+            MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Hello, all", null)), "Hello, all", true, null)),
+            null, null, null))
+        timeline.emit(listOf(TimelineDiff.Set(0u, conversationItem("stable-1", "\$one", "Hello, all", content = edited))))
+        timeline.receiptFailure = null
+        assertFalse(read.await())
+        assertTrue(room.markedUnread)
+        assertTrue(timeline.receipts.tryReceive().isFailure)
+        conversation.close()
+    }
+
+    // capability: conversation.read
     @Test fun readingYourOwnNewestMessageReadsWhatOthersAddedAfterIt() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("theirs", "\$theirs", "Ready?"),
             conversationItem("mine", "\$mine", "Shipped", sender = "@me:example.org")))
@@ -1814,6 +1835,8 @@ class MatrixConversationTest {
         val room = ConversationRoom(timeline)
         // Unresolvable unthreaded receipt with huge client time must NOT clear any unread thread.
         room.receipts[ReceiptType.READ to ReceiptThread.Unthreaded] = UserReceipt("\$missing", Receipt(9_999u))
+        room.receipts[ReceiptType.READ to ReceiptThread.Thread("\$t3")] = UserReceipt("\$r3-old", Receipt(1_000u))
+        room.eventTimestamps["\$r3-old"] = 1_000u
         room.receipts[ReceiptType.READ_PRIVATE to ReceiptThread.Thread("\$t3")] = UserReceipt("\$r3", Receipt(2_000u))
         room.receipts[ReceiptType.READ to ReceiptThread.Thread("\$t4")] = UserReceipt("\$r4-old", Receipt(2_000u))
         // Reading a thread joins it, as in the Threads list; $t5 was never opened.
@@ -2193,6 +2216,7 @@ private class JumpRoom(private val live: Timeline, private val around: Timeline,
     val receipts = mutableMapOf<Pair<ReceiptType, ReceiptThread>, UserReceipt>()
     val eventTimestamps = mutableMapOf<String, ULong>()
     var receiptFailure: Exception? = null
+    override fun id(): String = "!design:example.org"
     override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? {
         receiptFailure?.let { throw it }
         return receipts[receiptType to thread]
@@ -2217,7 +2241,7 @@ private class JumpRoom(private val live: Timeline, private val around: Timeline,
     }
 }
 
-private class ConversationRoom(private val value: Timeline) : Room(NoHandle) {
+internal class ConversationRoom(private val value: Timeline) : Room(NoHandle) {
     /** The server's list of the room's threads, newest activity first. */
     var threads = emptyList<ThreadListItem>()
     val receipts = mutableMapOf<Pair<ReceiptType, ReceiptThread>, UserReceipt>()
@@ -2284,7 +2308,7 @@ private class SentHandle(private val transaction: String) : SendHandle(NoHandle)
     override fun transactionId(): String = transaction
 }
 
-private class ConversationTimeline(private val cached: List<TimelineItem>) : Timeline(NoHandle) {
+internal class ConversationTimeline(private val cached: List<TimelineItem>) : Timeline(NoHandle) {
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<TimelineListener>()
     val page = CompletableDeferred<Boolean>()
     val pageStarted = CompletableDeferred<Unit>()
@@ -2396,7 +2420,7 @@ private class ConversationTimeline(private val cached: List<TimelineItem>) : Tim
     }
 }
 
-private class ConversationContent(val type: MessageType) : RoomMessageEventContentWithoutRelation(NoHandle) {
+internal class ConversationContent(val type: MessageType) : RoomMessageEventContentWithoutRelation(NoHandle) {
     var mentions: Mentions? = null
     override fun withMentions(mentions: Mentions): RoomMessageEventContentWithoutRelation {
         this.mentions = mentions

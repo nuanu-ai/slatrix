@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -127,8 +128,29 @@ data class RoomListState(
     val invitations: List<Invitation> = emptyList(),
 )
 
+/**
+ * A room's unread flag, shared by everything here that sets it: the reader raising it, on Home or in the conversation,
+ * calls off a read still on its way, which would lower it again.
+ */
+internal class UnreadFlag private constructor() {
+    private val lock = Mutex()
+    /** Changes each time the reader marks the room unread; a read keeps the one it began with. */
+    @Volatile var raised = 0
+        private set
+
+    suspend fun raise(room: Room) = lock.withLock { raised++; room.setUnreadFlag(true) }
+
+    /** False when the room was marked unread since [seen]. */
+    suspend fun lower(room: Room, seen: Int): Boolean = lock.withLock { (raised == seen).also { if (it) room.setUnreadFlag(false) } }
+
+    companion object {
+        private val rooms = ConcurrentHashMap<String, UnreadFlag>()
+        fun of(roomId: String): UnreadFlag = rooms.getOrPut(roomId) { UnreadFlag() }
+    }
+}
+
 /** A room that just transitioned to read (or left) via sync, with its latest known event timestamp. */
-data class ReadRoom(val roomId: String, val throughTimestamp: Long?)
+data class ReadRoom(val roomId: String, val throughTimestamp: Long?, val left: Boolean = false)
 
 class MatrixRooms(scope: CoroutineScope, internal val client: Client, private val foreground: StateFlow<Boolean> = MutableStateFlow(true),
     private val network: Flow<NetworkStatus> = emptyFlow(),
@@ -225,7 +247,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                     room.markAsRead(ReceiptType.READ)
                     room.markAsRead(ReceiptType.FULLY_READ)
                 }
-                room.setUnreadFlag(unread)
+                if (unread) UnreadFlag.of(roomId).raise(room) else room.setUnreadFlag(false)
             } != null
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -376,7 +398,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
     private suspend fun accept(info: RoomInfo) {
         val placement = RoomPlacement.of(info.isSpace, info.membership)
         if (placement == RoomPlacement.Ignored) {
-            if (summaries.remove(info.id) != null) mutableReadRooms.tryEmit(ReadRoom(info.id, null))
+            if (summaries.remove(info.id) != null) mutableReadRooms.tryEmit(ReadRoom(info.id, null, left = true))
             spaces.remove(info.id)
             invitations.remove(info.id)
             followed.remove(info.id)?.release()
