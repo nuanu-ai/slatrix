@@ -49,7 +49,7 @@ struct AccountSettings<CurrentActions: View>: View {
                             try accounts.save(next, for: selected)
                         }.id(store)
                     } else {
-                        Text("Agent access unavailable").foregroundStyle(colors.textSecondary)
+                        Text(unavailable(selected)).foregroundStyle(colors.textSecondary)
                     }
                     if selected === accounts.current { currentActions() }
                 } else {
@@ -198,7 +198,7 @@ struct AccountSettings<CurrentActions: View>: View {
     private func status(_ agent: SavedAgent) -> String {
         switch agent.phase {
         case .approval: "Awaiting approval"
-        case .unconfirmed: "Registration unconfirmed"
+        case .unconfirmed: "Not created yet"
         case .registered: "Finish account setup"
         case .configured: "Signed out"
         }
@@ -224,7 +224,7 @@ struct AccountSettings<CurrentActions: View>: View {
             Text("Ask your admin to approve this account and invite it to the workspace.")
             copyRequest(agent.approvalRequest)
         case .unconfirmed:
-            Text("Check whether the account exists before retrying registration.")
+            Text("The server didn’t answer. Try again to finish creating this agent.")
         case .configured:
             Text("Sign in with the saved password. You can enable agent access after signing in.")
         case .registered:
@@ -232,21 +232,20 @@ struct AccountSettings<CurrentActions: View>: View {
         }
         Text("CLI identity · \(agent.form.alias)").font(m.font(.caption)).foregroundStyle(colors.textSecondary)
         HStack(spacing: m.sp12) {
-            if agent.phase == .unconfirmed {
-                Button("Retry Registration") {
-                    run { try await accounts.resumeAgent(agent.id, retryRegistration: true) }
-                }.buttonStyle(.secondary)
-            }
             Spacer()
             DelayedProgress(active: accounts.creatingAgent).frame(width: m.sp16)
             Button(resumeTitle(agent)) { run { try await accounts.resumeAgent(agent.id) } }.buttonStyle(.primary)
         }
     }
 
+    private func unavailable(_ service: MatrixService) -> String {
+        service.sessionExpired ? "Session expired" : "Agent access unavailable"
+    }
+
     private func resumeTitle(_ agent: SavedAgent) -> String {
         switch agent.phase {
         case .approval: "Check Again"
-        case .unconfirmed: "Check Registration"
+        case .unconfirmed: "Try Again"
         case .registered: "Finish Setup"
         case .configured: "Sign In"
         }
@@ -351,7 +350,7 @@ struct AccountSettings<CurrentActions: View>: View {
                     Text("\(channels) · \(counts.writable) can send")
                 }
             } else if accounts.isAgent(service) {
-                Text(service.agentStoreID == nil ? "Agent access unavailable" : "Agent access off")
+                Text(service.agentStoreID == nil ? unavailable(service) : "Agent access off")
             }
         }.font(m.font(.caption)).foregroundStyle(colors.textSecondary)
     }

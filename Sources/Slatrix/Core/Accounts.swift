@@ -18,8 +18,14 @@ import Observation
 
     var pendingAgents: [SavedAgent] {
         savedAgents.filter { agent in
-            agent.phase != .configured || !services.contains { $0.user?.id == agent.userID }
+            agent.phase != .configured || !services.contains { $0.user?.id == agent.userID && !needsSignIn($0) }
         }
+    }
+
+    /// The open account's window has its own way to sign in again, and warns first when unsent messages would go.
+    private func needsSignIn(_ service: MatrixService) -> Bool {
+        service.sessionExpired && service !== current && service.queuedSendCount == 0
+            && service.failedSendRoomIDs.isEmpty
     }
 
     func isAgent(_ service: MatrixService) -> Bool {
@@ -39,7 +45,7 @@ import Observation
                 $0.credentials.slot == agent.slot && $0.user?.id == agent.userID
             }) {
                 let service = signedIn.remove(at: index)
-                if agent.phase == .configured { return (agent.id, .signedIn(service)) }
+                if agent.phase == .configured, !needsSignIn(service) { return (agent.id, .signedIn(service)) }
             } else if agent.phase == .configured,
                 let index = signedIn.firstIndex(where: { $0.user?.id == agent.userID })
             {
@@ -107,10 +113,10 @@ import Observation
             userID: userID, phase: .unconfirmed)
         // Commit before the POST. A lost response can still mean the account exists.
         try updateAgent(agent)
-        return try await register(agent, retry: false)
+        return try await register(agent)
     }
 
-    private func register(_ saved: SavedAgent, retry: Bool) async throws -> MatrixService? {
+    private func register(_ saved: SavedAgent) async throws -> MatrixService? {
         var agent = saved
         let result: AgentRegistration.Result
         do {
@@ -118,7 +124,7 @@ import Observation
                 homeserver: agent.form.server(),
                 username: agent.form.username, password: agent.password)
         } catch {
-            throw MatrixServiceError.request("Couldn’t confirm registration. Check your connection and try again.")
+            throw MatrixServiceError.request("The server didn’t answer. Try again to finish creating the agent.")
         }
         switch result {
         case .awaitingApproval:
@@ -126,7 +132,7 @@ import Observation
             try updateAgent(agent)
             return nil
         case .rejected(let message):
-            if !retry { try updateAgent(agent, remove: true) }
+            try updateAgent(agent, remove: true)
             throw MatrixServiceError.request(message)
         case .registered(let id):
             agent.userID = id
@@ -136,15 +142,26 @@ import Observation
         }
     }
 
-    func resumeAgent(_ id: UUID, retryRegistration: Bool = false) async throws -> MatrixService? {
+    func resumeAgent(_ id: UUID) async throws -> MatrixService? {
         let lease = try beginSetup()
         defer { try? lease.close() }
         guard !creatingAgent, !current.isPreview, let agent = pendingAgents.first(where: { $0.id == id })
         else { throw MatrixServiceError.signedOut }
         creatingAgent = true
         defer { creatingAgent = false }
-        if agent.phase == .unconfirmed && retryRegistration { return try await register(agent, retry: true) }
-        return try await connect(agent)
+        guard agent.phase == .unconfirmed else { return try await connect(agent) }
+        // The lost answer hides whether the account exists. Only its own password can tell.
+        do { return try await connect(agent) } catch let error as MatrixServiceError {
+            guard var agent = savedAgents.first(where: { $0.id == id }) else { throw error }
+            switch error {
+            case .wrongPassword: return try await register(agent)
+            case .awaitingApproval:
+                agent.phase = .approval
+                try updateAgent(agent)
+                return nil
+            default: throw error
+            }
+        }
     }
 
     private func connect(_ saved: SavedAgent) async throws -> MatrixService {
@@ -154,6 +171,13 @@ import Observation
         if let occupant, !agent.accepts(occupant.userId) {
             agent.slot = UUID().uuidString
             try updateAgent(agent)
+        }
+        // A session that ended or never opened can't be revived, so it makes way for a new one.
+        if let stale = services.first(where: {
+            $0.credentials.slot == agent.slot && ($0.user == nil || needsSignIn($0))
+        }) {
+            if stale.sessionExpired { try await stale.logoutLocally() }
+            services.removeAll { $0 === stale }
         }
         let service: MatrixService
         if let existing = services.first(where: { $0.credentials.slot == agent.slot }) {

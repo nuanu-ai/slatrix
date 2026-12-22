@@ -7,7 +7,7 @@ import Observation
 import UniformTypeIdentifiers
 
 enum MatrixServiceError: LocalizedError {
-    case signedOut, noRoom, invalidHomeserver, emptyName, preview
+    case signedOut, noRoom, invalidHomeserver, emptyName, preview, wrongPassword, awaitingApproval
     case request(String)
     var errorDescription: String? {
         switch self {
@@ -16,6 +16,8 @@ enum MatrixServiceError: LocalizedError {
         case .invalidHomeserver: return "Enter a server address that starts with https://."
         case .emptyName: return "Enter a name."
         case .preview: return "This is a local preview. Sign in to send messages."
+        case .wrongPassword: return "Wrong username or password."
+        case .awaitingApproval: return "Still waiting for admin approval."
         case .request(let message): return message
         }
     }
@@ -2029,9 +2031,19 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             // Once Keychain points at this store it holds the device's keys; only an unsaved one is disposable.
             if !storeSaved { SessionStores.remove(storeID, roots: storeRoots) }
             status = .error
-            errorMessage = Self.safeError(error)
-            throw MatrixServiceError.request(Self.safeError(error))
+            let failure = Self.signInError(error)
+            errorMessage = failure.localizedDescription
+            throw failure
         }
+    }
+
+    private static func signInError(_ error: Error) -> MatrixServiceError {
+        let raw = String(describing: error).lowercased()
+        if raw.contains("awaiting_approval") || raw.contains("awaiting approval") || raw.contains("not been approved") {
+            return .awaitingApproval
+        }
+        if case .MatrixApi(let kind, _, _, _)? = error as? ClientError, case .forbidden = kind { return .wrongPassword }
+        return .request(safeError(error))
     }
 
     func restore() async {
@@ -6586,10 +6598,6 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         if (error as? URLError)?.code == .timedOut { return Self.connectionErrorText }
         let raw = String(describing: error).lowercased()
-        if raw.contains("awaiting_approval") || raw.contains("awaiting approval") || raw.contains("not been approved") {
-            return "Still waiting for admin approval."
-        }
-        if raw.contains("invalid username or password") { return "Wrong username or password." }
         if raw.contains("forbidden") { return "You don’t have permission to do that." }
         if raw.contains("unknown_token") || raw.contains("unknowntoken") || raw.contains("softlogout") {
             return "Your session expired. Sign in again."
