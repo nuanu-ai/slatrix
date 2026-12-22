@@ -38,15 +38,26 @@ struct MessageBodyRendererTests {
         let styles: [(MessageTextStyle, String)] = [
             (.bold, "bold"), (.italic, "italic"), (.strike, "strike"), (.code, "code"), (.underline, "underline"),
         ]
-        let shown = render(spec.html, body: spec.body).runs.map { run in
+        let shown = render(spec.html, body: spec.body).runs.reduce(into: [FormatCase.Run]()) { shown, run in
             let style = Set(styles.filter { run.style.contains($0.0) }.map(\.1))
-            return FormatCase.Run(
+            var next = FormatCase.Run(
                 text: run.text, style: style.isEmpty ? nil : style,
                 link: run.link?.absoluteString, mention: run.mention,
                 quote: run.block.quote == 0 ? nil : run.block.quote, list: run.block.list == 0 ? nil : run.block.list,
                 code: run.block.code ? true : nil, language: run.block.codeLanguage,
                 heading: run.block.heading == 0 ? nil : run.block.heading,
                 marker: run.marker ? true : nil)
+            // Only the Mac tells a paragraph's end from a line break, so the shared runs don't split there.
+            if let last = shown.last, last.marker == nil, next.marker == nil {
+                let text = next.text
+                next.text = last.text
+                if next == last {
+                    shown[shown.count - 1].text += text
+                    return
+                }
+                next.text = text
+            }
+            shown.append(next)
         }
         #expect(shown == spec.runs)
     }

@@ -200,7 +200,7 @@ class VideoAttachmentTest {
 }
 
 /** Minimal valid PCM WAV that ExoPlayer's pure-Java WavExtractor parses cleanly under Robolectric without MediaCodec. */
-private fun playableTestMedia(prefix: String): File {
+internal fun playableTestMedia(prefix: String): File {
     val pcmBytes = 1_600
     val totalSize = 36 + pcmBytes
     val header = byteArrayOf(

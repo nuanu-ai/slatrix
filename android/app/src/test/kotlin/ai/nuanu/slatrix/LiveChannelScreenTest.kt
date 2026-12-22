@@ -70,7 +70,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotEquals
 import ai.nuanu.slatrix.ui.account.lastReplyLabel
-import ai.nuanu.slatrix.ui.account.timeLabel
 import java.time.Instant
 import java.util.Locale
 import ai.nuanu.slatrix.ui.designsystem.bubbleShape
@@ -927,19 +926,6 @@ class LiveChannelScreenTest {
         val newest = compose.onNodeWithText("Message 29", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue("messages end at ${messages.bottom}, the field starts at ${field.top}", messages.bottom > field.top)
         assertTrue("the newest ends at ${newest.bottom}", newest.bottom <= field.top)
-    }
-
-    @Test fun theTimeEndsAMessagesLastLineWhereItFits() {
-        val note = "The empty states are ready for a look\nThanks"
-        compose.setContent {
-            SlatrixTheme {
-                LiveChannelScreen(room, ConversationState(listOf(message(note, 0)), loading = false, hasMore = false),
-                    ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {})
-            }
-        }
-        val text = compose.onNodeWithText(note, useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val time = compose.onNodeWithText(timeLabel(1_700_000_000_000L), useUnmergedTree = true).getUnclippedBoundsInRoot()
-        assertTrue("time ends at ${time.bottom}, text at ${text.bottom}", time.bottom <= text.bottom + 1.dp)
     }
 
     @Test fun onlyTheLastBubbleOfARunHasTheTail() {

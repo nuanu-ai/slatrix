@@ -50,6 +50,8 @@ struct TimelineMessageEntry: Hashable {
     var mediaCollapsed = false
     /// This message starts a thread with replies newer than the reader's receipt.
     var unreadReplies = false
+    /// For a thread's root, the day its "Last reply" is counted to: a new day redraws the row.
+    var repliesDay: Date? = nil
 }
 
 /// Isolated pin-permission state read only by the active hover toolbar and menus, never by resting rows.
@@ -607,13 +609,11 @@ struct TimelineTable: NSViewRepresentable {
                 }
             }
             lines += max(1, ceil(characters / perLine))
-            let overhead: CGFloat =
-                if compact {
-                    MessageRow.topInset(
-                        m, grouped: row.grouped, compact: true, followsAttachment: row.followsAttachment) + m.sp2
-                } else {
-                    row.grouped ? (row.followsAttachment ? m(14) : m.sp4) : m(29)
-                }
+            // The last line has no line spacing under it, and a header is one more line.
+            let overhead =
+                MessageRow.topInset(
+                    m, grouped: row.grouped, compact: compact, followsAttachment: row.followsAttachment)
+                + MessageRow.bottomInset(m) - m.lineSpacing(.reading) + (compact || row.grouped ? 0 : m(19))
             var height = overhead + lines * line
             if !row.message.isRedacted {
                 if !row.message.reactions.isEmpty { height += m(30) }
@@ -1938,9 +1938,8 @@ struct TimelineDayDivider: View {
                 .overlay(Capsule().strokeBorder(colors.border.opacity(0.75), lineWidth: 1))
             Rectangle().fill(colors.border.opacity(0.7)).frame(height: 1)
         }
-        // 18 above the 18 pt capsule (36 pt total), plus 2 below where a compact row brings only 2 of its own.
+        // 18 above the 18 pt capsule: 36 pt in all.
         .frame(height: m(18)).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m(18))
-        .padding(.bottom, appearance.density == .compact ? m.sp2 : 0)
         .accessibilityAddTraits(.isHeader)
     }
 }
@@ -1958,7 +1957,6 @@ private struct TimelineRepliesDivider: View {
             Rectangle().fill(colors.border).frame(height: 1)
         }
         .frame(height: m.sp16).padding(.horizontal, m.conversationInset(thread: true)).padding(.top, m.sp12)
-        .padding(.bottom, appearance.density == .compact ? m.sp2 : 0)
         .accessibilityAddTraits(.isHeader)
     }
 }

@@ -155,7 +155,7 @@ import UniformTypeIdentifiers
                 context.setFillColor(color(0xffffff))
                 context.fillEllipse(in: CGRect(x: 190, y: 30 + 140 * lift, width: 100, height: 100))
             }
-        }, as: .gif, delay: 2)
+        }, as: .gif, delay: 10)
 
     private static func encode(_ images: [CGImage], as type: UTType, delay: Double?) -> Data? {
         let data = NSMutableData()
