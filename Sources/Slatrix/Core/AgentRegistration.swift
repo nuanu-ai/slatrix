@@ -71,7 +71,13 @@ enum AgentRegistration {
                 RegisterBody(username: username, password: password, auth: .init(session: authSession))
             )
 
-            let (data, response) = try await session.data(for: request, delegate: RedirectBlocker.shared)
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await session.data(for: request, delegate: RedirectBlocker.shared)
+            } catch let error as URLError where unsent.contains(error.code) {
+                return .rejected("Can’t reach the server. Check its address and your connection.")
+            }
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             let body = try? decoder.decode(ServerBody.self, from: data)
 
@@ -83,16 +89,12 @@ enum AgentRegistration {
                     throw URLError(.badServerResponse)
                 }
                 return .registered(userID)
-            case 401:
-                guard let flows = body?.flows else { throw URLError(.badServerResponse) }
-                guard flows.contains(where: { $0.stages == ["m.login.dummy"] }) else {
-                    return .rejected("Register on the server first, then choose Add Account.")
-                }
-                guard attempt == 0, let next = body?.session, !next.isEmpty else {
-                    throw URLError(.badServerResponse)
-                }
-                authSession = next
-            case 400..<500:
+            case 401 where body?.flows?.contains { $0.stages == ["m.login.dummy"] } == false:
+                return .rejected("Register on the server first, then choose Add Account.")
+            case 401 where attempt == 0 && body?.session?.isEmpty == false:
+                authSession = body?.session
+            // Whatever the reason, a server that answers with a refusal has made no account.
+            case 300..<500:
                 switch body?.errcode {
                 case "ORG.MATRIX.MSC3866_USER_AWAITING_APPROVAL" where http.statusCode == 403:
                     return .awaitingApproval
@@ -100,7 +102,7 @@ enum AgentRegistration {
                 case "M_FORBIDDEN": return .rejected("Registration is not allowed on this homeserver.")
                 case "M_LIMIT_EXCEEDED": return .rejected("Too many attempts. Try again later.")
                 case "M_INVALID_USERNAME": return .rejected("That username is not valid.")
-                default: throw URLError(.badServerResponse)
+                default: return .rejected("This server didn’t accept the registration. Check its address.")
                 }
             default:
                 throw URLError(.badServerResponse)
@@ -108,6 +110,13 @@ enum AgentRegistration {
         }
         throw URLError(.badServerResponse)
     }
+
+    /// Failures that come before the request leaves, so the server can't have made the account.
+    private static let unsent: Set<URLError.Code> = [
+        .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .notConnectedToInternet, .secureConnectionFailed,
+        .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+        .serverCertificateHasUnknownRoot,
+    ]
 
     private struct RegisterBody: Encodable {
         struct Auth: Encodable {

@@ -18,7 +18,7 @@ struct AccountMenuItems: View {
         let current = accounts.current
         self.inMenuBar = inMenuBar
         canAdd = current.user != nil && !current.isPreview
-        let services = inMenuBar || accounts.services.count > 1 ? accounts.services : []
+        let services = inMenuBar || accounts.switchable.count > 1 ? accounts.switchable : []
         let names = services.map { $0.user?.name ?? "Sign in" }
         let duplicates = Dictionary(grouping: names, by: { $0.localizedLowercase }).filter { $0.value.count > 1 }
         items = services.enumerated().map { index, account in
