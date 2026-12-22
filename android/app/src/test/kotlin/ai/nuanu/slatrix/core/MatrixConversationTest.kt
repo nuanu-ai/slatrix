@@ -2319,6 +2319,7 @@ internal class ConversationRoom(private val value: Timeline) : Room(NoHandle) {
     fun queue(update: RoomSendQueueUpdate) = queueListeners.forEach { it.onUpdate(update) }
     /** Events sent straight to the room, past its send queue, as their type and JSON content. */
     val raw = Channel<Pair<String, String>>(Channel.UNLIMITED)
+    override fun membership() = org.matrix.rustcomponents.sdk.Membership.JOINED
     override suspend fun sendRaw(eventType: String, content: String): String {
         // As the bindings refuse a call on a closed room.
         check(!uniffiIsDestroyed) { "Room object has already been destroyed" }

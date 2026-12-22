@@ -321,6 +321,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private var fileTimeline: Timeline? = null
     private val fileLock = Mutex()
     private val ownUserId = room.ownUserId()
+    private val copies = outbox?.copies ?: ChannelCopies()
     private val mutableState = MutableStateFlow(
         opening(this.root, openedWith = openedWith, cachedRows = cachedRows, ownUserId = ownUserId, listedRoot = listedRoot)
             .copy(startsAtUnread = resume)
@@ -969,9 +970,13 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     throw failure
                 }
                 transaction?.let { id ->
-                    // Kept past the process, for the next one to send.
-                    quietly { outbox?.owe(ownUserId, OwedCopy(room.id(), id)) }
-                    copyToChannel(message, checkNotNull(echo), id)
+                    val copy = OwedCopy(room.id(), id)
+                    quietly { copies.owe(ownUserId, copy) }
+                    sending.launch {
+                        if (!copies.send(ownUserId, copy, room, echo, message) && lifetime.isActive) operations.launch {
+                            announce("Your reply is in the thread, but it couldn’t also be sent to the conversation.")
+                        }
+                    }
                 }
                 currentCoroutineContext().ensureActive()
                 // Posting reads the conversation, as in Slack, even one marked unread on this visit; an edit isn't a post.
@@ -1014,29 +1019,6 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     fun sendShown() = mutableState.update { it.copy(sendToShow = false) }
 
     fun landed() = mutableState.update { it.copy(landed = true) }
-
-    /**
-     * The channel's copy of a thread reply, sent once the reply has an event ID to quote. The send queue only takes
-     * replies that stay in the replied-to event's thread, so the copy goes out directly.
-     */
-    private fun copyToChannel(message: ComposerMessage, echo: SentEcho, transaction: String) {
-        sending.launch {
-            try {
-                echo.sent.await()?.let { reply ->
-                    quietly { outbox?.owe(ownUserId, OwedCopy(room.id(), transaction, reply)) }
-                    room.sendRaw("m.room.message", ChannelCopy.content(message, reply))
-                }
-                outbox?.settle(ownUserId, transaction)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                quietly { outbox?.settle(ownUserId, transaction) }
-                if (lifetime.isActive) operations.launch { announce("Your reply is in the thread, but it couldn’t also be sent to the conversation.") }
-            } finally {
-                echo.cancel()
-            }
-        }
-    }
 
     /** Resumes the original send rather than sending again, so a message never goes out twice. */
     fun retrySend(message: ConversationMessage) = unsent(message) { timeline, id ->

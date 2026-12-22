@@ -1,11 +1,24 @@
 package ai.nuanu.slatrix.core
 
+import android.net.Uri
+import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
+import org.matrix.rustcomponents.sdk.ClientException
+import org.matrix.rustcomponents.sdk.ErrorKind
+import org.matrix.rustcomponents.sdk.Membership
+import org.matrix.rustcomponents.sdk.MessageLikeEventContent
+import org.matrix.rustcomponents.sdk.MessageType
 import org.matrix.rustcomponents.sdk.Room
 import org.matrix.rustcomponents.sdk.RoomSendQueueUpdate
 import org.matrix.rustcomponents.sdk.SendQueueListener
 import org.matrix.rustcomponents.sdk.TaskHandle
 import org.matrix.rustcomponents.sdk.TimelineDiff
+import org.matrix.rustcomponents.sdk.TimelineEventContent
 import org.matrix.rustcomponents.sdk.TimelineItem
 
 /**
@@ -20,6 +33,80 @@ object ChannelCopy {
         message.html?.let { append(""","format":"org.matrix.custom.html","formatted_body":""").append(jsonString(it)) }
         append(""","m.mentions":{},"m.relates_to":{"m.in_reply_to":{"event_id":""").append(jsonString(replyTo)).append("}}}")
     }
+}
+
+/** A thread reply that still owes the channel its copy, by its [transaction] and, once it is sent, its [eventId]. */
+data class OwedCopy(val roomId: String, val transaction: String, val eventId: String? = null)
+
+/**
+ * Sends thread replies' copies to the channel. The send queue only takes replies that stay in the replied-to event's
+ * thread, so a copy goes out directly, and [directory] keeps what is owed past the process, without its text.
+ * [going] counts the copies on their way to the server.
+ */
+class ChannelCopies(private val directory: File? = null, private val going: MutableStateFlow<Int> = MutableStateFlow(0)) {
+    /** The session's, for a copy the server didn't answer. */
+    @Volatile var connection: Flow<ConnectionState> = MutableStateFlow(ConnectionState.Connected)
+
+    private fun file(userId: String) = directory?.let { File(it, "${Uri.encode(userId)}/copies") }
+
+    @Synchronized fun owed(userId: String): List<OwedCopy> = runCatching { file(userId)?.readLines() }.getOrNull().orEmpty()
+        .map { it.split(' ') }.filter { it.size in 2..3 }.map { OwedCopy(it[0], it[1], it.getOrNull(2)) }
+
+    /** Remembers [copy], in place of what was known of it before. */
+    @Synchronized fun owe(userId: String, copy: OwedCopy) = save(userId, owed(userId).filter { it.transaction != copy.transaction } + copy)
+
+    @Synchronized fun settle(userId: String, transaction: String) = save(userId, owed(userId).filter { it.transaction != transaction })
+
+    private fun save(userId: String, copies: List<OwedCopy>) {
+        val file = file(userId) ?: return
+        file.parentFile?.mkdirs()
+        file.replace(copies.joinToString("\n") { listOfNotNull(it.roomId, it.transaction, it.eventId).joinToString(" ") })
+    }
+
+    /**
+     * Sends [copy] once its reply has an ID, and says whether it went. The server refusing it ends it; without an answer
+     * it stays owed, and goes when the connection is back or at the next start. A reply sent just now comes with the
+     * [echo] that follows it and its [message]; one from before is looked up.
+     */
+    internal suspend fun send(userId: String, copy: OwedCopy, room: Room, echo: SentEcho? = null, message: ComposerMessage? = null): Boolean {
+        var went = true
+        // shortcut: a reply that left the queue without its event ID on record, as when the app closed in that very
+        // moment, goes without its copy.
+        val reply = copy.eventId ?: (echo ?: SentEcho.watch(room)).let { following ->
+            try { if (echo != null || following.follow(copy.transaction)) following.sent.await() else null } finally { following.cancel() }
+        }
+        if (reply != null) {
+            quietly { owe(userId, copy.copy(eventId = reply)) }
+            // Tried at once, for a run in the background, which has no connection to wait for and stays while this is counted.
+            var answer = going.counted { post(room, reply, message) }
+            while (answer == null) {
+                connection.dropWhile { it == ConnectionState.Connected }.first { it == ConnectionState.Connected }
+                answer = going.counted { post(room, reply, message) }
+            }
+            went = answer
+        }
+        quietly { settle(userId, copy.transaction) }
+        return went
+    }
+
+    /** Whether the server took the copy or refused it; null when it didn't answer. */
+    private suspend fun post(room: Room, reply: String, message: ComposerMessage?): Boolean? = try {
+        if (room.membership() != Membership.JOINED) false else {
+            (message ?: text(room, reply))?.let { room.sendRaw("m.room.message", ChannelCopy.content(it, reply)) }
+            true
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (answer: ClientException.MatrixApi) {
+        // An expired session or too many requests say nothing about the copy.
+        if (answer.kind is ErrorKind.UnknownToken || answer.kind is ErrorKind.LimitExceeded) null else false
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun text(room: Room, reply: String): ComposerMessage? = room.loadOrFetchEvent(reply).use { event ->
+        (((event.content() as? TimelineEventContent.MessageLike)?.content as? MessageLikeEventContent.RoomMessage)?.messageType as? MessageType.Text)?.content
+    }?.let { ComposerMessage(it.body, it.formatted?.body, emptyList(), false) }
 }
 
 /**

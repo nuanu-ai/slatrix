@@ -24,6 +24,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.matrix.rustcomponents.sdk.AttachmentKind
 import org.matrix.rustcomponents.sdk.Client
+import org.matrix.rustcomponents.sdk.ClientException
+import org.matrix.rustcomponents.sdk.ErrorKind
+import org.matrix.rustcomponents.sdk.Membership
 import org.matrix.rustcomponents.sdk.Mentions
 import org.matrix.rustcomponents.sdk.MessageLikeEventContent
 import org.matrix.rustcomponents.sdk.MessageType
@@ -145,23 +148,23 @@ class OutboxTest {
             assertEquals("On it", copy["body"].asString)
             assertEquals("\$reply", copy["m.relates_to"].asJsonObject["m.in_reply_to"].asJsonObject["event_id"].asString)
             resumed.join()
-            assertEquals(emptyList<OwedCopy>(), outbox().copies(me))
+            assertEquals(emptyList<OwedCopy>(), outbox().copies.owed(me))
         }
     }
 
     // capability: thread.send-to-channel
     @Test fun aReplyDeletedBeforeItWentOwesTheChannelNothing() = runTest {
-        outbox().owe(me, OwedCopy("!team:example.org", "txn"))
+        outbox().copies.owe(me, OwedCopy("!team:example.org", "txn"))
         val room = QueueRoom(queued = listOf("another"))
         reopen(outbox(), room).join()
         assertTrue(room.raw.isEmpty)
-        assertEquals(emptyList<OwedCopy>(), outbox().copies(me))
+        assertEquals(emptyList<OwedCopy>(), outbox().copies.owed(me))
     }
 
     // capability: thread.send-to-channel
     @Test fun aBackgroundRunSendsAnOwedCopyWithoutAConnectionAndWaitsForOneOnlyWhenThatFails() = runTest {
         for (fails in listOf(false, true)) {
-            outbox().owe(me, OwedCopy("!team:example.org", "txn", "\$reply"))
+            outbox().copies.owe(me, OwedCopy("!team:example.org", "txn", "\$reply"))
             val connection = MutableStateFlow<ConnectionState>(ConnectionState.Paused)
             val outbox = outbox()
             val room = QueueRoom(failures = if (fails) 1 else 0)
@@ -173,13 +176,47 @@ class OutboxTest {
             connection.value = ConnectionState.Connected
             room.raw.receive()
             runCurrent()
-            assertEquals(emptyList<OwedCopy>(), outbox().copies(me))
+            assertEquals(emptyList<OwedCopy>(), outbox().copies.owed(me))
         }
     }
 
     // capability: thread.send-to-channel
+    @Test fun aLiveCopyWithoutAnAnswerGoesOnceTheConnectionIsBackAndARefusedOneEndsAndIsSaid() = runTest {
+        val refusal = ClientException.MatrixApi(ErrorKind.Forbidden, "M_FORBIDDEN", "", null)
+        for (refused in listOf(false, true)) {
+            val outbox = outbox()
+            val connection = MutableStateFlow(ConnectionState.Connected)
+            val room = QueueRoom(failures = if (refused) 0 else 1, refusal = refusal.takeIf { refused })
+            reopen(outbox, room, connection = connection)
+            val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root", outbox = outbox, work = work)
+            assertTrue(conversation.send(ComposerMessage("On it", null, emptyList(), false, alsoToChannel = true)))
+            room.queue(RoomSendQueueUpdate.SentEvent("txn", "\$reply"))
+            runCurrent()
+            assertTrue(room.raw.isEmpty)
+            assertEquals(refused, conversation.state.value.notice != null)
+            assertEquals(refused, outbox().copies.owed(me).isEmpty())
+            if (!refused) {
+                connection.value = ConnectionState.Offline
+                runCurrent()
+                connection.value = ConnectionState.Connected
+                assertTrue(room.raw.receive().contains("On it"))
+            }
+            conversation.close()
+        }
+    }
+
+    // capability: thread.send-to-channel
+    @Test fun aCopyOwedToARoomYouLeftEnds() = runTest {
+        outbox().copies.owe(me, OwedCopy("!team:example.org", "txn", "\$reply"))
+        val room = QueueRoom(membership = Membership.LEFT)
+        reopen(outbox(), room).join()
+        assertTrue(room.raw.isEmpty)
+        assertEquals(emptyList<OwedCopy>(), outbox().copies.owed(me))
+    }
+
+    // capability: thread.send-to-channel
     @Test fun aDamagedLineLeavesTheOtherCopies() = runTest {
-        outbox().owe(me, OwedCopy("!team:example.org", "txn", "\$reply"))
+        outbox().copies.owe(me, OwedCopy("!team:example.org", "txn", "\$reply"))
         val saved = Outbox.directory(context).walk().single { it.isFile }
         saved.writeText("!team:exa\n\n" + saved.readText())
         val room = QueueRoom()
@@ -212,7 +249,8 @@ class OutboxTest {
     private fun file(name: String) = OutgoingAttachment("/cache/1/$name", name, "text/plain", 1, null, null)
 
     private inner class QueueRoom(private val opens: Boolean = true, private val copies: Boolean = true,
-        private val queued: List<String> = emptyList(), private var failures: Int = 0) : Room(NoHandle) {
+        private val queued: List<String> = emptyList(), private var failures: Int = 0,
+        private val membership: Membership = Membership.JOINED, private val refusal: Exception? = null) : Room(NoHandle) {
         val opening = Channel<Unit>(Channel.UNLIMITED)
         /** Files handed to the send queue, with the thread each goes to. */
         val files = Channel<Pair<String, String?>>(Channel.UNLIMITED)
@@ -231,8 +269,10 @@ class OutboxTest {
             override fun content() = TimelineEventContent.MessageLike(
                 MessageLikeEventContent.RoomMessage(MessageType.Text(TextMessageContent("On it", null)), null))
         }
+        override fun membership() = membership
         override suspend fun sendRaw(eventType: String, content: String): String {
             if (failures-- > 0) error("offline")
+            refusal?.let { throw it }
             copying.send(Unit)
             if (!copies) awaitCancellation()
             raw.send(content)
