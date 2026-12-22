@@ -52,6 +52,7 @@ object MessageBodyRenderer {
     private val blocks = headings + setOf("p", "div", "pre", "blockquote", "li", "table", "tr")
     private val sections = setOf("thead", "tbody", "tfoot")
     private val cells = setOf("td", "th")
+    private val paragraphs = setOf("p", "div")
     /** What a table's cell can't hold. */
     private val unfit = headings + setOf("table", "ul", "ol", "blockquote", "pre", "hr")
     // A typed address takes balanced parentheses but not the punctuation or parenthesis that ends a sentence.
@@ -189,8 +190,11 @@ object MessageBodyRenderer {
             if (name in dropped) return
             if (node.hasAttr("data-mx-maths") || name == "math") throw Failure()
             // A table that shows as text is a line per row.
-            if (name in cells && style.block.cell == null && node.previousElementSibling() != null) {
-                trimEnd(spacesOnly = true)
+            val previous = if (name in cells && style.block.cell == null) node.previousElementSibling() else null
+            if (previous != null) {
+                // The end of the last cell's paragraph doesn't end the row. The line break before empty cells does.
+                val endsParagraph = previous.children().lastOrNull()?.normalName() in paragraphs
+                trimEnd(spacesOnly = !endsParagraph || previous.text().isBlank())
                 append(" · ", MessageRun("", block = style.block), literal = true)
             }
             if (node.hasAttr("data-mx-spoiler")) return append(SPOILER, style)
@@ -228,7 +232,7 @@ object MessageBodyRenderer {
                 else -> throw Failure()
             }
             val block = name in blocks
-            if (block) newline(endsParagraph = name == "p")
+            if (block && !opensCell(node)) newline(endsParagraph = name == "p")
             if (name in headings) {
                 next = next.styled(MessageTextStyle.Bold).copy(block = next.block.copy(heading = name.substring(1).toIntOrNull() ?: 0))
             } else if (name == "th" && style.block.cell?.header != true) {
@@ -236,6 +240,13 @@ object MessageBodyRenderer {
             }
             for (child in node.childNodes()) walk(child, next, depth + 1)
             if (block) newline(endsParagraph = name == "p")
+        }
+
+        /** A paragraph that opens a table's cell stays on its row's line. */
+        private fun opensCell(node: Element): Boolean {
+            if (node.normalName() !in paragraphs || node.parent()?.normalName() !in cells) return false
+            val before = node.previousSibling() ?: return true
+            return before is TextNode && before.isBlank && before.previousSibling() == null
         }
 
         /** A table's cells, each opened by its marker, or false for one that shows as text by the rule in spec/message-tables.json. */

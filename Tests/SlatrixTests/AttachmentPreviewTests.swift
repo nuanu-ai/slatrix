@@ -236,6 +236,20 @@ struct AttachmentPreviewTests {
         #expect(forwardContent.mediaRevision != nil)
     }
 
+    // capability: message.edit-caption
+    @Test("A caption with a spoiler shows and isn't edited, since its words would go out in the open")
+    func spoilerCaption() {
+        var message = ChatMessage(
+            id: "$image", roomID: "!room", senderID: "@me", senderName: "Me", body: "who did it", timestamp: Date(),
+            kind: "m.image",
+            attachment: MessageAttachment(name: "ending.png", url: "mxc://example.org/ending", mimeType: "image/png"))
+        message.mediaCaption = "who did it"
+        #expect(message.supportsCaptionEditing)
+        message.formattedBody = "<span data-mx-spoiler>who did it</span>"
+        #expect(!message.supportsCaptionEditing)
+        #expect(message.showsMessageBody)
+    }
+
     @Test("Stickers map to inline media attachments with source and load their image without duplicating body text")
     func stickerMapsToInlineMedia() async throws {
         client.thumbnail = try pngData()

@@ -141,6 +141,8 @@ data class ConversationMessage(
     /** The thread the channel shows under it: the server's list while it counts more, else its own while it counts any. */
     val shownThread: MessageThread?
         get() = listedThread?.takeIf { it.replies > (thread?.replies ?: 0) } ?: thread?.takeIf { it.replies > 0 }
+    /** Words the sender hid. No editor here can hide them again, so an edit would lose them. */
+    val hasSpoiler: Boolean get() = formattedBody?.contains("data-mx-spoiler", ignoreCase = true) == true
     /** The text as styled runs; the mapping renders it off the main thread, so a row reads it at once. */
     val runs: List<MessageRun> by lazy(LazyThreadSafetyMode.PUBLICATION) { MessageBodyRenderer.render(body, formattedBody) }
 }
@@ -1841,7 +1843,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             uploadProgress = (event.localSendState as? EventSendState.NotSentYet)?.progress?.progress
                 ?.takeIf { it.total > 0u }?.let { it.current.toFloat() / it.total.toFloat() },
             // An edit goes out as text, so only a text message keeps its kind.
-            editable = event.isEditable && message.kind == MessageKind.Text,
+            editable = event.isEditable && message.kind == MessageKind.Text && !message.hasSpoiler,
             readBy = event.readReceipts.keys.toList(),
             reactions = event.reactions.map { reaction ->
                 MessageReaction(reaction.key, reaction.senders.size, reaction.senders.any { it.senderId == ownUserId },

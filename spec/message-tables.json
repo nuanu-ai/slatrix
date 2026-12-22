@@ -107,6 +107,11 @@
       "shown": [{"text": "both\na · b"}]
     },
     {
+      "name": "Cells that say the same are set apart too",
+      "html": "<table><tr><td colspan=\"2\">both</td></tr><tr><td>1</td><td>1</td></tr></table>",
+      "shown": [{"text": "both\n1 · 1"}]
+    },
+    {
       "name": "A list, quote, heading, rule or code block in a cell makes lines of text",
       "html": "<table><tr><td>a</td><td><ul><li>b</li></ul></td></tr></table>",
       "shown": [{"text": "a ·\n• b"}]
@@ -150,6 +155,16 @@
       "name": "A spoiler keeps its place in a line of text too",
       "html": "<table><tr><td colspan=\"2\">both</td></tr><tr><td>a</td><td data-mx-spoiler>secret</td></tr></table>",
       "shown": [{"text": "both\na · [Spoiler hidden]"}]
+    },
+    {
+      "name": "Text after the last row of a table that is never closed stays after it",
+      "html": "<table><tr><td>A</td><td>B</td></tr>Final text",
+      "shown": [{"text": "A · B\nFinal text"}]
+    },
+    {
+      "name": "A cell's paragraphs keep to its row in lines of text",
+      "html": "<blockquote><table><tr><td><p>a</p></td><td><p>b</p></td><td><div>c</div></td></tr><tr><td></td><td><p>d</p></td></tr></table></blockquote>",
+      "shown": [{"text": "a · b · c\n · d"}]
     },
     {
       "name": "A row without cells is no row",

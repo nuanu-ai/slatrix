@@ -278,9 +278,9 @@ private struct InlineMedia: View {
                     shape.fill(isSticker ? .clear : colors.sunken)
                         .overlay {
                             if let animation {
-                                MediaImage(image: animation, animates: true)
+                                MediaImage(animation: animation)
                             } else if let shown {
-                                MediaImage(image: NSImage(cgImage: shown, size: .zero)).transition(.opacity)
+                                MediaImage(still: shown).transition(.opacity)
                             } else if loadFailed && !isVideo {
                                 VStack(spacing: m.sp8) {
                                     Image(systemName: "photo").font(m.font(.title2))
@@ -927,11 +927,11 @@ final class InlinePlayerView: AVPlayerView {
     }
 }
 
-/// An image that fills the box it is given at its own aspect. A GIF plays only while it is in a window, so a row
-/// scrolled away or reused stops it.
+/// A still or a GIF that fills the box it is given at its own aspect. A GIF plays only while it is in a window, so a
+/// row scrolled away or reused stops it.
 struct MediaImage: NSViewRepresentable {
-    let image: NSImage
-    var animates = false
+    var still: CGImage?
+    var animation: NSImage?
 
     func makeNSView(context: Context) -> MediaImageView {
         let view = MediaImageView()
@@ -941,8 +941,12 @@ struct MediaImage: NSViewRepresentable {
     }
 
     func updateNSView(_ view: MediaImageView, context: Context) {
-        if view.image !== image { view.image = image }
-        view.playing = animates
+        if let still, view.still !== still {
+            view.still = still
+            view.image = NSImage(cgImage: still, size: .zero)
+        }
+        if let animation, view.image !== animation { view.image = animation }
+        view.playing = animation != nil
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MediaImageView, context: Context) -> CGSize? {
@@ -951,6 +955,8 @@ struct MediaImage: NSViewRepresentable {
 }
 
 final class MediaImageView: NSImageView {
+    /// What `image` was made from: a new `NSImage` of the same still would be drawn again.
+    var still: CGImage?
     var playing = false {
         didSet { update() }
     }

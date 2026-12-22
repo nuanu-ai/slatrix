@@ -82,12 +82,12 @@ struct NativeMessageBody: View {
             hasMentions
             ? MessageBodyRenderer.named(rendered.runs) { id in mentions.members.first { $0.id == id }?.name }
             : rendered.runs
+        // A preview has no room for a table.
+        let isRow = messageID != nil && lineLimit == nil
+        let shownRuns = isRow ? namedRuns : MessageTable.asLines(namedRuns)
         let segments: [MessageBodySegment] =
-            lineLimit == nil ? MessageBodySegment.split(namedRuns) : [.text(namedRuns)]
-        let hasCodeCard = segments.contains {
-            if case .codeBlock = $0 { return true }
-            return false
-        }
+            lineLimit == nil ? MessageBodySegment.split(shownRuns) : [.text(shownRuns)]
+        let hasCard = segments.contains(where: \.isCard)
         let editedSuffix: NSAttributedString? =
             edited
             ? NSAttributedString(
@@ -100,14 +100,14 @@ struct NativeMessageBody: View {
             ownText: colors.nsMentionYouText, ownFill: colors.nsMentionYouFill)
         let bodyNS = textColor.map(NSColor.init) ?? colors.nsTextBody
         let headingNS = textColor.map(NSColor.init) ?? colors.nsTextPrimary
-        VStack(alignment: .leading, spacing: hasCodeCard ? m(6) : m.sp2) {
+        VStack(alignment: .leading, spacing: hasCard ? m(6) : m.sp2) {
             if let senderName, !flowSender {
                 Button {
                     onOpenSender?()
                 } label: {
                     Text(senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
                         .foregroundStyle(colors.textPrimary).lineLimit(1).truncationMode(.tail)
-                }.buttonStyle(.row).disabled(onOpenSender == nil).linkCursor().help("View profile")
+                }.buttonStyle(.row).disabled(onOpenSender == nil).linkCursor().help("View profile").rowPart()
             }
             ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                 let isFirst = index == 0
@@ -127,10 +127,14 @@ struct NativeMessageBody: View {
                         suffix: isLast ? editedSuffix : nil,
                         menuCommands: menuCommands, onOpenURL: { openURL($0) })
                 case .codeBlock(let code, let language):
-                    CodeBlockView(code: code, language: language, messageID: messageID)
+                    CodeBlockView(code: code, language: language, messageID: messageID).rowPart()
+                case .table(let runs):
+                    MessageTableView(
+                        runs: runs, mentions: palette, menuCommands: menuCommands, onOpenURL: { openURL($0) }
+                    ).rowPart()
                 }
             }
-            if edited, case .codeBlock = segments.last {
+            if edited, segments.last?.isCard == true {
                 Text("(edited)").font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
             }
             if showsSpoilerControl && rendered.containsSpoilers {
