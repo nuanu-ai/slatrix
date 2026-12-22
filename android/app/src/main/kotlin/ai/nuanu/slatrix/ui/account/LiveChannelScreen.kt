@@ -95,6 +95,14 @@ import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.ensureActive
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -152,6 +160,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     }
     // A jump waits to show until it has scrolled to its message, so the newest rows never flash or count as read.
     val rows by rememberUpdatedState(state.rows)
+    val day by rememberDay(resumed)
     // The New line stays where it first showed, as on the Mac, though reading moves the SDK's marker past the newest. A
     // resumed conversation opens with it at the top, decided when its first rows show, unless a jump says where.
     // Where the reader left it: the row at the bottom of the screen and how far it was scrolled, as the Mac anchors a row;
@@ -620,7 +629,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 }
                 // The pressed message hides while its copy lifts over the sheet and glides back down on close.
                 val forward = lifted?.message?.id
-                itemsIndexed(displayed, key = { _, row -> row.id }) { index, row ->
+                itemsIndexed(displayed, key = { _, row -> row.id }, contentType = { _, row -> row.shape }) { index, row ->
                     // Day dividers snap directly into place so backward history loads never slide date pills across bubbles.
                     // Threads disable placement animations so root and historical replies never slide or fly across the screen.
                     // What arrives at the end rides in with the list, so it only fades here.
@@ -636,7 +645,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                     val fade = remember { Animatable(if (arrivals.brings(row.id)) 0f else 1f) }
                     if (fade.value < 1f) LaunchedEffect(Unit) { fade.animateTo(1f, Motion.appear()) }
                     Box(itemModifier.graphicsLayer { alpha = if (row.id != forward) fade.value else 0f }) {
-                    when (row) {
+                    CompositionLocalProvider(LocalDay provides day) { when (row) {
                         is DayDivider -> DayDividerRow(row.timestamp)
                         is SystemNotice -> SystemNoticeRow(row, state.names, onPerson)
                         is ConversationMessage -> Column {
@@ -653,7 +662,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                                 highlight = if (lit != null && row.eventId == lit) highlightAlpha::value else ({ 0f }))
                             if (root) state.replies?.let { RepliesBar(it) }
                         }
-                    }
+                    } }
                 } }
                 if (isThread) {
                     item(key = "bottom") {
@@ -869,7 +878,7 @@ private fun ConversationIntro(room: RoomSummary) {
 @Composable
 private fun DayDividerRow(timestamp: Long) {
     val colors = SlatrixTheme.colors
-    val label = remember(timestamp) { dayLabel(timestamp) }
+    val label = remember(timestamp, LocalDay.current) { dayLabel(timestamp) }
     Box(Modifier.fillMaxWidth().padding(vertical = UiMetrics.GapSmall), contentAlignment = Alignment.Center) {
         Text(label, Modifier.clip(CircleShape).background(colors.dateChip)
             .border(UiMetrics.Divider, colors.glassEdge, CircleShape)
@@ -906,6 +915,25 @@ private fun SystemNoticeRow(notice: SystemNotice, names: Map<String, String>, on
     }
 }
 
+/** Today and the time zone, which day dividers and message times are read in. */
+internal val LocalDay = compositionLocalOf<Pair<LocalDate, ZoneId>?> { null }
+
+/** Turns over at midnight and with the time zone; [resumed], it looks again, as nothing is heard while the app sleeps. */
+@Composable
+private fun rememberDay(resumed: Boolean): State<Pair<LocalDate, ZoneId>> {
+    val context = LocalContext.current
+    fun now() = LocalDate.now() to ZoneId.systemDefault()
+    val day = remember { mutableStateOf(now()) }
+    DisposableEffect(context, resumed) {
+        day.value = now()
+        val receiver = object : BroadcastReceiver() { override fun onReceive(context: Context, intent: Intent) { day.value = now() } }
+        val changes = IntentFilter(Intent.ACTION_DATE_CHANGED).apply { addAction(Intent.ACTION_TIMEZONE_CHANGED); addAction(Intent.ACTION_TIME_CHANGED) }
+        context.registerReceiver(receiver, changes, Context.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    return day
+}
+
 /** Slack's day labels: Today, Yesterday, then "Oct 23rd", with the year once it isn't this one. */
 internal fun dayLabel(timestamp: Long): String {
     val today = LocalDate.now()
@@ -933,6 +961,17 @@ internal fun typingLabel(names: List<String>) = when (names.size) {
     1 -> "${names[0]} is typing…"
     2 -> "${names[0]} and ${names[1]} are typing…"
     else -> "Several people are typing…"
+}
+
+/** Rows of one shape take over each other's composition as they scroll. */
+private val ConversationRow.shape: String get() = when (this) {
+    is DayDivider -> "day"
+    is SystemNotice -> "notice"
+    is ConversationMessage -> if (kind == MessageKind.Deleted) "text" else when (attachment?.kind) {
+        null -> "text"
+        MessageAttachment.Kind.Image, MessageAttachment.Kind.Video -> "media"
+        else -> "file"
+    }
 }
 
 /** Whether the viewer can show its picture. */
