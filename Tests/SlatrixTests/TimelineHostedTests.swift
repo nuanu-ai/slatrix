@@ -257,6 +257,11 @@ struct TimelineHostedTests {
                 layer.speed = time == nil ? 1 : 0
                 layer.timeOffset = time.map { (began ?? CACurrentMediaTime()) + $0 } ?? 0
             }
+            // A jump moves the pane as a whole.
+            if let layer = clip.layer, let glide = layer.animationKeys()?.first.flatMap(layer.animation(forKey:)) {
+                layer.speed = time == nil ? 1 : 0
+                layer.timeOffset = time.map { glide.beginTime + $0 } ?? 0
+            }
             CATransaction.flush()
         }
         /// The pane as the window server shows it, without the scroller.
@@ -276,7 +281,7 @@ struct TimelineHostedTests {
         /// Whether the pane shows `other`, but for what blending rounds away.
         func shows(_ other: [UInt8]?) -> Bool {
             guard let now = screen(), let other, now.count == other.count else { return false }
-            return zip(now, other).allSatisfy { abs(Int($0) - Int($1)) <= 2 }
+            return now == other || zip(now, other).allSatisfy { abs(Int($0) - Int($1)) <= 2 }
         }
         /// The row as SwiftUI draws it now, mid-animation too.
         func picture(of eventID: String) -> Data? {
@@ -2011,13 +2016,13 @@ struct TimelineHostedTests {
 
     // MARK: Motion
 
-    private static let watched = Date()
+    private let watched = Date()
 
     /// Messages that come while the reader watches, each from someone else than the one before.
-    private static func arriving(_ range: Range<Int>) -> [ChatMessage] {
+    private func arriving(_ range: Range<Int>) -> [ChatMessage] {
         range.map { index in
             ChatMessage(
-                id: "New-\(index)", roomID: room.id, senderID: index % 2 == 0 ? user : "@other:example.org",
+                id: "New-\(index)", roomID: Self.room.id, senderID: index % 2 == 0 ? Self.user : "@other:example.org",
                 senderName: index % 2 == 0 ? "Reader" : "Other", body: "New \(index)",
                 timestamp: watched.addingTimeInterval(Double(index)))
         }
@@ -2047,7 +2052,7 @@ struct TimelineHostedTests {
         let harness = try await conversation()
         defer { harness.close() }
         let height = contentHeight(harness)
-        harness.service.messages += Self.arriving(0..<count)
+        harness.service.messages += arriving(0..<count)
         harness.hold(at: 0)
         let first = harness.travels()
         #expect(abs(harness.distanceFromBottom) < 1)
@@ -2060,9 +2065,20 @@ struct TimelineHostedTests {
         #expect(abs(harness.distanceFromBottom) < 1)
     }
 
-    @Test("The first frame of a change looks like the last one before it", arguments: [true, false])
-    func motionStartsFromTheScreen(arrival: Bool) async throws {
-        let harness = try await conversation()
+    enum FirstFrame: CaseIterable {
+        case arrival, arrivalUnderTables, edit, jump
+    }
+
+    @Test("The first frame of a change looks like the last one before it", arguments: FirstFrame.allCases)
+    func motionStartsFromTheScreen(change: FirstFrame) async throws {
+        var messages = Self.messages(0..<40)
+        if change == .arrivalUnderTables {
+            for index in 0..<40 {
+                messages[index].formattedBody =
+                    "<table><tr><th>Service</th><th>p95</th></tr><tr><td>Search \(index)</td><td>95 ms</td></tr></table>"
+            }
+        }
+        let harness = try await conversation(messages)
         defer { harness.close() }
         // Still off screen, but ordered in, so the window server composites it.
         harness.window.orderFrontRegardless()
@@ -2075,10 +2091,11 @@ struct TimelineHostedTests {
                 before = now
                 return unchanged == 10
             })
-        if arrival {
-            harness.service.messages += Self.arriving(0..<3)
-        } else {
-            harness.service.messages[37].body += "\nOne more line"
+        switch change {
+        case .arrival, .arrivalUnderTables: harness.service.messages += arriving(0..<3)
+        case .edit: harness.service.messages[37].body += "\nOne more line"
+        // Close enough to glide all the way, with its highlight still above the pane.
+        case .jump: harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-27")
         }
         harness.hold(at: 0)
         #expect(await eventually(timeout: .seconds(1)) { harness.shows(before) })
@@ -2095,7 +2112,7 @@ struct TimelineHostedTests {
         let short = change == .history
         let harness =
             change == .opening
-            ? Harness(messages: Self.arriving(0..<30), height: 700)
+            ? Harness(messages: arriving(0..<30), height: 700)
             : try await conversation(Self.messages(short ? 36..<40 : 0..<40))
         defer { harness.close() }
         let rows = harness.rowCount
@@ -2105,16 +2122,16 @@ struct TimelineHostedTests {
         case .catchUp: harness.service.messages += Self.messages(40..<43)
         case .readingAbove:
             harness.scroll(toTop: harness.clip.bounds.minY - 60)
-            harness.service.messages += Self.arriving(0..<1)
+            harness.service.messages += arriving(0..<1)
         case .scrolling:
             NotificationCenter.default.post(
                 name: NSScrollView.willStartLiveScrollNotification, object: harness.scrollView)
-            harness.service.messages += Self.arriving(0..<1)
+            harness.service.messages += arriving(0..<1)
         case .replaced:
             // A send confirmed under another ID.
-            harness.service.messages[39...] = Self.arriving(0..<1)[...]
+            harness.service.messages[39...] = arriving(0..<1)[...]
         case .taller:
-            harness.service.messages += Self.arriving(0..<1).map {
+            harness.service.messages += arriving(0..<1).map {
                 var message = $0
                 message.body = String(repeating: "Line\n", count: 25)
                 return message
@@ -2176,10 +2193,10 @@ struct TimelineHostedTests {
             guard let row = harness.rowFrame(showing: id), let travel = harness.travels()[id] else { return nil }
             return row.minY - harness.clip.bounds.minY + travel.lag
         }
-        harness.service.messages += Self.arriving(0..<1)
+        harness.service.messages += arriving(0..<1)
         harness.hold(at: 0.03)
         let before = try ["Message-39", "New-0"].map { try #require(drawn($0)) }
-        harness.service.messages += Self.arriving(1..<2)
+        harness.service.messages += arriving(1..<2)
         let after = try ["Message-39", "New-0"].map { try #require(drawn($0)) }
         for (before, after) in zip(before, after) { #expect(abs(before - after) < 0.5) }
         #expect(await finish(harness))
@@ -2190,7 +2207,7 @@ struct TimelineHostedTests {
         let harness = try await conversation()
         defer { harness.close() }
         for index in 0..<4 {
-            harness.service.messages += Self.arriving(index..<index + 1)
+            harness.service.messages += arriving(index..<index + 1)
             for _ in 0..<3 {
                 let lags = harness.travels().values.map(\.lag)
                 #expect(try #require(lags.max()) - (try #require(lags.min())) < 1, "\(lags)")
@@ -2214,7 +2231,7 @@ struct TimelineHostedTests {
     func readerEndsArrival(by input: TakeOver) async throws {
         let harness = try await conversation()
         defer { harness.close() }
-        harness.service.messages += Self.arriving(0..<1)
+        harness.service.messages += arriving(0..<1)
         harness.hold(at: 0.03)
         try #require(!harness.still)
         let scrollView = try #require(harness.scrollView)
@@ -2265,7 +2282,7 @@ struct TimelineHostedTests {
         let harness = try await conversation()
         defer { harness.close() }
         if arrival {
-            harness.service.messages += Self.arriving(0..<1)
+            harness.service.messages += arriving(0..<1)
         } else {
             harness.service.messages[38].body = "Edited"
         }
@@ -2318,7 +2335,7 @@ struct TimelineHostedTests {
         let harness = try await conversation(messages)
         defer { harness.close() }
         try await reducingMotion {
-            harness.service.messages += Self.arriving(0..<1)
+            harness.service.messages += arriving(0..<1)
             harness.hold(at: 0)
             let first = harness.travels()
             #expect(first["New-0"]?.opacity == 0)
@@ -2364,7 +2381,7 @@ struct TimelineHostedTests {
     func jumpLeavesArrivalBehind() async throws {
         let harness = try await conversation(Self.messages(0..<120))
         defer { harness.close() }
-        harness.service.messages += Self.arriving(0..<1)
+        harness.service.messages += arriving(0..<1)
         harness.hold(at: 0.03)
         try #require(!harness.still)
         harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-20")
@@ -2374,6 +2391,47 @@ struct TimelineHostedTests {
         // Only the jump itself moves them, all alike.
         #expect(Set(landed.values.map { $0.lag.rounded() }).count == 1)
         #expect(await finish(harness))
+    }
+
+    @Test("A jump and an arrival at once both end in their places, with no gap on the way", arguments: [true, false])
+    func jumpMeetsArrival(jumpFirst: Bool) async throws {
+        let harness = try await conversation(Self.messages(0..<120))
+        defer { harness.close() }
+        if jumpFirst {
+            VoiceOver.listen()
+            defer { VoiceOver.done() }
+            try await jumpToRecent(harness)
+            harness.hold(at: 0.03)
+            try #require(harness.drawn().lag != 0)
+            harness.hold(at: nil)
+            harness.service.messages += arriving(0..<1)
+        } else {
+            harness.service.messages += arriving(0..<1)
+            harness.hold(at: 0.03)
+            try #require(!harness.still)
+            harness.hold(at: nil)
+            harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-100")
+        }
+        harness.layout()
+        func middle() -> CGFloat? {
+            harness.cell(showing: "Message-100").map { $0.convert($0.bounds, to: nil).midY }
+        }
+        let landed = middle()
+        var frames: [(lag: CGFloat, faults: [String])] = []
+        #expect(
+            await eventually {
+                harness.layout()
+                frames.append(harness.drawn())
+                return frames.last?.lag == 0 && harness.still
+            })
+        #expect(frames.flatMap(\.faults).isEmpty, "\(frames.filter { !$0.faults.isEmpty }.prefix(3))")
+        if jumpFirst {
+            #expect(abs(harness.distanceFromBottom) < 1)
+            #expect(harness.cell(showing: "New-0") != nil)
+        } else {
+            #expect(abs(try #require(landed) - (harness.composerTop + harness.headerBottom) / 2) <= 1)
+            #expect(middle() == landed)
+        }
     }
 
     /// The pane closed and opened again, as from the replies bar, or moved between the side and the overlay.

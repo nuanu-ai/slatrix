@@ -581,9 +581,10 @@ class MessageTextView: NSTextView {
 
     // AppKit drops what a text view has drawn outside the pane, though a row leaving it is still drawn on its way out.
     override var visibleRect: NSRect {
-        guard let table = enclosingScrollView?.documentView as? TimelineTableView, table.moves else {
-            return super.visibleRect
-        }
+        // A table in a message scrolls sideways in a scroll view of its own.
+        var pane = enclosingScrollView
+        while let inner = pane, !(inner is TimelineScrollView) { pane = inner.enclosingScrollView }
+        guard let table = pane?.documentView as? TimelineTableView, table.moves else { return super.visibleRect }
         return bounds.intersection(convert(table.visibleRect, from: table))
     }
 

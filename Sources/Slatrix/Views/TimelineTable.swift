@@ -1133,6 +1133,8 @@ struct TimelineTable: NSViewRepresentable {
         animation.fromValue = -table.easing
         animation.toValue = 0
         animation.duration = Motion.travelDuration
+        // As in `travel`.
+        animation.fillMode = .backwards
         animation.timingFunction = Motion.curve
         glides += 1
         let glide = glides
