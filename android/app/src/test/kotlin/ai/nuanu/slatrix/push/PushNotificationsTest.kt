@@ -8,6 +8,7 @@ import ai.nuanu.slatrix.core.IdentityState
 import ai.nuanu.slatrix.core.IdentityStatus
 import ai.nuanu.slatrix.core.NotificationPreferences
 import ai.nuanu.slatrix.core.NotifyAbout
+import ai.nuanu.slatrix.core.ReadRoom
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -277,6 +278,22 @@ class PushNotificationsTest {
     }
 
     // capability: notifications.alert
+    @Test fun leavingARoomTakesBackItsThreadAlertsToo() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.cancelAll()
+        val notifications = PushNotifications(context)
+        val verified = IdentityState(status = IdentityStatus.Verified)
+        notifications.show("@alex:example.org", "!team:example.org", "\$message", notificationMessage(), verified)
+        notifications.show("@alex:example.org", "!team:example.org", "\$reply", notificationMessage(threadId = "\$root"), verified)
+        notifications.show("@alex:example.org", "!other:example.org", "\$elsewhere", notificationMessage(), verified)
+
+        notifications.clearRead(ReadRoom("!team:example.org", null, left = true))
+        assertEquals(listOf("!other:example.org"), manager.activeNotifications.map { it.tag })
+    }
+
+    // capability: notifications.alert
     @Test fun theAlertOfADeletedMessageIsTakenBack() = runTest {
         val context = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -301,6 +318,8 @@ class PushNotificationsTest {
             }
         }
 
+        notifications.clearDeleted(client, "!other:example.org")
+        assertEquals("Only the room asked about", 3, manager.activeNotifications.size)
         notifications.clearDeleted(client)
         assertEquals(setOf("\$kept", "\$unreachable"), manager.activeNotifications.map {
             shadowOf(it.notification.contentIntent).savedIntent.getStringExtra(PushNotifications.EVENT_ID)

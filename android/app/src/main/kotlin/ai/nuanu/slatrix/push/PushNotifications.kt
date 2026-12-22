@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.service.notification.StatusBarNotification
 import ai.nuanu.slatrix.MainActivity
 import ai.nuanu.slatrix.R
 import ai.nuanu.slatrix.core.EventContentRead
@@ -19,6 +20,7 @@ import ai.nuanu.slatrix.core.readEventContent
 import ai.nuanu.slatrix.core.quietly
 import ai.nuanu.slatrix.core.IdentityStatus
 import ai.nuanu.slatrix.core.NotificationPreferences
+import ai.nuanu.slatrix.core.ReadRoom
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
@@ -62,6 +64,12 @@ class PushNotifications(private val context: Context) {
      * its thread [threadRoot], or with no room every one. Reading a channel doesn't read its threads.
      */
     fun clearMessages(roomId: String? = null, threadRoot: String? = null, throughTimestamp: Long? = null) =
+        clear(messages(roomId, threadRoot, throughTimestamp))
+
+    fun clear(alerts: List<StatusBarNotification>) = alerts.forEach { manager.cancel(it.tag, it.id) }
+
+    /** The message alerts showing now that [clearMessages] would clear. */
+    fun messages(roomId: String? = null, threadRoot: String? = null, throughTimestamp: Long? = null): List<StatusBarNotification> =
         manager.activeNotifications.filter { active ->
             val extras = active.notification.extras
             val alertThread = extras?.getString(THREAD_ID)
@@ -70,12 +78,17 @@ class PushNotifications(private val context: Context) {
                 (roomId == null || active.tag == roomId) &&
                 (roomId == null || alertThread == threadRoot) &&
                 (throughTimestamp == null || alertTime <= 0L || alertTime <= throughTimestamp)
-        }.forEach { manager.cancel(it.tag, it.id) }
+        }
 
-    /** Takes back the alerts of messages deleted since. */
-    suspend fun clearDeleted(client: Client) {
+    /** Clears what [read] covers: a room you left keeps nothing, its threads' alerts included. */
+    fun clearRead(read: ReadRoom) =
+        if (read.left) clear(read.roomId) else clearMessages(read.roomId, throughTimestamp = read.throughTimestamp)
+
+    /** Takes back the alerts of messages deleted since, in one room or in all. */
+    suspend fun clearDeleted(client: Client, roomId: String? = null) {
         for (alert in manager.activeNotifications) {
-            val eventId = alert.notification.extras?.getString(EVENT_ID)?.takeIf { alert.notification.channelId == CHANNEL } ?: continue
+            val eventId = alert.notification.extras?.getString(EVENT_ID)
+                ?.takeIf { alert.notification.channelId == CHANNEL && (roomId == null || alert.tag == roomId) } ?: continue
             val deleted = quietly {
                 client.getRoom(alert.tag)?.use { room -> room.loadOrFetchEvent(eventId).use { readEventContent(it) == EventContentRead.Redacted } }
             }
