@@ -197,6 +197,7 @@ import Observation
         guard let user = service.user, agent.accepts(user.id), let storeID = service.agentStoreID else {
             throw MatrixServiceError.request("Couldn’t restore the agent. Try again.")
         }
+        sign(service, for: agent)
         // Signing back in must never restore revoked privileges.
         guard agent.phase != .configured else { return service }
         if agent.phase != .registered {
@@ -214,6 +215,11 @@ import Observation
         agent.phase = .configured
         try updateAgent(agent)
         return service
+    }
+
+    /// Runs beside the setup, which doesn't depend on it, and again at every launch until it succeeds.
+    private func sign(_ service: MatrixService, for agent: SavedAgent) {
+        Task { try? await service.signDevice(password: agent.password) }
     }
 
     var senderName: String? {
@@ -307,6 +313,9 @@ import Observation
             current.errorMessage = MatrixService.safeError(error)
         }
         do { savedAgents = try credentials.agents() } catch { current.errorMessage = MatrixService.safeError(error) }
+        for agent in savedAgents where agent.phase == .configured {
+            if let service = services.first(where: { $0.user?.id == agent.userID }) { sign(service, for: agent) }
+        }
         restored = true
     }
 

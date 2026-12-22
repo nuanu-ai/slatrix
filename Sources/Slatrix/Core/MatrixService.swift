@@ -6434,6 +6434,17 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             return nil
         }
     }
+    /// Signs this device with the account's own identity, replacing one whose keys are gone. Element exchanges
+    /// encrypted messages only with signed devices. For an account that has no other device to vouch for this one.
+    func signDevice(password: String) async throws {
+        guard let id = user?.id else { throw MatrixServiceError.signedOut }
+        let encryption = try requireClient().encryption()
+        // Startup reads the saved device first; asking sooner would reset an identity that is already good.
+        await encryption.waitForE2eeInitializationTasks()
+        guard encryption.verificationState() == .unverified, let reset = try await encryption.resetIdentity()
+        else { return }
+        try await reset.reset(auth: .password(passwordDetails: .init(identifier: id, password: password)))
+    }
     func recoverEncryption(recoveryKey: String) async throws {
         try await requireClient().encryption().recover(recoveryKey: recoveryKey)
     }

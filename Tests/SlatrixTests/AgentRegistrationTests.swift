@@ -165,6 +165,21 @@ import Testing
         await returned.stopForChecks()
     }
 
+    @Test("A new agent signs its own device, so people on Element can exchange encrypted messages with it")
+    func signedDevice() async throws {
+        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
+        let root = try TemporaryDirectory()
+        let credentials = SecureSessionStore(file: root.path("sessions"))
+        let accounts = Accounts(credentials: credentials, roots: [root.path("data"), root.path("cache")])
+        accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
+        let created = try await accounts.createAgent(
+            AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude", alias: "claude-agent"))
+        let agent = try #require(created)
+        let password = try #require(credentials.agents().first?.password)
+        #expect(await eventually { server.crossSigningPassword == password })
+        await agent.stopForChecks()
+    }
+
     @Test("A generated account can sign back in after logout without regaining any CLI access")
     func signInAgain() async throws {
         let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
