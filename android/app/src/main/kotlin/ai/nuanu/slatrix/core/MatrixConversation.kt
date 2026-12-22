@@ -340,7 +340,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private var pendingAnchor: String? = null
     /** The message [pending] was opened for by a jump, which lights up as it takes over. */
     private var goingTo: String? = null
-    private var finding: Job? = null
+    @Volatile private var finding: Job? = null
     /** Whether this conversation can stay warm in cache: live, healthy, and without an in-flight target jump. */
     internal val canKeep: Boolean
         get() = !mutableState.value.focused && !mutableState.value.seekingTarget &&
@@ -688,7 +688,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         }
 
     fun loadOlder(): Job = operations.launch {
-            if (!pageLock.tryLock()) return@launch
+            if (!afterJump() || !pageLock.tryLock()) return@launch
             try {
                 caughtUp()
                 if (!mutableState.value.hasMore || blankPages >= MAX_BLANK_PAGES) return@launch
@@ -795,7 +795,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     fun loadNewer(anchor: String?) {
         operations.launch {
-            if (!pageLock.tryLock()) return@launch
+            if (!afterJump() || !pageLock.tryLock()) return@launch
             try {
                 val focused = shown?.takeIf { it.focused } ?: return@launch
                 if (pending != null) return@launch
@@ -829,6 +829,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** Takes a conversation opened at an older message to its newest, live, as Slack's jump to recent messages does. */
     fun showNewest() {
+        stay()
         operations.launch {
             pageLock.withLock {
                 try {
@@ -943,6 +944,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     suspend fun send(message: ComposerMessage): Boolean {
         if (!lifetime.isActive || message.body.isBlank()) return false
+        if (message.target !is ComposerTarget.Edit) stay()
         val task = operations.async {
             if (!sendLock.tryLock()) return@async false
             try {
@@ -1080,6 +1082,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** Prepares and sends each in turn, so they arrive in the order picked, even once the conversation has closed. */
     fun sendAttachments(attachments: List<suspend () -> OutgoingAttachment>) {
+        stay()
         sending.launch {
             for (prepare in attachments) {
                 val sent = quietly {
@@ -1247,7 +1250,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     /** Clears per-visit jump/unread state when parking a conversation in cache so Frame 1 of reuse never flashes it. */
     internal fun clearVisit() {
-        finding?.cancel()
+        stay()
         target = null
         forgetAnchor()
         visitCleared = true
@@ -1328,7 +1331,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * it has loaded, and until then what is on screen stays. False when nothing is loaded yet to stay on.
      */
     fun goTo(eventId: String): Boolean {
-        finding?.cancel()
+        stay()
         if (show(eventId)) return true
         val state = mutableState.value
         if (stopped || view != ConversationView.Timeline || state.loading || state.preview || state.failed || state.seekingTarget) return false
@@ -1341,9 +1344,19 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 currentCoroutineContext().ensureActive()
                 false
             }
-            if (!found) announce("Couldn’t open this message.")
+            // On its own, so the next jump doesn't leave the notice up.
+            if (!found) operations.launch { announce("Couldn’t open this message.") }
         }
         return true
+    }
+
+    /** Gives up a jump still loading: whatever the reader did last is where they go. */
+    fun stay() { finding?.cancel() }
+
+    /** Waits out a jump still loading. False when it went elsewhere, where a page asked for here isn't wanted. */
+    private suspend fun afterJump(): Boolean {
+        val here = shown
+        while (true) (finding?.takeUnless { it.isCompleted } ?: return shown === here).join()
     }
 
     /** Swaps in the timeline around [eventId] once it holds it. */

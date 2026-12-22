@@ -1597,6 +1597,87 @@ class MatrixConversationTest {
     }
 
     // capability: conversation.jump-to-message
+    @Test fun goingToTheNewestOrSendingGivesUpAJumpStillLoading() = runTest {
+        val message = ComposerMessage("On it", null, emptyList(), false)
+        val file: suspend () -> OutgoingAttachment = { OutgoingAttachment("/cache/a.txt", "a.txt", "text/plain", 1, null, null) }
+        for ((what, act) in listOf<Pair<String, suspend (MatrixConversation) -> Unit>>("The newest" to { it.showNewest() },
+            "A message" to { it.send(message) }, "A file" to { it.sendAttachments(listOf(file)) })) {
+            val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+            live.sendResults.send(Result.success(object : SendHandle(NoHandle) {}))
+            val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))).apply { aroundReady = CompletableDeferred() }
+            val conversation = MatrixConversation(backgroundScope, room, work = work)
+            conversation.state.first { !it.loading }
+            val seen = mutableListOf<ConversationState>()
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { conversation.state.collect { seen += it } }
+            conversation.goTo("\$old")
+            runCurrent()
+            act(conversation)
+            runCurrent()
+            checkNotNull(room.aroundReady).complete(Unit)
+            advanceUntilIdle()
+            assertTrue("$what is the reader's last word", seen.none { it.focused })
+            conversation.close()
+        }
+    }
+
+    // capability: conversation.history
+    @Test fun aPageAskedForDuringAJumpLoadsOnceTheJumpFails() = runTest {
+        for (fails in listOf(true, false)) {
+            val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest"))).apply { page.complete(true) }
+            val around = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"))).apply { page.complete(true) }
+            val room = JumpRoom(live, around).apply {
+                aroundReady = CompletableDeferred()
+                if (fails) aroundFailure = IllegalStateException("Offline")
+            }
+            val conversation = MatrixConversation(backgroundScope, room, work = work)
+            conversation.state.first { !it.loading }
+            conversation.goTo("\$old")
+            runCurrent()
+            repeat(3) { conversation.loadOlder() }
+            runCurrent()
+            assertEquals("The jump goes first", 0, live.pages)
+            checkNotNull(room.aroundReady).complete(Unit)
+            conversation.state.first { if (fails) !it.hasMore else it.focused }
+            advanceUntilIdle()
+            assertEquals("Once, and only where it was asked", if (fails) 1 to 0 else 0 to 0, live.pages to around.pages)
+            conversation.close()
+        }
+    }
+
+    // capability: conversation.jump-to-newest
+    @Test fun reachingTheNewestDuringAJumpTurnsLiveOnceTheJumpFails() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"))))
+        val conversation = MatrixConversation(backgroundScope, room, at = "\$old", work = work)
+        conversation.state.first { it.focused && !it.loading }
+        live.emit(listOf(TimelineDiff.PushFront(conversationItem("old-live", "\$old", "Earlier"))))
+        room.aroundReady = CompletableDeferred()
+        room.aroundFailure = IllegalStateException("Offline")
+        conversation.goTo("\$older")
+        runCurrent()
+        conversation.loadNewer("\$old")
+        runCurrent()
+        checkNotNull(room.aroundReady).complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("Earlier", "Latest"), conversation.state.value.rows.messages.map { it.body })
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun theNoticeOfAFailedJumpGoesEvenWhenAnotherJumpFollows() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        val room = JumpRoom(live, ConversationTimeline(emptyList())).apply { aroundFailure = IllegalStateException("Offline") }
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
+        conversation.state.first { !it.loading }
+        conversation.goTo("\$old")
+        conversation.state.first { it.notice != null }
+        conversation.goTo("\$new")
+        advanceUntilIdle()
+        assertNull(conversation.state.value.notice)
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
     @Test fun aJumpInAThreadLoadsRepliesUntilItsOwnIsThere() = runTest {
         val gate = CompletableDeferred<Unit>()
         val timeline = object : Timeline(NoHandle) {
@@ -2549,16 +2630,16 @@ internal class ConversationContent(val type: MessageType) : RoomMessageEventCont
 }
 
 /** The parent a quote shows once the SDK has it. */
-private val quotedParent = EmbeddedEventDetails.Ready(
+internal val quotedParent = EmbeddedEventDetails.Ready(
     TimelineItemContent.MsgLike(MsgLikeContent(
         MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Ship it?", null)), "Ship it?", false, null)), null, null, null)),
     "@sam:example.org", ProfileDetails.Ready("Sam Okafor", false, null, null, null), 1_700_000_000_000u, EventOrTransactionId.EventId("\$p"))
 
-/** The reply `$b`, "Yes", with what the SDK holds of its parent `$p`. */
-private fun quoting(parent: EmbeddedEventDetails) = conversationItem("b", "\$b", "Yes", content = TimelineItemContent.MsgLike(MsgLikeContent(
+/** A reply, "Yes", with what the SDK holds of its parent. */
+internal fun quoting(parent: EmbeddedEventDetails, id: String = "b", parentId: String = "\$p") = conversationItem(id, "\$$id", "Yes", content = TimelineItemContent.MsgLike(MsgLikeContent(
     MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Yes", null)), "Yes", false, null)),
     object : InReplyToDetails(NoHandle) {
-        override fun eventId(): String = "\$p"
+        override fun eventId(): String = parentId
         override fun event(): EmbeddedEventDetails = parent
     }, null, null)))
 

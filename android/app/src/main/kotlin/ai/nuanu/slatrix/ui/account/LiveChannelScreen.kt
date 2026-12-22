@@ -118,7 +118,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     threadRoot: String? = null, actions: MessageActions = MessageActions(), composerActions: ComposerActions = ComposerActions(),
     /** Asked, with the oldest message on screen, once the reader reaches the newest of a conversation opened at an older one. */
     onLoadNewer: (anchor: String?) -> Unit = {},
-    /** Takes a conversation opened at an older message to its newest, live. */
+    /** The reader goes to the newest message, for which a conversation opened at an older one turns live. */
     onShowNewest: () -> Unit = {},
     /** Opens a message where it is, highlighted, as a tap on a reply's quote does. */
     onOpenMessage: (eventId: String) -> Unit = {},
@@ -692,8 +692,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 exit = fadeOut(Motion.gentle()) + scaleOut(Motion.gentle(), targetScale = 0.8f)) {
                 Surface({
                     following = true
-                    if (state.focused) onShowNewest()
-                    else jumps.launch { list.toNewest(isThread, reach) }
+                    onShowNewest()
+                    if (!state.focused) jumps.launch { list.toNewest(isThread, reach) }
                 }, Modifier.size(UiMetrics.Touch).semantics { contentDescription = "Jump to recent messages" }, shape = CircleShape,
                     color = colors.bubbleIn, contentColor = colors.textSecondary, shadowElevation = UiMetrics.Hairline * 2) {
                     Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.ArrowDownward, null, Modifier.size(UiMetrics.Icon)) }
