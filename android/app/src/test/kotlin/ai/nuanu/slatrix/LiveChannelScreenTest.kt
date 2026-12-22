@@ -665,6 +665,28 @@ class LiveChannelScreenTest {
 
     private val progress = hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)
 
+    // capability: notifications.alert
+    @Test fun onlyTheNewestMessagesInViewCountAsWatched() {
+        val many = (1..80).map { message("Message $it", minutes = it) }
+        val state = mutableStateOf(ConversationState(many, loading = false, highlight = "\$Message 20"))
+        var watching: Boolean? = null
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {},
+                    onWatching = { watching = it })
+            }
+        }
+        compose.onNodeWithText("Message 20").assertIsDisplayed()
+        compose.runOnIdle { assertNotEquals("Opened at an older message", true, watching) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.runOnIdle { assertEquals("Back at the newest", true, watching) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+        compose.runOnIdle { assertEquals("Reading older messages", false, watching) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.runOnIdle { state.value = state.value.copy(focused = true) }
+        compose.runOnIdle { assertEquals("At the end of what is loaded around an old message", false, watching) }
+    }
+
     // capability: conversation.jump-to-message
     @Test fun aJumpShowsItsMessageAndAsksForNewerOnceTheNewestShows() {
         val many = (1..200).map { message("Message $it", minutes = it) }

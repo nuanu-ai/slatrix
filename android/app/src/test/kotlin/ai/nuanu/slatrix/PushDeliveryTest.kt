@@ -153,45 +153,6 @@ class PushDeliveryTest {
         assertEquals("reminders", manager.activeNotifications.single().notification.channelId)
     }
 
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    @Test fun activeOpenTargetTracksThreadsAndChannels() = runTest {
-        val roomA = ai.nuanu.slatrix.core.RoomSummary("!a:example.org", "A", false, "", ai.nuanu.slatrix.core.UnreadBadge.None, "A", 0)
-        val roomB = ai.nuanu.slatrix.core.RoomSummary("!b:example.org", "B", false, "", ai.nuanu.slatrix.core.UnreadBadge.None, "B", 1)
-        val client = object : Client(NoHandle) {
-            override fun getRoom(roomId: String): Room = object : Room(NoHandle) {
-                override fun id(): String = roomId
-                override fun ownUserId(): String = "@me:example.org"
-                override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline =
-                    object : Timeline(NoHandle) {
-                        override suspend fun addListener(listener: TimelineListener): TaskHandle =
-                            object : TaskHandle(NoHandle) { override fun cancel() = Unit }
-                    }
-                override suspend fun loadComposerDraft(threadRoot: String?): ComposerDraft? = null
-            }
-        }
-        val workspace = ai.nuanu.slatrix.core.MatrixWorkspace(backgroundScope, client)
-        val threads = ai.nuanu.slatrix.core.MatrixWorkspace(backgroundScope, client)
-        val seen = mutableListOf<Pair<String, String?>?>()
-        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            activeOpenTarget(MutableStateFlow(workspace), MutableStateFlow(threads)).collect { seen += it }
-        }
-        try {
-            assertEquals(null, seen.last())
-            threads.open(roomB, threadRoot = "\$root")
-            assertEquals("!b:example.org" to "\$root", seen.last())
-            threads.back()
-            assertEquals(null, seen.last())
-            workspace.open(roomA)
-            assertEquals("!a:example.org" to null, seen.last())
-            threads.open(roomB, threadRoot = "\$root")
-            assertEquals("!b:example.org" to "\$root", seen.last())
-        } finally {
-            job.cancel()
-            threads.close()
-            workspace.close()
-        }
-    }
-
     // capability: thread.from-notification
     @Test fun tappingAReminderForAThreadReplyResolvesItsThreadBeforeJumping() = runTest {
         val roomSummary = ai.nuanu.slatrix.core.RoomSummary("!team:example.org", "Team", false, "",

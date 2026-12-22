@@ -87,6 +87,7 @@ import androidx.compose.ui.text.withLink
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -131,7 +132,9 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     /** Opens a thread to reply in it, from a message's menu; [onOpenThread] opens one to read. */
     onReplyInThread: (rootEventId: String) -> Unit = onOpenThread,
     /** Told once a jumped-to highlighted message is decrypted and visible in the viewport. */
-    onHighlightSeen: (ConversationMessage) -> Unit = {}) {
+    onHighlightSeen: (ConversationMessage) -> Unit = {},
+    /** Told whether the reader is looking at the newest messages, where one that arrives is seen. */
+    onWatching: (Boolean) -> Unit = {}) {
     val colors = SlatrixTheme.colors
     val context = LocalContext.current
     val list = rememberLazyListState()
@@ -231,6 +234,14 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         if (isThread) snapshotFlow { list.layoutInfo.totalItemsCount == rows.size + 2 }.first { it }
         snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
             following = !scrolling && list.atBottom(isThread)
+        }
+    }
+    val showsNewest by rememberUpdatedState(jumped && ready && !state.focused)
+    val watch by rememberUpdatedState(onWatching)
+    LaunchedEffect(lifecycle) {
+        // Leaving the app stops its frames, so this ends with the lifecycle rather than with a recomposition.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try { snapshotFlow { showsNewest && following }.collect { watch(it) } } finally { watch(false) }
         }
     }
     LaunchedEffect(if (isThread) newest else newest?.id) {

@@ -176,12 +176,12 @@ class PushNotificationsTest {
         val notifications = PushNotifications(context)
         val verified = IdentityState(status = IdentityStatus.Verified)
 
-        PushNotifications.openRoom = "!team:example.org"
+        PushNotifications.watched = "!team:example.org" to null
         try {
             notifications.show("@alex:example.org", "!team:example.org", "\$while-open", notificationMessage(), verified)
             assertTrue(manager.activeNotifications.isEmpty())
         } finally {
-            PushNotifications.openRoom = null
+            PushNotifications.watched = null
         }
 
         notifications.show("@alex:example.org", "!team:example.org", "\$first", notificationMessage(), verified)
@@ -224,8 +224,7 @@ class PushNotificationsTest {
         val notifications = PushNotifications(context)
         val verified = IdentityState(status = IdentityStatus.Verified)
 
-        PushNotifications.openRoom = "!team:example.org"
-        PushNotifications.openThread = "\$root"
+        PushNotifications.watched = "!team:example.org" to "\$root"
         try {
             notifications.show("@alex:example.org", "!team:example.org", "\$same-thread",
                 notificationMessage(threadId = "\$root"), verified)
@@ -237,8 +236,7 @@ class PushNotificationsTest {
                 shadowOf(it.notification.contentIntent).savedIntent.getStringExtra(PushNotifications.EVENT_ID)
             }.toSet())
         } finally {
-            PushNotifications.openRoom = null
-            PushNotifications.openThread = null
+            PushNotifications.watched = null
         }
 
         notifications.show("@alex:example.org", "!team:example.org", "\$thread-alert",
@@ -249,6 +247,33 @@ class PushNotificationsTest {
         assertEquals(setOf("\$channel-mention", "\$other-thread", "\$rem"), manager.activeNotifications.map {
             shadowOf(it.notification.contentIntent).savedIntent.getStringExtra(PushNotifications.EVENT_ID)
         }.toSet())
+    }
+
+    // capability: notifications.alert
+    @Test fun aThreadReplyAlertsOverItsOpenChannelAndStaysWhenTheChannelIsRead() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.cancelAll()
+        val notifications = PushNotifications(context)
+        val verified = IdentityState(status = IdentityStatus.Verified)
+        fun shown() = manager.activeNotifications.map {
+            shadowOf(it.notification.contentIntent).savedIntent.getStringExtra(PushNotifications.EVENT_ID)
+        }.toSet()
+
+        notifications.show("@alex:example.org", "!team:example.org", "\$earlier", notificationMessage(), verified)
+        PushNotifications.watched = "!team:example.org" to null
+        try {
+            // The channel shows its own new messages; a reply shows only inside its thread.
+            notifications.show("@alex:example.org", "!team:example.org", "\$on-screen", notificationMessage(), verified)
+            notifications.show("@alex:example.org", "!team:example.org", "\$reply", notificationMessage(threadId = "\$root"), verified)
+            assertEquals(setOf("\$earlier", "\$reply"), shown())
+        } finally {
+            PushNotifications.watched = null
+        }
+
+        notifications.clearMessages("!team:example.org")
+        assertEquals(setOf("\$reply"), shown())
     }
 
     @Test fun clearMessagesThroughTimestampPreservesNewerAlerts() {
