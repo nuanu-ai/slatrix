@@ -458,11 +458,10 @@ internal fun SlatrixApp(
                                     activeThreadFeed?.markRoomRead(id, snapshots?.first)
                                     selected?.takeIf { ch -> ch.room.id == id && ch.threadRoot == null }
                                         ?.conversation?.markAllLocalThreadsRead(snapshots?.second)
-                                }, later = {
+                                }, later = { open ->
                                     LaterScreen(later, roomList?.value?.rooms.orEmpty(), { item -> rooms?.client?.let { MatrixSaved(it).preview(item) } },
                                         LaterActions({ item -> roomList?.value?.rooms?.firstOrNull { it.id == item.roomId }?.let { room ->
-                                            // A saved reply opens in its thread, so it is looked up first.
-                                            laterScope.launch { jump(room, item.eventId, workspace?.threadRootOf(room.id, item.eventId)) }
+                                            open(room, item.eventId)
                                         } }, { item, state -> laterSync.set(item.roomId, item.eventId, state) },
                                             { item, at -> laterSync.remind(item.roomId, item.eventId, at) },
                                             { item -> setSaved(item.roomId, item.eventId, false) }), laterPreviews, laterList)
@@ -728,14 +727,15 @@ private fun rememberConversation(client: Client, roomId: String, view: Conversat
 
 /** Collects the room list here, so its updates recompose Home rather than the whole app. */
 @Composable
-private fun LiveHome(userId: String, userAvatarUrl: String?, rooms: MatrixRooms?, workspace: MatrixWorkspace?, search: MatrixSearch?,
+internal fun LiveHome(userId: String, userAvatarUrl: String?, rooms: MatrixRooms?, workspace: MatrixWorkspace?, search: MatrixSearch?,
     people: MatrixPeople?, feed: MatrixActivity?,
     jump: (RoomSummary, String, String?) -> Unit, onYou: () -> Unit,
     selectedSpaceId: String?, onSpace: (String?) -> Unit, onChannels: (ChannelPage) -> Unit, onInvitation: (String) -> Unit, onNewMessage: () -> Unit,
     onPerson: (userId: String, name: String?) -> Unit,
     onSnapshotRoomThreads: (String) -> Pair<Map<String, String>?, Map<String, Pair<String?, Long>>?>,
     onRoomMarkedRead: (String, Pair<Map<String, String>?, Map<String, Pair<String?, Long>>?>?) -> Unit,
-    later: @Composable () -> Unit,
+    /** Later's page, given how to open one of its messages. */
+    later: @Composable (open: (RoomSummary, String) -> Unit) -> Unit,
     activity: @Composable () -> Unit) {
     val state = rooms?.state?.collectAsState()?.value ?: RoomListState()
     val scope = rememberCoroutineScope()
@@ -743,9 +743,17 @@ private fun LiveHome(userId: String, userAvatarUrl: String?, rooms: MatrixRooms?
     var pendingJump by remember(workspace) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val open: (String) -> Unit = remember(rooms, workspace) {
         { id ->
-            pendingJump?.cancel()
             rooms?.state?.value?.rooms?.firstOrNull { it.id == id }?.let { workspace?.open(it) }
         }
+    }
+    // A hit and a saved message don't know their thread, so it is looked up first: a reply opens in its thread.
+    val follow = { room: RoomSummary, id: String ->
+        pendingJump?.cancel()
+        pendingJump = scope.launch { jump(room, id, workspace?.threadRootOf(room.id, id)) }
+    }
+    // Whatever else the reader opens meanwhile is where they go.
+    LaunchedEffect(workspace) {
+        workspace?.selected?.map { it?.room?.id to it?.at }?.distinctUntilChanged()?.collect { pendingJump?.cancel() }
     }
     val preferences = remember(userId, context) { WorkspacePreferences(context, userId) }
     var collapsed by remember(preferences) { mutableStateOf(preferences.collapsedSections) }
@@ -781,7 +789,7 @@ private fun LiveHome(userId: String, userAvatarUrl: String?, rooms: MatrixRooms?
         },
         onNotifications = { id -> channel(id).notifications() },
         onSetNotifications = { id, choice -> channel(id).setNotifications(choice) },
-        later = later,
+        later = { later(follow) },
         search = { onClose ->
             val messages = search?.state?.collectAsState()?.value ?: MessageSearchState()
             val inScope = remember(state.rooms, selectedSpaceId) {
@@ -793,11 +801,7 @@ private fun LiveHome(userId: String, userAvatarUrl: String?, rooms: MatrixRooms?
             DisposableEffect(Unit) { onDispose { pendingJump?.cancel() } }
             SearchScreen(inScope, userId, messages, { query -> if (query == null) search?.clear() else search?.search(query) },
                 { search?.loadMore() }, { hit ->
-                    // A hit doesn't know its thread, so it is looked up first: a reply opens in its thread.
-                    state.rooms.firstOrNull { it.id == hit.roomId }?.let { room ->
-                        pendingJump?.cancel()
-                        pendingJump = scope.launch { jump(room, hit.eventId, workspace?.threadRootOf(room.id, hit.eventId)) }
-                    }
+                    state.rooms.firstOrNull { it.id == hit.roomId }?.let { room -> follow(room, hit.eventId) }
                 }, recents, { recents = recentStore.add(it) }, people?.results?.collectAsState()?.value ?: PeopleSearchState(),
                 { people?.search(it) }, { onPerson(it.id, it.name) }, { pendingJump?.cancel(); onClose() }, open)
         }, userAvatarUrl = userAvatarUrl, activityCount = {
@@ -852,7 +856,7 @@ private fun LiveActivity(activity: MatrixActivity?, rooms: MatrixRooms?, threads
     }
 }
 
-private enum class ChannelPage { Browse, Create }
+internal enum class ChannelPage { Browse, Create }
 
 /** Resolves a tapped notification's message (following reactions) and thread root before jumping to it. */
 internal suspend fun openNotification(target: NotificationTarget, room: RoomSummary, workspace: MatrixWorkspace,

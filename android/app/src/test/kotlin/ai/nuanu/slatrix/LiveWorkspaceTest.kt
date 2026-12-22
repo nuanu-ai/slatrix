@@ -12,6 +12,7 @@ import ai.nuanu.slatrix.core.quotedParent
 import ai.nuanu.slatrix.core.quoting
 import ai.nuanu.slatrix.push.PushNotifications
 import ai.nuanu.slatrix.ui.account.LiveConversation
+import ai.nuanu.slatrix.ui.account.LiveHome
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.CompositionTracer
@@ -442,6 +443,30 @@ class LiveWorkspaceTest {
         channel.settle { compose.onAllNodes(hasContentDescription("Send message") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("Send message").performClick()
         channel.settle { "\$slow" in channel.givenUp }
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun theLastSavedMessageTappedWinsAndOpeningAnythingElseGivesItUp() = withChannel { channel ->
+        var open: (RoomSummary, String) -> Unit = { _, _ -> }
+        compose.setContent { SlatrixTheme {
+            LiveHome("@alex:example.org", null, null, channel.workspace, null, null, null, { _, id, _ -> channel.jumps += id }, {}, null, {}, {}, {}, {}, { _, _ -> },
+                { null to null }, { _, _ -> }, later = { open = it }) {}
+        } }
+        compose.onNodeWithText("Later").performClick()
+        fun tap(id: String) {
+            compose.runOnIdle { open(channel.room, id) }
+            channel.settle { channel.lookups.containsKey(id) }
+        }
+        tap("\$slow")
+        tap("\$quick")
+        channel.settle { "\$slow" in channel.givenUp }
+        channel.lookups.getValue("\$quick").complete(Unit)
+        channel.settle { channel.jumps.isNotEmpty() }
+        assertEquals(listOf("\$quick"), channel.jumps)
+
+        tap("\$next")
+        channel.workspace.open(channel.room.copy(id = "!other:example.org"))
+        channel.settle { "\$next" in channel.givenUp }
     }
 
     // capability: conversation.read
