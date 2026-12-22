@@ -11,10 +11,13 @@ import android.app.Application
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import org.junit.Assert.assertEquals
@@ -51,7 +54,7 @@ class PhotoGridTest {
         }
     }
 
-    private fun cell(index: Int) = compose.onNodeWithContentDescription("photo$index.jpg", substring = true)
+    private fun cell(index: Int) = compose.onNodeWithContentDescription("Photo ${index + 1} of", substring = true)
     private fun place(index: Int) = cell(index).fetchSemanticsNode().boundsInRoot
 
     // capability: message.photo-grid
@@ -75,14 +78,19 @@ class PhotoGridTest {
         compose.runOnIdle {
             photos.value = photos.value.map { if (it.id == "1") it.copy(reactions = listOf(MessageReaction("🎉", 2, true, listOf("@sam:example.org")))) else it }
         }
-        compose.onNode(hasContentDescription("photo1.jpg, 🎉 2")).assertExists()
+        compose.onNode(hasContentDescription("Photo 2 of 7, 🎉 2")).assertExists()
         assertEquals(Triple(first.first, first.second, fifth), Triple(place(0), place(1), place(4)))
     }
 
     // capability: message.photo-grid
     @Test fun theLastPictureShownSaysHowManyMoreThereAre() {
         show(7)
-        compose.onNode(hasContentDescription("photo4.jpg, 2 more")).assertExists()
+        compose.runOnIdle {
+            photos.value = photos.value.map { it.copy(reactions = listOf(MessageReaction("🎉", 2, true, listOf("@sam:example.org")))) }
+        }
+        compose.onNode(hasContentDescription("Photo 5 of 7, 2 more")).assertExists()
+        compose.onNodeWithText("+2", useUnmergedTree = true).assertExists()
+        compose.onAllNodesWithText("🎉 2", useUnmergedTree = true).assertCountEquals(4)
         cell(5).assertDoesNotExist()
     }
 }

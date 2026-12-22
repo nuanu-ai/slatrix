@@ -60,11 +60,12 @@ internal fun PhotoGrid(photos: List<ConversationMessage>, shape: Shape, load: Pi
         val height = width * UiMetrics.PhotoRow
         Column(Modifier.width(width).clip(shape), verticalArrangement = Arrangement.spacedBy(UiMetrics.PhotoGap)) {
             for (row in listOf(shown.take(2), shown.drop(2))) if (row.isNotEmpty()) {
-                // Three in a row load at the size two would, so a fourth or fifth picture loads none of them again.
-                val tile = with(LocalDensity.current) { (if (row.size == 1) width else width / 2).roundToPx() to height.roundToPx() }
                 Row(Modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(UiMetrics.PhotoGap)) {
                     for (photo in row) key(photo.id) {
-                        Photo(photo, if (photo === shown.last()) photos.size - shown.size else 0, tile, load,
+                        val index = shown.indexOf(photo)
+                        // By its place, not its width, so no later picture makes it load again: the third starts out alone in its row.
+                        val tile = with(LocalDensity.current) { (if (index == 2) width else width / 2).roundToPx() to height.roundToPx() }
+                        Photo(photo, "Photo ${index + 1} of ${photos.size}", if (index == shown.lastIndex) photos.size - shown.size else 0, tile, load,
                             { onLongPress(photo) }, { onView(photo, tile) }, Modifier.weight(1f).fillMaxHeight())
                     }
                 }
@@ -76,17 +77,17 @@ internal fun PhotoGrid(photos: List<ConversationMessage>, shape: Shape, load: Pi
 }
 
 @Composable
-private fun Photo(message: ConversationMessage, more: Int, tile: Pair<Int, Int>, load: PictureLoader, onLongPress: () -> Unit,
+private fun Photo(message: ConversationMessage, label: String, more: Int, tile: Pair<Int, Int>, load: PictureLoader, onLongPress: () -> Unit,
     onView: () -> Unit, modifier: Modifier) {
     val attachment = message.attachment ?: return
     val colors = SlatrixTheme.colors
     val loaded = pictureState(attachment, tile.first, tile.second, false, allowAnimation = false, load)
     // A few of the emoji people chose, and how many reactions they all make.
-    val reactions = message.reactions.takeIf { it.isNotEmpty() }?.let { all ->
+    val reactions = message.reactions.takeIf { it.isNotEmpty() && more == 0 }?.let { all ->
         all.take(REACTIONS_SHOWN).joinToString("") { it.key } + " " + all.sumOf { it.count }
     }
     Box(modifier.background(colors.sunken)
-        .semantics { contentDescription = listOfNotNull(attachment.name, reactions, "$more more".takeIf { more > 0 }).joinToString(", ") }
+        .semantics { contentDescription = listOfNotNull(label, reactions, "$more more".takeIf { more > 0 }).joinToString(", ") }
         .combinedClickable(onClickLabel = "View image", onLongClickLabel = "Message actions", role = Role.Image, onLongClick = onLongPress,
             onClick = onView), contentAlignment = Alignment.Center) {
         if (loaded.settled && loaded.bitmap == null) Icon(Icons.Outlined.Image, null, Modifier.size(UiMetrics.LargeIcon), tint = colors.textSecondary)
