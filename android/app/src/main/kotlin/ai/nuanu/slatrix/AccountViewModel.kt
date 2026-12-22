@@ -8,6 +8,7 @@ import ai.nuanu.slatrix.core.MatrixMain
 import ai.nuanu.slatrix.core.MatrixSearch
 import ai.nuanu.slatrix.core.MatrixPeople
 import ai.nuanu.slatrix.core.MatrixWorkspace
+import ai.nuanu.slatrix.core.Trip
 import ai.nuanu.slatrix.core.WrittenThreads
 import ai.nuanu.slatrix.push.NotificationTarget
 import androidx.lifecycle.AndroidViewModel
@@ -65,8 +66,9 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
                         if (next != null) {
                             val written = WrittenThreads.stored(application, WrittenThreads.WRITTEN, state.userId)
                             val drafts = CarriedDrafts(WrittenThreads.stored(application, CarriedDrafts.THREADS, state.userId), account::claimDraft)
-                            mutableWorkspace.value = MatrixWorkspace(scope, next, written = written, drafts = drafts, outbox = runtime.outbox)
-                            mutableThreads.value = MatrixWorkspace(scope, next, written = written, drafts = drafts, outbox = runtime.outbox)
+                            val trip = Trip()
+                            mutableWorkspace.value = MatrixWorkspace(scope, next, written = written, drafts = drafts, outbox = runtime.outbox, trip = trip)
+                            mutableThreads.value = MatrixWorkspace(scope, next, written = written, drafts = drafts, outbox = runtime.outbox, trip = trip)
                         } else {
                             mutableWorkspace.value = null
                             mutableThreads.value = null

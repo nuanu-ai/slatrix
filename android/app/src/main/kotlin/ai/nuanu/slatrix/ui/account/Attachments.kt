@@ -1,6 +1,5 @@
 package ai.nuanu.slatrix.ui.account
 
-import ai.nuanu.slatrix.core.ConversationMessage
 import ai.nuanu.slatrix.core.FileKind
 import ai.nuanu.slatrix.core.MatrixMedia
 import ai.nuanu.slatrix.core.BlurHash
@@ -9,7 +8,6 @@ import ai.nuanu.slatrix.core.SvgDecoder
 import ai.nuanu.slatrix.ui.designsystem.DesignTokens
 import ai.nuanu.slatrix.ui.designsystem.FadingImage
 import ai.nuanu.slatrix.ui.designsystem.Motion
-import ai.nuanu.slatrix.ui.designsystem.SlackIcons
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
 import ai.nuanu.slatrix.ui.designsystem.isMotionReduced
@@ -49,6 +47,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -94,6 +93,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
@@ -282,6 +282,8 @@ internal fun pictureState(
                 load(attachment, width, height, full)?.let { bytes ->
                     withContext(Dispatchers.Default) {
                         val anim = if (maybeAnimated) decodeAnimated(bytes, width, height) else null
+                        // Its first frame stands in wherever it shows at another size, or still.
+                        if (anim != null) decode(bytes, width, height, full)?.let { pictures.keep(cacheKey.copy(playable = false), it) }
                         if (anim != null) PictureLoadState(animated = anim, settled = true)
                         else PictureLoadState(bitmap = decode(bytes, width, height, full), settled = true)
                     }
@@ -512,7 +514,8 @@ internal data class ViewerMediaItem(
     val sender: String,
     val timestamp: Long,
     val caption: String? = null,
-    val message: ConversationMessage? = null,
+    /** Whether there is anything to do with its message yet. */
+    val actionable: Boolean = true,
 )
 
 /** Pure focal-point zoom and image-bounded pan math for [MediaViewer]. */
@@ -583,7 +586,7 @@ internal fun MediaViewer(attachment: MessageAttachment, tile: Pair<Int, Int>, lo
 
 /**
  * Full-screen media viewer on black, as in Slack: swipe between images in the conversation or Files list, focal-point
- * pinch or double-tap to zoom, image-bounded pan, vertical drag to dismiss, caption display, and Forward / Share / Save.
+ * pinch or double-tap to zoom, image-bounded pan, vertical drag to dismiss, caption display, and Share / Save / More.
  */
 @Composable
 internal fun MediaViewer(
@@ -592,7 +595,10 @@ internal fun MediaViewer(
     tile: Pair<Int, Int>,
     load: PictureLoader,
     loadFile: FileLoader?,
-    onForward: ((ViewerMediaItem) -> Unit)? = null,
+    /** Opens the actions on the message whose image is on screen, by its ID. */
+    onMore: ((String) -> Unit)? = null,
+    /** What the conversation has to say, which would be out of sight behind the viewer. */
+    notice: String? = null,
     onPageChanged: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -604,19 +610,22 @@ internal fun MediaViewer(
     val pagerState = rememberPagerState(initialPage = safeInitial) { items.size }
     val currentPage = if (items.size == 1) 0 else pagerState.currentPage.coerceIn(0, items.lastIndex)
     val currentItem = items[currentPage]
-    var notice by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(notice) { if (notice != null) { delay(UiMetrics.NoticeMillis); notice = null } }
+    var fileNotice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(fileNotice) { if (fileNotice != null) { delay(UiMetrics.NoticeMillis); fileNotice = null } }
     // Saved with the screen rather than in the dialog, whose window keeps its saved state apart.
     var scale by rememberSaveable { mutableFloatStateOf(1f) }
     var offset by rememberSaveable(stateSaver = OffsetSaver) { mutableStateOf(Offset.Zero) }
     var lastPage by rememberSaveable { mutableIntStateOf(safeInitial) }
+    var lastId by rememberSaveable { mutableStateOf(items[safeInitial].id) }
     val currentOnPageChanged by rememberUpdatedState(onPageChanged)
-    LaunchedEffect(currentPage) {
-        if (currentPage != lastPage) {
+    LaunchedEffect(currentPage, items) {
+        // Another image comes onto the same page once the one there is deleted.
+        if (currentPage != lastPage || items.none { it.id == lastId }) {
             lastPage = currentPage
+            lastId = currentItem.id
             scale = 1f
             offset = Offset.Zero
-            items.getOrNull(currentPage)?.let { currentOnPageChanged(it.id) }
+            currentOnPageChanged(currentItem.id)
         }
     }
     val currentDismiss by rememberUpdatedState(onDismiss)
@@ -629,7 +638,7 @@ internal fun MediaViewer(
         scope.launch {
             val file = try { files(item.attachment) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
             if (dismissing) return@launch
-            notice = if (file == null) "Couldn’t download ${item.attachment.name}." else try {
+            fileNotice = if (file == null) "Couldn’t download ${item.attachment.name}." else try {
                 action(file)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -835,16 +844,12 @@ internal fun MediaViewer(
                 Column(Modifier.weight(1f)) {
                     Text(currentItem.sender, style = MaterialTheme.typography.titleSmall, color = colors.onMedia, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
-                    val subtitle = if (items.size > 1) {
-                        "${dayLabel(currentItem.timestamp)} at ${timeLabel(currentItem.timestamp)} · ${pagerState.currentPage + 1}/${items.size}"
-                    } else {
-                        "${dayLabel(currentItem.timestamp)} at ${timeLabel(currentItem.timestamp)}"
-                    }
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onMedia, maxLines = 1)
-                }
-                if (onForward != null) {
-                    IconButton(onClick = { onForward(currentItem) }, enabled = !dismissing) {
-                        Icon(SlackIcons.Forward, "Forward", tint = colors.onMedia)
+                    // Short of room, the day gives way to the time and the place, which wrap before they are cut.
+                    val place = if (items.size > 1) " ·\u00A0${pagerState.currentPage + 1}/${items.size}" else ""
+                    Row(Modifier.semantics(mergeDescendants = true) {}) {
+                        Text("${dayLabel(currentItem.timestamp)} at", Modifier.weight(1f, fill = false).padding(end = UiMetrics.GapTiny), style = MaterialTheme.typography.bodySmall,
+                            color = colors.onMedia, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${timeLabel(currentItem.timestamp)}$place", style = MaterialTheme.typography.bodySmall, color = colors.onMedia)
                     }
                 }
                 if (loadFile != null) {
@@ -855,6 +860,11 @@ internal fun MediaViewer(
                         Icon(Icons.Outlined.FileDownload, "Save to device", tint = colors.onMedia)
                     }
                 }
+                // Its room stays while there is nothing to do yet, so the others don't move.
+                if (onMore != null && !currentItem.actionable) Spacer(Modifier.size(UiMetrics.Touch))
+                else if (onMore != null) {
+                    IconButton(onClick = { onMore(currentItem.id) }, enabled = !dismissing) { Icon(Icons.Outlined.MoreVert, "More", tint = colors.onMedia) }
+                }
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -862,7 +872,7 @@ internal fun MediaViewer(
                     .navigationBarsPadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                notice?.let {
+                (notice ?: fileNotice)?.let {
                     Text(it, Modifier.padding(UiMetrics.GapSmall)
                         .background(colors.mediaShade, MaterialTheme.shapes.extraLarge)
                         .padding(horizontal = UiMetrics.GapLarge, vertical = UiMetrics.GapSmall),

@@ -5,17 +5,17 @@ import ai.nuanu.slatrix.core.MessageAttachment
 import ai.nuanu.slatrix.core.MessageKind
 import ai.nuanu.slatrix.core.MessageReaction
 import ai.nuanu.slatrix.core.MessageSendState
+import ai.nuanu.slatrix.ui.account.PhotoActions
 import ai.nuanu.slatrix.ui.account.PhotoGrid
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import android.app.Application
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -37,6 +37,7 @@ class PhotoGridTest {
     private val opened = mutableListOf<String>()
     private val pressed = mutableListOf<String>()
     private val loads = mutableListOf<String>()
+    private val placed = mutableSetOf<String>()
 
     private fun photo(index: Int) = ConversationMessage("$index", "\$$index", "@mira:example.org", "Mira", "photo$index.jpg", null,
         1_700_000_000_000L + index, MessageKind.Attachment, MessageSendState.Sent, false, "M", 0,
@@ -48,9 +49,9 @@ class PhotoGridTest {
         photos.value = List(count, ::photo)
         compose.setContent {
             SlatrixTheme {
-                PhotoGrid(photos.value, MaterialTheme.shapes.large, { picture, _, _, _ -> loads += picture.name; null }, { pressed += it.id }, { message, _ -> opened += message.id }) {
-                    Text("10:07")
-                }
+                PhotoGrid(photos.value, MaterialTheme.shapes.large, { picture, _, _, _ -> loads += picture.name; null },
+                    PhotoActions({ message, _ -> opened += message.id }, { pressed += it.id },
+                        onPlaced = { message, place -> if (place == null) placed -= message.id else placed += message.id }))
             }
         }
     }
@@ -79,7 +80,7 @@ class PhotoGridTest {
         compose.runOnIdle {
             photos.value = photos.value.map { if (it.id == "1") it.copy(reactions = listOf(MessageReaction("🎉", 2, true, listOf("@sam:example.org")))) else it }
         }
-        compose.onNode(hasContentDescription("Photo 2 of 7, 🎉 2")).assertExists()
+        compose.onNodeWithContentDescription("🎉 2").assertExists()
         assertEquals(Triple(first.first, first.second, fifth), Triple(place(0), place(1), place(4)))
     }
 
@@ -92,6 +93,19 @@ class PhotoGridTest {
     }
 
     // capability: message.photo-grid
+    @Test fun aPictureThatIsGoneHasNoPlace() {
+        show(7)
+        compose.waitForIdle()
+        assertEquals(List(7) { "$it" }.toSet(), placed)
+        compose.runOnIdle { photos.value = photos.value.filter { it.id !in setOf("1", "5") } }
+        compose.waitForIdle()
+        assertEquals("From its own tile or behind the last", setOf("0", "2", "3", "4", "6"), placed)
+        compose.runOnIdle { photos.value = emptyList() }
+        compose.waitForIdle()
+        assertEquals(emptySet<String>(), placed)
+    }
+
+    // capability: message.photo-grid
     @Test fun theLastPictureShownSaysHowManyMoreThereAre() {
         show(7)
         compose.runOnIdle {
@@ -99,7 +113,8 @@ class PhotoGridTest {
         }
         compose.onNode(hasContentDescription("Photo 5 of 7, 2 more")).assertExists()
         compose.onNodeWithText("+2", useUnmergedTree = true).assertExists()
-        compose.onAllNodesWithText("🎉 2", useUnmergedTree = true).assertCountEquals(4)
+        compose.onAllNodesWithContentDescription("🎉 2").assertCountEquals(4)
+        compose.onNodeWithContentDescription("🎉 6").assertExists()
         cell(5).assertDoesNotExist()
     }
 }

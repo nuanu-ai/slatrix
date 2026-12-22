@@ -70,6 +70,10 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.swipeRight
+import ai.nuanu.slatrix.core.ConnectionState
+import ai.nuanu.slatrix.ui.account.LocalConnection
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.onFirst
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.SimpleTimeZone
@@ -1296,6 +1300,12 @@ class LiveChannelScreenTest {
     // capability: conversation.day-dividers
     @Test fun dayLabelsTurnOverAtMidnight() = daysTurnOver { announce(Intent.ACTION_DATE_CHANGED) }
 
+    // capability: conversation.floating-date
+    @Test fun theFloatingDayTurnsOverToo() = daysTurnOver(messages = 60, before = {
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { down(center); moveBy(Offset(0f, 60f)); moveBy(Offset(0f, 60f)) }
+        compose.waitForIdle()
+    }) { announce(Intent.ACTION_DATE_CHANGED) }
+
     @Test fun daysAndTimesFollowTheTimeZone() = daysTurnOver { announce(Intent.ACTION_TIMEZONE_CHANGED) }
 
     @Test fun dayLabelsTurnOverWhenTheConversationComesBack() = daysTurnOver { life ->
@@ -1310,7 +1320,7 @@ class LiveChannelScreenTest {
     }
 
     /** A message from twenty minutes ago is from today at noon and from yesterday just after midnight, so the zone moves the clock there. */
-    private fun daysTurnOver(notice: (LifecycleRegistry) -> Unit) {
+    private fun daysTurnOver(messages: Int = 1, before: () -> Unit = {}, notice: (LifecycleRegistry) -> Unit) {
         val zone = TimeZone.getDefault()
         val now = System.currentTimeMillis()
         fun clock(minutes: Int) {
@@ -1325,18 +1335,19 @@ class LiveChannelScreenTest {
             }
             compose.runOnUiThread { owner.registry.currentState = Lifecycle.State.RESUMED }
             val at = now - 20 * 60_000
-            val state = ConversationState(listOf(DayDivider("day", at), message("Just now", minutes = 0).copy(timestamp = at)), loading = false)
+            val state = ConversationState(listOf(DayDivider("day", at)) + (1..messages).map { message("Just now $it", minutes = it).copy(timestamp = at) }, loading = false, hasMore = false)
             compose.setContent {
-                CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalConnection provides ConnectionState.Connected) {
                     SlatrixTheme { LiveChannelScreen(room, state, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}) }
                 }
             }
+            before()
             compose.onNodeWithText("Today").assertExists()
             clock(10)
             compose.runOnUiThread { notice(owner.registry) }
             compose.waitForIdle()
             compose.onNodeWithText("Yesterday").assertExists()
-            compose.onNode(hasText(timeLabel(at), substring = true), useUnmergedTree = true).assertExists()
+            compose.onAllNodes(hasText(timeLabel(at), substring = true), useUnmergedTree = true).onFirst().assertExists()
         } finally {
             TimeZone.setDefault(zone)
         }

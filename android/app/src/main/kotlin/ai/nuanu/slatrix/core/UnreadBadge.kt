@@ -39,6 +39,6 @@ sealed interface UnreadBadge {
         private fun count(room: RoomUnread): Long =
             if (room.direct && !room.muted) maxOf(room.mentions, room.messages, room.notifications) else room.mentions
 
-        private fun label(count: Long): String = if (count > 99) "99+" else count.toString()
+        fun label(count: Long): String = if (count > 99) "99+" else count.toString()
     }
 }

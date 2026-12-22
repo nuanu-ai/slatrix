@@ -79,6 +79,13 @@ object Motion {
     /** The last of the way to a message far off. */
     fun <T> land(): TweenSpec<T> = tween(200, easing = CubicBezierEasing(0f, 0f, 0.2f, 1f))
 
+    /** Each way of the pulse a count gives as it grows. */
+    fun <T> pulse(): TweenSpec<T> = tween(75)
+
+    /** The day floating over a list as it starts to scroll, and leaving once it has rested. */
+    fun <T> dateIn(): TweenSpec<T> = tween(120)
+    fun <T> dateOut(): TweenSpec<T> = tween(200)
+
     /** A message that just came, or its place when it doesn't ride in. */
     fun <T> appear(): TweenSpec<T> = tween(80)
 
