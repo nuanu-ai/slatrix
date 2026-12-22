@@ -46,7 +46,8 @@ fun ConnectedAccountScreen(
     onRecover: (String) -> Unit, onCancel: () -> Unit, onRetry: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    if (!identity.requiresVerification) {
+    // An expired session can't be confirmed; what it can do, signing in again or out, is in the workspace.
+    if (!identity.requiresVerification || LocalSignInAgain.current != null) {
         content()
         return
     }
