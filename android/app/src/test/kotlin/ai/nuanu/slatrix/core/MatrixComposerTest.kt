@@ -64,6 +64,18 @@ class MatrixComposerTest {
         }
     }
 
+    // capability: composer.drafts
+    @Test fun aDraftTooLongToCarryLeavesTheOthers() = runTest {
+        fun room(id: String, text: String) = object : Room(NoHandle) {
+            override fun id() = id
+            override suspend fun loadComposerDraft(threadRoot: String?) = ComposerDraft(text, null, ComposerDraftType.NewMessage, emptyList())
+        }
+        val client = object : Client(NoHandle) {
+            override fun rooms(): List<Room> = listOf(room("!log:example.org", "x".repeat(300_000)), room("!team:example.org", "Lunch?"))
+        }
+        assertEquals(listOf("Lunch?"), CarriedDrafts.read(client, WrittenThreads()).map { it.text })
+    }
+
     @Test fun typingIsSavedAfterAPauseAndSendingClearsTheStoredDraftAtOnce() = runTest {
         val room = ComposerRoom()
         val composer = MatrixComposer(backgroundScope, room, work = StandardTestDispatcher(testScheduler)) { true }
