@@ -220,7 +220,7 @@ fun groupsUnder(previous: ConversationMessage, message: ConversationMessage): Bo
     previous.senderId == message.senderId && abs(message.timestamp - previous.timestamp) < 5 * 60_000L
 
 private const val MAX_BLANK_PAGES = 5
-private const val MAX_TARGET_PAGES = 5
+private const val MAX_TARGET_PAGES = 10
 private const val MAX_INITIAL_THREAD_PAGES = 5
 private const val ROOT_KEY = "thread-root"
 /** Process-wide prefix counter so cached snapshot rows never collide with a newly opened timeline's row keys. */
