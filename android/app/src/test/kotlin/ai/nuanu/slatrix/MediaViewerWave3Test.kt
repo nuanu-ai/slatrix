@@ -57,7 +57,7 @@ class MediaViewerWave3Test {
     }
 
     // capability: message.media-viewer
-    @Test fun mediaViewerSwipesBetweenItemsAndShowsCaptionAndForward() {
+    @Test fun mediaViewerSwipesBetweenItemsAndShowsCaptionAndActsOnTheOneOnScreen() {
         val png = ByteArrayOutputStream().apply {
             Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, this)
         }.toByteArray()
@@ -81,7 +81,7 @@ class MediaViewerWave3Test {
             timestamp = 1_700_000_060_000L,
             caption = "Second shot caption",
         )
-        var forwarded: String? = null
+        var acted: String? = null
         val pageChanges = mutableListOf<String>()
         compose.setContent {
             SlatrixTheme {
@@ -91,7 +91,7 @@ class MediaViewerWave3Test {
                     tile = 100 to 100,
                     load = { _, _, _, _ -> png },
                     loadFile = null,
-                    onForward = { forwarded = it.id },
+                    onMore = { acted = it },
                     onPageChanged = { pageChanges += it },
                     onDismiss = {},
                 )
@@ -103,9 +103,9 @@ class MediaViewerWave3Test {
         compose.waitForIdle()
         compose.onNodeWithText("Sam").assertIsDisplayed()
         compose.onNodeWithText("Second shot caption").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Forward").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("More").assertIsDisplayed().performClick()
         compose.runOnIdle {
-            assertEquals("m2", forwarded)
+            assertEquals("m2", acted)
             assertEquals(listOf("m2"), pageChanges)
         }
     }

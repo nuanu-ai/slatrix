@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -31,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -56,15 +59,20 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.min
 
@@ -74,6 +82,8 @@ internal class PhotoActions(
     val onMenu: (ConversationMessage) -> Unit,
     /** The finger comes down on a photo, before anything else hears of it. */
     val onTouch: (ConversationMessage) -> Unit = {},
+    /** Where a photo shows, or the tile that stands for it. */
+    val onPlaced: (ConversationMessage, LayoutCoordinates) -> Unit = { _, _ -> },
     val onShowReactions: (ConversationMessage) -> Unit = {},
     /** Null inside a thread, where a photo starts no other. */
     val onOpenReplies: ((String, Int) -> Unit)? = null,
@@ -104,8 +114,9 @@ internal fun PhotoGrid(photos: List<ConversationMessage>, shape: Shape, load: Pi
                         val tile = with(LocalDensity.current) { (if (index == 2) width else width / 2).roundToPx() to height.roundToPx() }
                         // The last tile stands for every photo from it on.
                         val held = if (index == shown.lastIndex) photos.drop(index) else listOf(photo)
-                        val placed = if (held.none { it.id == lit?.id }) Modifier else Modifier.onPlaced { place ->
-                            ring = place.parentLayoutCoordinates?.let { row -> place.boundsInParent().translate(row.boundsInParent().topLeft) }
+                        val placed = Modifier.onPlaced { place ->
+                            held.forEach { actions.onPlaced(it, place) }
+                            if (held.any { it.id == lit?.id }) ring = place.parentLayoutCoordinates?.let { row -> place.boundsInParent().translate(row.boundsInParent().topLeft) }
                         }
                         Photo(held, "Photo ${index + 1} of ${photos.size}", tile, load, actions, placed.weight(1f).fillMaxHeight())
                     }
@@ -122,9 +133,8 @@ private fun Photo(held: List<ConversationMessage>, label: String, tile: Pair<Int
     val attachment = message.attachment ?: return
     val colors = SlatrixTheme.colors
     val loaded = pictureState(attachment, tile.first, tile.second, false, allowAnimation = false, load)
-    // A few of the emoji people chose, and how many reactions they all make.
-    val reactions = message.reactions.takeIf { it.isNotEmpty() && more == 0 }?.let { all ->
-        all.take(REACTIONS_SHOWN).joinToString("") { it.key } + " " + all.sumOf { it.count }
+    val reactions = held.flatMap { it.reactions }.groupBy { it.key }.map { (_, same) ->
+        same.first().copy(count = same.sumOf { it.count }, mine = same.any { it.mine }, senders = same.flatMap { it.senders }.distinct())
     }
     val root = held.filter { it.eventId != null && it.shownThread != null }.maxByOrNull { it.shownThread?.lastReplyAt ?: 0 }
     val touch by rememberUpdatedState { actions.onTouch(message) }
@@ -135,23 +145,40 @@ private fun Photo(held: List<ConversationMessage>, label: String, tile: Pair<Int
             onClick = { actions.onView(message, tile) }), contentAlignment = Alignment.Center) {
         if (loaded.settled && loaded.bitmap == null) Icon(Icons.Outlined.Image, null, Modifier.size(UiMetrics.LargeIcon), tint = colors.textSecondary)
         else FadingImage(loaded.bitmap, Modifier.fillMaxSize(), placeholder = blurred(attachment))
-        if (more > 0) Box(Modifier.fillMaxSize().background(colors.mediaShade), contentAlignment = Alignment.Center) {
-            Text("+$more", style = MaterialTheme.typography.headlineSmall, color = colors.onMedia)
-        }
+        if (more > 0) Box(Modifier.fillMaxSize().background(colors.mediaShade))
         else message.uploadProgress?.let {
             CircularProgressIndicator({ it }, Modifier.background(colors.mediaShade, CircleShape).padding(UiMetrics.GapTiny).size(UiMetrics.LargeIcon),
                 color = colors.onMedia, trackColor = colors.onMedia.copy(alpha = 0f))
         }
-        // Up here they never meet the time.
-        FlowRow(Modifier.align(Alignment.TopStart)) {
-            reactions?.let { Chip(it, it, "See who reacted", { actions.onShowReactions(message) }) }
-            val thread = root?.shownThread
-            if (thread != null && actions.onOpenReplies != null) {
-                val replies = if (thread.replies == 1) "1 reply" else "${thread.replies} replies"
-                Chip("${thread.replies}", replies, "View thread", { root.eventId?.let { actions.onOpenReplies.invoke(it, thread.replies) } },
-                    Modifier.semantics { if (thread.unread) stateDescription = "Unread replies" }, dot = thread.unread) {
-                    Icon(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(UiMetrics.TimeMark * LocalDensity.current.fontScale), tint = colors.onMedia)
+        val thread = root?.shownThread.takeIf { actions.onOpenReplies != null }
+        val type = MaterialTheme.typography
+        // The time's room at the foot, and as many lines of chips above as leave some for how many more there are.
+        val foot = with(LocalDensity.current) { type.labelSmall.lineHeight.toDp() } + UiMetrics.GapSmall
+        val lines = if (more == 0) Int.MAX_VALUE else with(LocalDensity.current) {
+            ((tile.second - foot.toPx() - type.headlineSmall.fontSize.toPx()) / (type.labelMedium.lineHeight.toPx() + UiMetrics.GapSmall.toPx())).toInt().coerceAtLeast(1)
+        }
+        Column(Modifier.fillMaxSize()) {
+            Exact { FlowRow(maxLines = lines) {
+                // A few of the emoji people chose, and how many reactions they all make.
+                if (reactions.isNotEmpty()) {
+                    val emoji = reactions.take(REACTIONS_SHOWN).joinToString("") { it.key }
+                    val count = "${reactions.sumOf { it.count }}"
+                    Chip(count, "$emoji $count", "See who reacted", { actions.onShowReactions(message.copy(reactions = reactions)) }) {
+                        // As many as fit whole; the rest would go on the next line.
+                        Text(emoji, Modifier.weight(1f, fill = false), style = type.labelMedium, maxLines = 1, overflow = TextOverflow.Clip)
+                    }
                 }
+                if (thread != null) {
+                    val replies = if (thread.replies == 1) "1 reply" else "${thread.replies} replies"
+                    Chip("${thread.replies}", replies, "View thread", { root?.eventId?.let { actions.onOpenReplies?.invoke(it, thread.replies) } },
+                        Modifier.semantics { if (thread.unread) stateDescription = "Unread replies" }, dot = thread.unread) {
+                        Icon(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(UiMetrics.TimeMark * LocalDensity.current.fontScale), tint = colors.onMedia)
+                    }
+                }
+            } }
+            if (more > 0) Box(Modifier.weight(1f).fillMaxWidth().then(if (reactions.isEmpty() && thread == null) Modifier else Modifier.padding(bottom = foot)),
+                contentAlignment = Alignment.Center) {
+                Text("+$more", Modifier.wrapContentHeight(unbounded = true), style = type.headlineSmall, color = colors.onMedia)
             }
         }
     }
@@ -167,16 +194,24 @@ private fun Modifier.ringed(shape: Shape, color: Color, tile: () -> Rect?, stren
     clipPath(edge) { drawPath(edge, color, alpha = light, style = Stroke(UiMetrics.LineGap.toPx() * 2)) }
 }
 
+/** Buttons that answer only where they are: with more room around them, as Android gives small ones, they would take the photo's taps. */
+@Composable
+private fun Exact(content: @Composable () -> Unit) {
+    val usual = LocalViewConfiguration.current
+    val exact = remember(usual) { object : ViewConfiguration by usual { override val minimumTouchTargetSize get() = DpSize.Zero } }
+    CompositionLocalProvider(LocalViewConfiguration provides exact, content)
+}
+
 /** What people answered a photo with, small enough to leave it in view. */
 @Composable
 private fun Chip(text: String, spoken: String, action: String, onClick: () -> Unit, modifier: Modifier = Modifier, dot: Boolean = false,
-    icon: @Composable () -> Unit = {}) {
+    mark: @Composable RowScope.() -> Unit) {
     val colors = SlatrixTheme.colors
     // The room around it takes the finger too.
     Row(modifier.clip(MaterialTheme.shapes.small).clickable(onClickLabel = action, role = Role.Button, onClick = onClick).padding(UiMetrics.GapTiny)
         .background(colors.mediaShade, MaterialTheme.shapes.small).padding(horizontal = UiMetrics.GapTiny),
         Arrangement.spacedBy(UiMetrics.TicksGap), Alignment.CenterVertically) {
-        icon()
+        mark()
         Text(text, Modifier.semantics { contentDescription = spoken }, style = MaterialTheme.typography.labelMedium, color = colors.onMedia, maxLines = 1)
         if (dot) Box(Modifier.padding(start = UiMetrics.TicksGap).size(UiMetrics.GapSmall).background(colors.onMedia, CircleShape))
     }

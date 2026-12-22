@@ -1,6 +1,5 @@
 package ai.nuanu.slatrix.ui.account
 
-import ai.nuanu.slatrix.core.ConversationMessage
 import ai.nuanu.slatrix.core.FileKind
 import ai.nuanu.slatrix.core.MatrixMedia
 import ai.nuanu.slatrix.core.BlurHash
@@ -9,7 +8,6 @@ import ai.nuanu.slatrix.core.SvgDecoder
 import ai.nuanu.slatrix.ui.designsystem.DesignTokens
 import ai.nuanu.slatrix.ui.designsystem.FadingImage
 import ai.nuanu.slatrix.ui.designsystem.Motion
-import ai.nuanu.slatrix.ui.designsystem.SlackIcons
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
 import ai.nuanu.slatrix.ui.designsystem.isMotionReduced
@@ -94,6 +92,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
@@ -282,6 +281,8 @@ internal fun pictureState(
                 load(attachment, width, height, full)?.let { bytes ->
                     withContext(Dispatchers.Default) {
                         val anim = if (maybeAnimated) decodeAnimated(bytes, width, height) else null
+                        // Its first frame stands in wherever it shows at another size, or still.
+                        if (anim != null) decode(bytes, width, height, full)?.let { pictures.keep(cacheKey.copy(playable = false), it) }
                         if (anim != null) PictureLoadState(animated = anim, settled = true)
                         else PictureLoadState(bitmap = decode(bytes, width, height, full), settled = true)
                     }
@@ -512,7 +513,6 @@ internal data class ViewerMediaItem(
     val sender: String,
     val timestamp: Long,
     val caption: String? = null,
-    val message: ConversationMessage? = null,
 )
 
 /** Pure focal-point zoom and image-bounded pan math for [MediaViewer]. */
@@ -583,7 +583,7 @@ internal fun MediaViewer(attachment: MessageAttachment, tile: Pair<Int, Int>, lo
 
 /**
  * Full-screen media viewer on black, as in Slack: swipe between images in the conversation or Files list, focal-point
- * pinch or double-tap to zoom, image-bounded pan, vertical drag to dismiss, caption display, and Forward / Share / Save.
+ * pinch or double-tap to zoom, image-bounded pan, vertical drag to dismiss, caption display, and Share / Save / More.
  */
 @Composable
 internal fun MediaViewer(
@@ -592,7 +592,8 @@ internal fun MediaViewer(
     tile: Pair<Int, Int>,
     load: PictureLoader,
     loadFile: FileLoader?,
-    onForward: ((ViewerMediaItem) -> Unit)? = null,
+    /** Opens the actions on the message whose image is on screen, by its ID. */
+    onMore: ((String) -> Unit)? = null,
     onPageChanged: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -610,13 +611,16 @@ internal fun MediaViewer(
     var scale by rememberSaveable { mutableFloatStateOf(1f) }
     var offset by rememberSaveable(stateSaver = OffsetSaver) { mutableStateOf(Offset.Zero) }
     var lastPage by rememberSaveable { mutableIntStateOf(safeInitial) }
+    var lastId by rememberSaveable { mutableStateOf(items[safeInitial].id) }
     val currentOnPageChanged by rememberUpdatedState(onPageChanged)
-    LaunchedEffect(currentPage) {
-        if (currentPage != lastPage) {
+    LaunchedEffect(currentPage, items) {
+        // Another image comes onto the same page once the one there is deleted.
+        if (currentPage != lastPage || items.none { it.id == lastId }) {
             lastPage = currentPage
+            lastId = currentItem.id
             scale = 1f
             offset = Offset.Zero
-            items.getOrNull(currentPage)?.let { currentOnPageChanged(it.id) }
+            currentOnPageChanged(currentItem.id)
         }
     }
     val currentDismiss by rememberUpdatedState(onDismiss)
@@ -842,11 +846,6 @@ internal fun MediaViewer(
                     }
                     Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onMedia, maxLines = 1)
                 }
-                if (onForward != null) {
-                    IconButton(onClick = { onForward(currentItem) }, enabled = !dismissing) {
-                        Icon(SlackIcons.Forward, "Forward", tint = colors.onMedia)
-                    }
-                }
                 if (loadFile != null) {
                     IconButton(onClick = { withFile(currentItem) { shareFile(context, it, currentItem.attachment); null } }, enabled = !dismissing) {
                         Icon(Icons.Outlined.Share, "Share", tint = colors.onMedia)
@@ -854,6 +853,9 @@ internal fun MediaViewer(
                     IconButton(onClick = { withFile(currentItem) { saveFile(context, it, currentItem.attachment) } }, enabled = !dismissing) {
                         Icon(Icons.Outlined.FileDownload, "Save to device", tint = colors.onMedia)
                     }
+                }
+                if (onMore != null) {
+                    IconButton(onClick = { onMore(currentItem.id) }, enabled = !dismissing) { Icon(Icons.Outlined.MoreVert, "More", tint = colors.onMedia) }
                 }
             }
             Column(

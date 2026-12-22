@@ -11,16 +11,29 @@ import ai.nuanu.slatrix.core.MessageThread
 import ai.nuanu.slatrix.core.RoomSummary
 import ai.nuanu.slatrix.core.UnreadBadge
 import ai.nuanu.slatrix.ui.account.LiveChannelScreen
+import ai.nuanu.slatrix.ui.account.LocalPictures
 import ai.nuanu.slatrix.ui.account.MessageActions
+import ai.nuanu.slatrix.ui.account.SessionPictures
+import ai.nuanu.slatrix.ui.account.timeLabel
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.view.View
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -28,10 +41,18 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import java.io.ByteArrayOutputStream
+import java.util.Base64
+import kotlin.math.abs
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -43,7 +64,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import kotlin.math.abs
 
 /** A run of photos in the real conversation: one row, though everything the conversation does is about one of its messages. */
 @RunWith(RobolectricTestRunner::class)
@@ -56,6 +76,9 @@ class PhotoRunTest {
     private val seen = mutableListOf<String?>()
     private val loads = mutableListOf<String>()
     private val asked = mutableListOf<String>()
+    /** What a picture loads, by its name; nothing unless a test says. */
+    private var bytes: suspend (String) -> ByteArray? = { null }
+    private lateinit var root: View
 
     @Before fun larger() = RuntimeEnvironment.setFontScale(1.15f)
 
@@ -72,11 +95,13 @@ class PhotoRunTest {
 
     @androidx.compose.runtime.Composable
     private fun Screen(threadRoot: String?) = SlatrixTheme {
-        LiveChannelScreen(RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0), state, ComposerState(loading = false),
+        root = LocalView.current
+        CompositionLocalProvider(LocalPictures provides remember { SessionPictures() }) { LiveChannelScreen(RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0), state, ComposerState(loading = false),
             {}, {}, {}, { asked += "older" }, { read += it }, {}, {}, {}, onOpenThread = { asked += "thread $it" }, threadRoot = threadRoot,
-            actions = MessageActions(onQuote = { asked += "reply ${it.id}" }, onForward = { asked += "forward ${it.id}" }),
-            loadPicture = { picture, _, _, _ -> loads += picture.name; null }, onOpenReplies = { root, _ -> asked += "thread $root" },
-            onHighlightSeen = { seen += it.eventId }, onLanded = { state = state.copy(landed = true) })
+            actions = MessageActions(listOf("👍"), onReact = { message, key -> asked += "$key ${message.id}" }, onQuote = { asked += "reply ${it.id}" },
+                onForward = { asked += "forward ${it.id}" }, onDelete = { asked += "delete ${it.id}" }), onLoadNewer = { asked += "newer" },
+            loadPicture = { picture, _, _, _ -> loads += picture.name; bytes(picture.name) }, onOpenReplies = { root, _ -> asked += "thread $root" },
+            onHighlightSeen = { seen += it.eventId }, onLanded = { state = state.copy(landed = true) }) }
     }
 
     private fun show(opened: ConversationState, threadRoot: String? = null) {
@@ -87,6 +112,16 @@ class PhotoRunTest {
 
     private fun tile(place: Int, of: Int) = compose.onNodeWithContentDescription("Photo $place of $of", substring = true)
     private fun bounds(place: Int, of: Int) = tile(place, of).fetchSemanticsNode().boundsInRoot
+    /** A picture of one [color], so a test can tell whose is where. */
+    private fun solid(color: Int) = ByteArrayOutputStream().also {
+        Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }.compress(Bitmap.CompressFormat.PNG, 100, it)
+    }.toByteArray()
+    private fun drawn() = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also { root.draw(Canvas(it)) }
+    private fun Bitmap.at(place: Offset) = getPixel(place.x.toInt(), place.y.toInt())
+    private fun ConversationMessage.deleted() = copy(kind = MessageKind.Deleted, body = "", attachment = null)
+    private fun change(id: String, to: (ConversationMessage) -> ConversationMessage) = compose.runOnIdle {
+        state = state.copy(rows = state.rows.map { if (it.id == id) to(it as ConversationMessage) else it })
+    }
     private fun top(message: String) = compose.onNodeWithText(message, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
 
     // capability: message.photo-grid
@@ -214,8 +249,202 @@ class PhotoRunTest {
             compose.onNode(isDialog()).performTouchInput { swipeLeft() }
             compose.waitForIdle()
         }
-        compose.onNodeWithContentDescription("Forward").performClick()
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Forward").performClick()
+        compose.waitForIdle()
         assertEquals(listOf("forward p6"), asked)
+        compose.onNodeWithContentDescription("More").assertDoesNotExist()
+    }
+
+    // capability: message.photo-grid
+    // capability: message.media-viewer
+    @Test fun aPhotoBehindTheLastTileIsReactedToAndDeletedFromTheViewer() {
+        show(ConversationState(photos(7).map { it.copy(own = true) }, hasMore = false))
+        compose.onNodeWithContentDescription("Photo 5 of 7, 2 more").performClick()
+        compose.onNode(isDialog()).performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithContentDescription("React with 👍").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Delete message").performScrollTo().performClick()
+        compose.onNodeWithText("Delete").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("👍 p5", "delete p5"), asked)
+
+        compose.onNode(isDialog()).performTouchInput { doubleClick() }
+        change("p5") { it.deleted() }
+        compose.waitForIdle()
+        compose.onNodeWithText("6/6", substring = true).assertExists()
+        compose.onNode(isDialog()).performTouchInput { swipeRight() }
+        compose.waitForIdle()
+        compose.onNodeWithText("5/6", substring = true).assertExists()
+        compose.onNode(isDialog()).performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+
+        val last = state.rows.last() as ConversationMessage
+        change("p6") { it.deleted() }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("More").assertDoesNotExist()
+        change("p6") { last }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("More").assertDoesNotExist()
+    }
+
+    // capability: message.photo-grid
+    // capability: message.reactions.show
+    @Test fun theLastTileShowsTheReactionsToThePhotosBehindIt() {
+        val sam = "@sam:example.org"
+        val lee = "@lee:example.org"
+        show(ConversationState(photos(7).map { when (it.id) {
+            "p5" -> it.copy(reactions = listOf(MessageReaction("🎉", 2, false, listOf(sam, lee))))
+            "p6" -> it.copy(reactions = listOf(MessageReaction("🎉", 1, false, listOf(sam)), MessageReaction("👀", 1, false, listOf(lee))))
+            else -> it
+        } }, hasMore = false, names = mapOf(sam to "Sam Okafor", lee to "Lee Park")))
+        compose.onNodeWithContentDescription("🎉👀 4").performClick()
+        compose.onNodeWithText("Sam Okafor and Lee Park").assertIsDisplayed()
+        compose.onNodeWithText("Lee Park").assertIsDisplayed()
+    }
+
+    /** The last tile with all it can say: reactions, a thread, how many more there are and the time. */
+    private fun fullLastTile() {
+        show(ConversationState(photos(7).map { when (it.id) {
+            "p5" -> it.copy(thread = MessageThread(12, "Sam", at(40), unread = true), reactions = listOf(MessageReaction("🎉", 2, false, listOf("@sam:example.org"))))
+            "p6" -> it.copy(reactions = listOf(MessageReaction("👀", 3, false, listOf("@sam:example.org")), MessageReaction("👍", 1, false, listOf("@lee:example.org"))))
+            else -> it
+        } }, hasMore = false))
+        val count = said("6")
+        assertTrue("The count shows whole", count.width > 0 && count.right < bounds(5, 7).right)
+        assertTrue("The number is below it", said("+2").center.y > count.bottom)
+        assertTrue("and above the time", said("+2").center.y < said(timeLabel(photo(6).timestamp)).top)
+    }
+    private fun said(text: String) = compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+    // capability: message.photo-grid
+    @Test fun whatTheLastTileSaysNeverRunsTogether() {
+        fullLastTile()
+        assertTrue(said("+2").center.y > said("12").bottom)
+        val under = said("12").bottomCenter + Offset(0f, 12f)
+        compose.onRoot().performTouchInput { click(under) }
+        compose.onNode(isDialog()).assertExists("A tap right under the thread opens the photo")
+        assertEquals(emptyList<String>(), asked)
+    }
+
+    // capability: message.photo-grid
+    @Test fun theLastTilesNumbersStillShowAtTheLargestText() {
+        RuntimeEnvironment.setFontScale(2f)
+        fullLastTile()
+        assertTrue("With an emoji before the count", said("🎉👀👍").width > 0)
+    }
+
+    // capability: message.photo-grid
+    // capability: conversation.history
+    @Test fun olderMessagesStillLoadOnceAGridComesApart() {
+        show(ConversationState(texts(1..80) + photos(3, after = 81), hasMore = true))
+        assertFalse("Too far away yet", "older" in asked)
+        change("p1") { it.copy(sendState = MessageSendState.Failed) }
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(78)
+        compose.waitForIdle()
+        assertTrue("older" in asked)
+    }
+
+    // capability: message.photo-grid
+    // capability: conversation.history
+    @Test fun newerMessagesGoOnLoadingWhenAPageOnlyAddsToTheGrid() {
+        show(ConversationState(texts(1..30) + photos(2, after = 31), hasMore = false, focused = true))
+        assertTrue("newer" in asked)
+        asked.clear()
+        state = state.copy(rows = state.rows + photo(2, after = 31))
+        compose.waitForIdle()
+        assertTrue("newer" in asked)
+    }
+
+    // capability: message.photo-grid
+    // capability: conversation.read
+    @Test fun aPhotoIsReadOnceItsOwnTileShows() {
+        show(ConversationState(texts(1..30) + photos(4, after = 31), hasMore = false, highlight = "\$t5"))
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        compose.waitForIdle()
+        assertTrue("The grid begins to show", bounds(1, 4).top < root.height)
+        assertTrue("Its newest photo does not", bounds(4, 4).run { isEmpty || top >= root.height })
+        assertEquals(emptyList<String>(), read)
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+        compose.waitForIdle()
+        assertEquals("\$p3", read.last())
+    }
+
+    // capability: message.photo-grid
+    // capability: thread.read-state
+    @Test fun aPhotoInAThreadIsReadOnceItsOwnTileShows() {
+        show(ConversationState(texts(0..20) + photos(4, after = 31), hasMore = false, replies = 24), threadRoot = "\$t0")
+        val list = compose.onNode(hasScrollToIndexAction())
+        fun down() { list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 20f) }; compose.waitForIdle() }
+        fun shows(place: Int) = compose.onAllNodesWithContentDescription("Photo $place of 4").fetchSemanticsNodes().any { it.boundsInRoot.height > 0 }
+        while (!shows(1)) down()
+        assertFalse("Its newest photo does not show yet", shows(4))
+        assertEquals(emptyList<String>(), read)
+        while (!shows(4)) down()
+        assertEquals("\$p3", read.last())
+    }
+
+    // capability: message.photo-grid
+    @Test fun aPhotoDeletedUnderTheFingerPassesNothingOnToAnother() {
+        for (held in listOf(false, true)) {
+            if (held) compose.runOnIdle { state = state.copy(rows = photos(4)) } else show(ConversationState(photos(4), hasMore = false))
+            val finger = compose.onNode(hasScrollToIndexAction())
+            val place = bounds(4, 4).center - finger.fetchSemanticsNode().boundsInRoot.topLeft
+            finger.performTouchInput { down(place); if (!held) repeat(3) { moveBy(Offset(16f, 0f)) } }
+            change("p3") { it.deleted() }
+            compose.waitForIdle()
+            finger.performTouchInput { if (held) advanceEventTime(1_000) else repeat(14) { moveBy(Offset(16f, 0f)) }; move(); up() }
+            compose.waitForIdle()
+            assertEquals(emptyList<String>(), asked)
+            compose.onNodeWithText("Reply in thread").assertDoesNotExist()
+        }
+    }
+
+    private fun staysAsTheSecondJoins(mime: String, picture: ByteArray) {
+        val single = photo(0).let { it.copy(attachment = it.attachment?.copy(mimeType = mime)) }
+        bytes = { if (state.rows.size == 1) picture else awaitCancellation() }
+        show(ConversationState(listOf(single), hasMore = false))
+        val before = compose.onNodeWithContentDescription("photo0.jpg").fetchSemanticsNode().boundsInRoot.center
+        compose.waitUntil { compose.waitForIdle(); drawn().at(before) == Color.RED }
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread { state = state.copy(rows = listOf(single, photo(1))); Snapshot.sendApplyNotifications() }
+        val frames = List(6) { compose.mainClock.advanceTimeByFrame(); drawn().at(bounds(1, 2).center) }
+        assertEquals("The same picture in every frame", List(6) { Color.RED }, frames)
+        compose.mainClock.autoAdvance = true
+    }
+
+    // capability: message.photo-grid
+    // capability: message.image
+    @Test fun aPictureStaysInSightAsTheSecondOneMakesItATile() = staysAsTheSecondJoins("image/jpeg", solid(Color.RED))
+
+    // capability: message.photo-grid
+    // capability: message.image
+    @Test fun aMovingPictureStaysInSightAsTheSecondOneMakesItATile() = staysAsTheSecondJoins("image/gif", Base64.getDecoder().decode(
+        "R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7"))
+
+    // capability: message.photo-grid
+    @Test fun aPhotoThatJoinsUnderAnOpenMenuJoinsTheGridItLifts() {
+        bytes = { name -> solid(if (name == "photo2.jpg") Color.BLUE else Color.RED) }
+        show(ConversationState(photos(2), hasMore = false))
+        tile(1, 2).performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.runOnIdle { state = state.copy(rows = photos(3)) }
+        // The row itself is hidden while its copy is up, so any of it is the copy's.
+        compose.waitUntil(5_000) { compose.waitForIdle(); drawn().let { all -> (0 until all.height step 8).any { all.getPixel(all.width / 2, it) == Color.BLUE } } }
+    }
+
+    // capability: message.photo-grid
+    @Test fun theShadeOnAPictureIsNoWiderThanWhatItSays() {
+        bytes = { solid(Color.RED) }
+        show(ConversationState(listOf(photo(0).copy(own = true, sendState = MessageSendState.Failed)), hasMore = false))
+        val said = compose.onNodeWithText("Not sent", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        compose.waitUntil { compose.waitForIdle(); drawn().at(said.topLeft - Offset(0f, 40f)) == Color.RED }
+        assertTrue("Shade around it", drawn().at(said.centerLeft - Offset(4f, 0f)) != Color.RED)
+        assertEquals("None beyond", Color.RED, drawn().at(said.centerLeft - Offset(16f, 0f)))
     }
 
     // capability: message.photo-grid

@@ -15,7 +15,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -98,7 +98,8 @@ class PhotoGridTest {
         }
         compose.onNode(hasContentDescription("Photo 5 of 7, 2 more")).assertExists()
         compose.onNodeWithText("+2", useUnmergedTree = true).assertExists()
-        compose.onAllNodesWithText("🎉 2", useUnmergedTree = true).assertCountEquals(4)
+        compose.onAllNodesWithContentDescription("🎉 2").assertCountEquals(4)
+        compose.onNodeWithContentDescription("🎉 6").assertExists()
         cell(5).assertDoesNotExist()
     }
 }

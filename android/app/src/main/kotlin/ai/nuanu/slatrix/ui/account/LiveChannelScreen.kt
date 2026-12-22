@@ -74,6 +74,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.semantics.Role
@@ -198,7 +199,25 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     // The list's rows, where a run of photos is one; whatever is about a message finds the row that holds it.
     val shown = remember(state.rows, line, firstReply) { withPhotoRuns(state.rows, ::restarts) }
     val rows by rememberUpdatedState(shown)
-    fun keyOf(message: ConversationMessage?) = message?.let { shown.lastOrNull { row -> row.holds(message.id) }?.id }
+    fun rowOf(message: ConversationMessage?) = message?.let { shown.lastOrNull { row -> row.holds(message.id) } }
+    // Where the photos of the grids laid out show, each with its row.
+    val tiles = remember { HashMap<String, Pair<LayoutCoordinates, LayoutCoordinates>>() }
+    /** Whether any of what [row] shows of [message] is on screen: in a grid that is its own tile. */
+    fun sees(message: ConversationMessage, row: ConversationRow?): Boolean {
+        val info = list.layoutInfo
+        val item = info.visibleItemsInfo.find { it.key == row?.id } ?: return false
+        var top = 0f
+        var bottom = item.size.toFloat()
+        if (row is PhotoRun) {
+            val (whole, tile) = tiles[message.id]?.takeIf { (whole, tile) -> whole.isAttached && tile.isAttached } ?: return false
+            val place = whole.localBoundingBoxOf(tile, clipBounds = false)
+            // The row ends where its item does. A channel counts from there up, a thread from the top down.
+            val foot = whole.size.height - place.bottom
+            top = if (isThread) bottom - foot - place.height else foot
+            bottom = top + place.height
+        }
+        return ReadState.seen(item.offset + top, item.offset + bottom, info.viewportStartOffset.toFloat(), info.viewportEndOffset.toFloat())
+    }
     // Threads lay out top-down (`reverseLayout = false`) with root at index 0, so only jumps or restored scroll offsets
     // need an opening scroll.
     val opensAt = state.highlight?.takeUnless { landed } ?: newLine.start ?: newLine.back?.first
@@ -225,32 +244,22 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val covered = viewing?.let { (id) -> state.rows.any { it.id == id && (it as? ConversationMessage)?.viewable == true } } == true
     val reading = resumed && ready && !covered && !state.failed
     val read by rememberUpdatedState(onRead)
-    val latestKey = remember(shown, latest?.id) { keyOf(latest) }
-    LaunchedEffect(latestKey, latest?.id, latest?.eventId, latest?.kind, state.ackToken, reading, jumped, reconnects) {
+    val latestRow = remember(shown, latest?.id) { rowOf(latest) }
+    LaunchedEffect(latestRow?.id, latestRow is PhotoRun, latest?.id, latest?.eventId, latest?.kind, state.ackToken, reading, jumped, reconnects) {
         val event = latest?.eventId ?: return@LaunchedEffect
         if (!reading || !jumped) return@LaunchedEffect
-        snapshotFlow {
-            list.layoutInfo.visibleItemsInfo.any { item ->
-                item.key == latestKey && ReadState.seen(item.offset.toFloat(), (item.offset + item.size).toFloat(),
-                    list.layoutInfo.viewportStartOffset.toFloat(), list.layoutInfo.viewportEndOffset.toFloat())
-            }
-        }.distinctUntilChanged().collect { visible -> if (visible) read(event) }
+        snapshotFlow { sees(latest, latestRow) }.distinctUntilChanged().collect { visible -> if (visible) read(event) }
     }
     val highlightSeen by rememberUpdatedState(onHighlightSeen)
     val highlightedRow = state.highlight?.let { targetId ->
         state.rows.firstOrNull { it is ConversationMessage && it.eventId == targetId } as? ConversationMessage
     }
-    val highlightedKey = remember(shown, highlightedRow?.id) { keyOf(highlightedRow) }
-    LaunchedEffect(highlightedKey, highlightedRow?.id, highlightedRow?.eventId, highlightedRow?.kind, state.jump, reading, jumped, reconnects) {
+    val highlightedIn = remember(shown, highlightedRow?.id) { rowOf(highlightedRow) }
+    LaunchedEffect(highlightedIn?.id, highlightedIn is PhotoRun, highlightedRow?.id, highlightedRow?.eventId, highlightedRow?.kind, state.jump, reading, jumped, reconnects) {
         val row = highlightedRow ?: return@LaunchedEffect
         if (row.eventId == null || row.kind == MessageKind.Encrypted || row.sendState != MessageSendState.Sent) return@LaunchedEffect
         if (!reading || !jumped) return@LaunchedEffect
-        snapshotFlow {
-            list.layoutInfo.visibleItemsInfo.any { item ->
-                item.key == highlightedKey && ReadState.seen(item.offset.toFloat(), (item.offset + item.size).toFloat(),
-                    list.layoutInfo.viewportStartOffset.toFloat(), list.layoutInfo.viewportEndOffset.toFloat())
-            }
-        }.distinctUntilChanged().collect { visible -> if (visible) highlightSeen(row) }
+        snapshotFlow { sees(row, highlightedIn) }.distinctUntilChanged().collect { visible -> if (visible) highlightSeen(row) }
     }
     LaunchedEffect(list, jumped, ready, isThread) {
         if (!jumped || !ready) return@LaunchedEffect
@@ -452,8 +461,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         }
     }
     val loadNewer by rememberUpdatedState(onLoadNewer)
-    // Asks each time the newest row comes into view, and again after a page while it stays there.
-    LaunchedEffect(list, state.focused && jumped, newest?.id) {
+    // Asks each time the newest message comes into view, and again after a page while it stays there.
+    LaunchedEffect(list, state.focused && jumped, state.rows.lastOrNull()?.id) {
         if (!state.focused || !jumped || isThread) return@LaunchedEffect
         snapshotFlow { list.layoutInfo.inViewport().any { it.index <= 1 } }.distinctUntilChanged().collect { visible ->
             if (!visible) return@collect
@@ -472,7 +481,6 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val loadOlder by rememberUpdatedState(onLoadOlder)
     // Asks again after every page while the top stays near, so pages of hidden events don't stall it.
     val canPage = !state.loading && !state.preview && !state.seekingTarget && state.hasMore && !state.loadingHistory && state.error == null
-    val expectedItems = shown.size + 2
     // Keyed on row count too, so a fast cached page whose loadingHistory flips between frames still rearms paging.
     LaunchedEffect(list, canPage, state.rows.firstOrNull()?.id, state.rows.size, isThread) {
         // Waits for the cached messages, so a conversation that has plenty doesn't page on open, and after a
@@ -482,7 +490,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             val info = list.layoutInfo
             val visible = info.inViewport()
             // Wait until LazyColumn has laid out the current row list; about three screens ahead of the older end.
-            info.totalItemsCount == expectedItems && visible.isNotEmpty() && if (isThread) {
+            info.totalItemsCount == rows.size + 2 && visible.isNotEmpty() && if (isThread) {
                 visible.first().index <= 3 * visible.size
             } else {
                 info.totalItemsCount - 1 - visible.last().index <= 3 * visible.size
@@ -512,25 +520,36 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             liftedTop = null
         }
     }
-    fun live(message: ConversationMessage) = state.rows.find { it.id == message.id } as? ConversationMessage ?: message
-    fun livePressed(pressed: Pressed) = pressed.copy(message = live(pressed.message), photos = pressed.photos.map(::live))
+    fun livePressed(pressed: Pressed): Pressed =
+        (state.rows.find { it.id == pressed.message.id } as? ConversationMessage)?.let { pressed.copy(message = it) } ?: pressed
     // Inside a thread, Reply has nowhere further to go.
     menu?.let { pressed ->
         MessageActionsHost(livePressed(pressed).message, actions, onReplyInThread.takeIf { threadRoot == null }, onRetrySend, onDeleteUnsent,
             { sheetTop = it }) { menu = null }
     }
     var reacted by remember { mutableStateOf<ConversationMessage?>(null) }
-    viewing?.let { (id, tile) ->
+    // The message whose actions are up over the viewer.
+    var more by remember { mutableStateOf<String?>(null) }
+    val viewed = remember { object { var items = emptyList<ViewerMediaItem>() } }
+    viewing?.let { (opened, tile) ->
         val viewerItems = remember(state.rows) {
             state.rows.filterIsInstance<ConversationMessage>().mapNotNull { row ->
                 val att = row.attachment?.takeIf { row.viewable } ?: return@mapNotNull null
                 val safeCaption = row.caption?.let { fallback ->
                     row.runs.joinToString("") { it.text }.takeIf { it.isNotBlank() } ?: fallback
                 }
-                ViewerMediaItem(row.id, att, row.senderName, row.timestamp, safeCaption, row)
+                ViewerMediaItem(row.id, att, row.senderName, row.timestamp, safeCaption)
             }
         }
-        val index = viewerItems.indexOfFirst { it.id == id }
+        // A photo deleted here gives way to the next; after the last the viewer closes.
+        val index = viewerItems.indexOfFirst { it.id == opened }.takeIf { it >= 0 }
+            ?: viewed.items.dropWhile { it.id != opened }.firstNotNullOfOrNull { next -> viewerItems.indexOfFirst { it.id == next.id }.takeIf { it >= 0 } } ?: -1
+        SideEffect {
+            if (index >= 0) {
+                viewed.items = viewerItems
+                if (viewerItems[index].id != opened) viewing = viewerItems[index].id to tile
+            } else if (state.rows.any { it.id == opened }) viewing = null
+        }
         if (index >= 0) {
             MediaViewer(
                 items = viewerItems,
@@ -538,15 +557,17 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 tile = tile,
                 load = loadPicture,
                 loadFile = loadFile,
-                onForward = actions.onForward?.let { forward ->
-                    { item ->
-                        viewing = null
-                        item.message?.let(forward)
-                    }
-                },
+                onMore = { more = it },
                 onPageChanged = { newId -> viewing = newId to tile },
             ) { viewing = null }
         }
+    }
+    more?.let { id -> state.rows.find { it.id == id } as? ConversationMessage }?.let { message ->
+        // What goes on in the conversation or beyond it leaves the viewer.
+        fun <T> leaving(action: ((T) -> Unit)?) = action?.let { { value: T -> viewing = null; it(value) } }
+        MessageActionsHost(message, actions.copy(onQuote = leaving(actions.onQuote), onForward = leaving(actions.onForward),
+            onMarkUnread = actions.onMarkUnread?.let { { viewing = null; it() } }), leaving(onReplyInThread).takeIf { threadRoot == null },
+            onRetrySend, onDeleteUnsent, {}) { more = null }
     }
     val files = rememberCoroutineScope()
     // A file opens from the screen, not its row, so scrolling the row away doesn't cancel the download.
@@ -574,7 +595,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             onOpenReplies.takeIf { threadRoot == null }, onOpenMessage, loadPicture, videos, row.id in opening, openFile, { photo, tile -> viewing = photo.id to tile }, onPerson,
             loadThreadOrigin, actions.onQuote, lifted, lateQuote,
             pinned = all.any { it.eventId in actions.pinned }, saved = all.any { it.eventId in actions.saved }, photos = photos, lit = lit,
-            highlight = highlight) { message, y, late -> menu = Pressed(message, last, afterAttachment, y, late, photos) }
+            onTile = { photo, whole, tile -> if (!lifted) tiles[photo.id] = whole to tile },
+            highlight = highlight) { message, y, late -> menu = Pressed(message, last, afterAttachment, y, late) }
     }
     var origin by remember { mutableFloatStateOf(0f) }
     Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow().y }) {
@@ -642,7 +664,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                     item(key = "bottom") { Box(Modifier) }
                 }
                 // The pressed message hides while its copy lifts over the sheet and glides back down on close.
-                val forward = lifted?.let { it.photos.firstOrNull() ?: it.message }?.id
+                val forward = lifted?.let { rowOf(it.message)?.id }
                 itemsIndexed(displayed, key = { _, row -> row.id }, contentType = { _, row -> row.shape }) { index, row ->
                     // Day dividers snap directly into place so backward history loads never slide date pills across bubbles.
                     // Threads disable placement animations so root and historical replies never slide or fly across the screen.
@@ -733,9 +755,9 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             translationY = from + (top - gap - height - origin - from) * focus.value
         }.clearAndSetSemantics {}) {
             // A photo comes forward with its grid, outlined there.
-            val row = if (pressed.photos.isEmpty()) pressed.message else PhotoRun(pressed.photos).whole
-            messageRow(row, pressed.last, pressed.afterAttachment, lifted = true, lateQuote = pressed.lateQuote,
-                photos = pressed.photos, lit = pressed.message, highlight = { if (pressed.photos.isEmpty()) 0f else focus.value })
+            val grid = rowOf(pressed.message) as? PhotoRun
+            messageRow(grid?.whole ?: pressed.message, pressed.last, pressed.afterAttachment, lifted = true, lateQuote = pressed.lateQuote,
+                photos = grid?.photos.orEmpty(), lit = pressed.message, highlight = { if (grid == null) 0f else focus.value })
         }
     }
     }
@@ -761,9 +783,7 @@ private class ArrivalTracker {
 }
 
 /** A long-pressed message, as its row showed it, and where its top was in the window. */
-private data class Pressed(val message: ConversationMessage, val last: Boolean, val afterAttachment: Boolean, val y: Float, val lateQuote: Boolean,
-    /** The grid the message is in, if it is. */
-    val photos: List<ConversationMessage>)
+private data class Pressed(val message: ConversationMessage, val last: Boolean, val afterAttachment: Boolean, val y: Float, val lateQuote: Boolean)
 
 /** The glass header over a conversation: back, who or what it is, and who's typing or how many are in it. */
 @Composable

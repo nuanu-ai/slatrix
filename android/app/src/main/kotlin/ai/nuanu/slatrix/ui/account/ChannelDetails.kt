@@ -450,7 +450,7 @@ private fun FilesPage(files: SharedFiles, onOpenMessage: (String) -> Unit, onBac
                 val safeCaption = message.caption?.let { fallback ->
                     message.runs.joinToString("") { it.text }.takeIf { it.isNotBlank() } ?: fallback
                 }
-                ViewerMediaItem(message.id, att, message.senderName, message.timestamp, safeCaption, message)
+                ViewerMediaItem(message.id, att, message.senderName, message.timestamp, safeCaption)
             }
         }
         val index = viewerItems.indexOfFirst { it.id == id }
