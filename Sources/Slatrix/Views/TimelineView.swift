@@ -437,7 +437,7 @@ struct TimelineView: View {
                                 seenBy: seen[row.id],
                                 mediaCollapsed: !collapsed.isEmpty && collapsed.contains(message.eventID),
                                 unreadReplies: !unreadThreads.isEmpty && unreadThreads.contains(message.eventID),
-                                repliesDay: message.lastReply == nil ? nil : now))))
+                                repliesDay: message.lastReply == nil ? nil : Calendar.current.startOfDay(for: now)))))
             }
         }
         if showOlder {
@@ -867,13 +867,16 @@ struct MessageRow: View {
                         .help(fullTime)
                         .frame(width: m.avatar, alignment: .trailing)
                         .overlay(alignment: .trailing) {
-                            if grouped, !hovered {
+                            if grouped {
                                 HStack(spacing: m.sp4) {
                                     if let status = effectiveWaitStatus {
                                         SendingClock(sentAt: message.timestamp, status: status)
                                     }
                                     marks
-                                }.fixedSize()
+                                }
+                                .fixedSize()
+                                // Hidden rather than gone, or the clock would count its delay again after a hover.
+                                .opacity(hovered ? 0 : 1)
                             }
                         }
                         .padding(.top, m.sp2)
