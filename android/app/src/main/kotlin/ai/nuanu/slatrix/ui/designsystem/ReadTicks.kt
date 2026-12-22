@@ -17,10 +17,10 @@ import androidx.compose.ui.semantics.semantics
 
 /**
  * By your message's time, as messengers draw it: a clock while it is [sending], one tick once the server has it, two once
- * someone has [seen] it. All take the same room, which grows with the text beside them.
+ * someone has [seen] it. All take the same room, which grows with the text beside them. [ink] is read as it draws.
  */
 @Composable
-fun ReadTicks(sending: Boolean, seen: Boolean, color: Color) {
+fun ReadTicks(sending: Boolean, seen: Boolean, ink: () -> Color) {
     val scale = LocalDensity.current.fontScale
     Canvas(Modifier.padding(start = UiMetrics.TicksGap * scale).size(UiMetrics.TicksWidth * scale, UiMetrics.TicksHeight * scale)
         .semantics { contentDescription = if (sending) "Sending…" else if (seen) "Seen" else "Sent" }) {
@@ -31,6 +31,7 @@ fun ReadTicks(sending: Boolean, seen: Boolean, color: Color) {
             lineTo(corner.x, corner.y)
             lineTo(end.x, end.y)
         }
+        val color = ink()
         val stroke = Stroke(size.width * 0.1f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         if (sending) {
             drawCircle(color, p(0f, 6.5f).y, p(13.4f, 8f), style = stroke)

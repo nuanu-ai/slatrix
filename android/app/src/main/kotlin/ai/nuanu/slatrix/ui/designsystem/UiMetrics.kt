@@ -106,6 +106,8 @@ object UiMetrics {
     val ActionTile = 86.dp
     /** The accent rule beside a quoted message. */
     val QuoteBar = 2.5.dp
+    /** The share of the widest text a quote takes while its message loads, and keeps once it has. */
+    const val LateQuoteShare = 0.66f
     /** Live typing dot beside [ShimmerText]. */
     val ShimmerDot = 5.dp
     /** Structured code block card spacing and copy confirmation timing. */

@@ -5,6 +5,7 @@ import ai.nuanu.slatrix.core.caption
 import ai.nuanu.slatrix.core.MessageAttachment
 import ai.nuanu.slatrix.core.MessageKind
 import ai.nuanu.slatrix.core.MessageSendState
+import ai.nuanu.slatrix.core.ReplyPreview
 import ai.nuanu.slatrix.core.ThreadOrigin
 import ai.nuanu.slatrix.ui.designsystem.Motion
 import ai.nuanu.slatrix.ui.designsystem.isMotionReduced
@@ -17,6 +18,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.platform.LocalDensity
@@ -30,11 +32,15 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.*
@@ -42,7 +48,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -128,8 +133,9 @@ internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, af
     })) {
     if (reply != null) ReplySwipeBadge(drag, threshold, reach, activated, Modifier.align(Alignment.CenterStart).padding(start = UiMetrics.GapLarge))
     val shape = remember(own, message.grouped, lastOfRun) { bubbleShape(own, message.grouped, lastOfRun) }
+    // The bubble takes its own touches, so a chip's touch target, larger than the chip, ends where the bubble begins.
     val bubble = @Composable { Bubble(message, named, me, names, onOpenThread, onOpenReplies, onOpenReply, loadPicture, videos, opening, onOpenFile, onView,
-        onPerson, loadThreadOrigin, ::menu, (if (lifted) Modifier.lift(shape) else Modifier)
+        onPerson, loadThreadOrigin, ::menu, Modifier.pointerInput(Unit) {}.then(if (lifted) Modifier.lift(shape) else Modifier)
             .bubble(shape, if (own) colors.accentFill else colors.bubbleIn, if (own) Color.Transparent else colors.bubbleEdge)) }
     MessageParts(own, named, Modifier.graphicsLayer { translationX = drag.value }
         // Only a failed message answers a tap, as in Slack; any message opens its menu on a long press, with a tick.
@@ -201,11 +207,15 @@ private fun Bubble(message: ConversationMessage, named: Boolean, me: String?, na
     // An attachment's text is its caption; without one it is the file's name, which the attachment shows.
     val body = attachment == null || message.caption != null
     val thread = message.shownThread?.takeIf { !deleted && it.replies > 0 }
-    BubbleParts(picture,
+    // Known once the parts are measured, and read as the time draws, so it is right on the first frame.
+    val onPicture = remember { mutableStateOf(false) }
+    val shade = MaterialTheme.shapes.small
+    BubbleParts(picture, attachment?.kind == MessageAttachment.Kind.Video, onPicture,
         header = {
             if (!message.own && !message.grouped && named) Text(message.senderName, Modifier.clickable(role = Role.Button) { onPerson(message.senderId) },
                 style = MaterialTheme.typography.labelLarge, color = colors.person(message.colorIndex), maxLines = 1, overflow = TextOverflow.Ellipsis)
             message.replyTo.takeUnless { deleted }?.let { reply ->
+                val late = remember(message.id) { message.repliedToThread || reply.state == ReplyPreview.State.Loading }
                 // A copy of a thread reply names its thread, and turns out an ordinary quote if its reply isn't in one.
                 var origin by remember(message.id) { mutableStateOf<ThreadOrigin?>(null) }
                 var notInThread by remember(message.id) { mutableStateOf(false) }
@@ -213,16 +223,20 @@ private fun Bubble(message: ConversationMessage, named: Boolean, me: String?, na
                     origin = loadThreadOrigin(reply.eventId)
                     notInThread = origin == null
                 }
-                if (message.repliedToThread && !notInThread) ThreadCopyQuote(origin, onOpenThread)
-                else ReplyQuote(reply) { onOpenReply(reply.eventId) }
+                if (message.repliedToThread && !notInThread) ThreadCopyQuote(origin, late, onOpenThread)
+                else ReplyQuote(reply, late) { onOpenReply(reply.eventId) }
             }
         },
         attachment = { attachment?.let { Attachment(it, loadPicture, videos, opening, { onOpenFile(message) }, onMenu, onView) } },
         body = { if (body) MessageBody(message, colors.textBody, me, names, onPerson) },
         time = {
-            if (picture && !body) Box(Modifier.background(colors.mediaShade, MaterialTheme.shapes.small).padding(horizontal = UiMetrics.GapTiny)) {
-                MessageTime(message, colors.onMedia)
-            } else MessageTime(message, colors.textSecondary)
+            Box(Modifier.drawBehind {
+                if (onPicture.value) {
+                    val around = UiMetrics.GapTiny.toPx()
+                    val pill = shade.createOutline(Size(size.width + 2 * around, size.height), layoutDirection, this)
+                    translate(left = -around) { drawOutline(pill, colors.mediaShade) }
+                }
+            }) { MessageTime(message) { if (onPicture.value) colors.onMedia else colors.textSecondary } }
         },
         // Inside a thread the root's replies bar says it instead.
         replies = { if (thread != null && message.eventId != null && onOpenReplies != null) ThreadReplies(thread) { onOpenReplies(message.eventId, thread.replies) } })
@@ -237,11 +251,12 @@ private fun Bubble(message: ConversationMessage, named: Boolean, me: String?, na
 /**
  * A bubble's parts from top to bottom, each measured once, and [time] in the bottom corner of what stands above the
  * [replies] bar. On the last line of the text, or of a file's details, it shares that line's baseline; the bubble grows
- * for it first, and only at its widest gives it a line of its own. Over a [picture] it lies on it. Text is laid out for
- * the widest bubble alone, so nothing around it ever breaks its lines anew.
+ * for it first, and only at its widest gives it a line of its own. It lies on a [picture], told by [onPicture], unless
+ * that is too small to hold it clear of a [video]'s play mark and length. Text is laid out for the widest bubble alone,
+ * so nothing around it ever breaks its lines anew.
  */
 @Composable
-private fun BubbleParts(picture: Boolean, header: @Composable () -> Unit, attachment: @Composable () -> Unit, body: @Composable () -> Unit,
+private fun BubbleParts(picture: Boolean, video: Boolean, onPicture: MutableState<Boolean>, header: @Composable () -> Unit, attachment: @Composable () -> Unit, body: @Composable () -> Unit,
     time: @Composable () -> Unit, replies: @Composable () -> Unit) = Layout(listOf(header, attachment, body, time, replies)) {
         (headers, attachments, bodies, times, bars), constraints ->
     val most = constraints.maxWidth
@@ -254,12 +269,15 @@ private fun BubbleParts(picture: Boolean, header: @Composable () -> Unit, attach
     val text = bodies.firstOrNull()?.measure(room)
     val stamp = times.single().measure(room)
     val last = checkNotNull(text ?: shown)
-    val over = picture && text == null
-    val line = last[LastLineEnd].takeIf { it != AlignmentLine.Unspecified && !over }
-        ?.let { end -> (if (layoutDirection == LayoutDirection.Rtl) last.width - end else end) + gap + stamp.width }?.takeIf { it <= room.maxWidth }
-    // A picture too small for its time leaves it the corner of the bubble.
-    val holds = over && last.width >= stamp.width + 2 * gap
-    val pictureWidth = if (over) maxOf(last.width, stamp.width + 2 * gap) else if (picture) shown!!.width else 0
+    val alone = picture && text == null
+    // The time's pill reaches a little past it on both sides.
+    val over = alone && last.width >= stamp.width + 2 * (gap + rim) &&
+        (last.height - if (video) UiMetrics.Touch.roundToPx() else 0) >= 2 * (stamp.height + gap)
+    onPicture.value = over
+    // Beside a small picture it stands as it does after text.
+    val line = (if (alone) 0.takeUnless { over } else last[LastLineEnd].takeIf { it != AlignmentLine.Unspecified })
+        ?.let { end -> (if (alone) last.width else if (layoutDirection == LayoutDirection.Rtl) last.width - end else end) + gap + stamp.width }?.takeIf { it <= room.maxWidth }
+    val pictureWidth = if (picture) shown!!.width else 0
     val width = maxOf(maxOf(top.maxOfOrNull { it.width } ?: 0, if (picture) 0 else shown?.width ?: 0, text?.width ?: 0, line ?: if (over) 0 else stamp.width) + 2 * inset,
         pictureWidth + 2 * rim, bars.firstOrNull()?.maxIntrinsicWidth(Constraints.Infinity) ?: 0).coerceAtMost(most)
 
@@ -269,30 +287,38 @@ private fun BubbleParts(picture: Boolean, header: @Composable () -> Unit, attach
     val lastBottom = lastTop + if (over) maxOf(last.height, stamp.height + 2 * gap) else last.height
     val stampTop = when {
         over -> lastBottom - gap - stamp.height
+        alone -> if (line != null) maxOf(lastTop, lastBottom - stamp.height) else lastBottom + rim
         line != null -> lastTop + last[LastBaseline] - stamp[FirstBaseline]
         else -> lastBottom
     }
-    val bottom = maxOf(lastBottom, stampTop + stamp.height) + if (over) rim else UiMetrics.BubbleInsetVertical.roundToPx()
+    val foot = UiMetrics.BubbleInsetVertical.roundToPx()
+    val bottom = maxOf(lastBottom + if (alone) rim else foot, if (over) 0 else stampTop + stamp.height + foot)
     val bar = bars.firstOrNull()?.measure(Constraints.fixedWidth(width))
     layout(width, bottom + (bar?.height ?: 0)) {
         top.fold(start) { y, part -> part.placeRelative(inset, y); y + part.height }
         shown?.placeRelative(if (picture) rim else inset, shownTop)
         text?.placeRelative(inset, lastTop)
-        stamp.placeRelative((if (holds) rim + last.width - gap else if (over) width - rim - gap else width - inset) - stamp.width, stampTop)
+        stamp.placeRelative((if (over) last.width - gap else width - inset) - stamp.width, stampTop)
         bar?.placeRelative(0, bottom)
     }
 }
 
-/** When a message was sent and, on yours, how far it got. A send that failed says so in the same room, so no state moves the bubble. */
+/** Takes the room of what may come in another's place, and shows nothing. */
+internal fun Modifier.unseen() = clearAndSetSemantics {}.layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height) {}
+}
+
+/** When a message was sent and, on yours, how far it got or that it didn't; yours keeps room for either, so no state moves the bubble. */
 @Composable
-private fun MessageTime(message: ConversationMessage, color: Color) = Box(contentAlignment = Alignment.CenterEnd) {
+private fun MessageTime(message: ConversationMessage, ink: () -> Color) = Box(contentAlignment = Alignment.CenterEnd) {
     val style = MaterialTheme.typography.labelSmall
     val failed = message.sendState == MessageSendState.Failed
-    Row(if (failed) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier, verticalAlignment = Alignment.CenterVertically) {
-        Text(remember(message.timestamp) { timeLabel(message.timestamp) }, style = style, maxLines = 1, color = color)
-        if (message.own) ReadTicks(message.sendState == MessageSendState.Sending, message.seen, color)
+    Row(if (failed) Modifier.unseen() else Modifier, verticalAlignment = Alignment.CenterVertically) {
+        BasicText(remember(message.timestamp) { timeLabel(message.timestamp) }, style = style, maxLines = 1, color = ink)
+        if (message.own) ReadTicks(message.sendState == MessageSendState.Sending, message.seen, ink)
     }
-    if (failed) Text("Not sent", style = style, maxLines = 1, color = color)
+    if (message.own) BasicText("Not sent", if (failed) Modifier else Modifier.unseen(), style = style, maxLines = 1, color = ink)
 }
 
 /** Circular pill badge behind the swipe-to-reply icon; scales and fills with the accent at the threshold. */

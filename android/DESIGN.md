@@ -104,10 +104,11 @@ Chat bubbles use `bubbleShape(own, grouped, last)`: `20dp` outer corners, `8dp` 
 Outgoing bubbles leave a `12%` far-side gutter (`BubbleGutter`), and incoming bubbles leave a gutter that grows smoothly from `24dp` on 320dp phones to `56dp` on 412dp phones.
 
 One layout places what a bubble holds, `BubbleParts` in `MessageRow.kt`:
-- The time stays in the bottom corner of the message, on the baseline of its last line. When it doesn't fit there the bubble grows, and only at its widest does the time take a line of its own. After a quote or a code block it always does. On a picture it lies on the picture.
+- The time stays in the bottom corner of the message, on the baseline of its last line. When it doesn't fit there the bubble grows, and only at its widest does the time take a line of its own. After a quote or a code block it always does. On a picture it lies on the picture, or beside or under one too small to hold it.
 - The bubble is as wide as its widest part. A quote, a file and the replies bar never stretch it; the bar runs its full width, under the time.
 - Reactions lie outside, over the bubble's bottom edge by `4dp`, so adding one moves nothing inside.
-- The clock, the tick and the two ticks take the same room, and "Not sent" fits in it too.
+- Nothing that comes later changes a bubble's size or moves its text, except an edit and the replies bar. Your time keeps room for the ticks and for "Not sent", and audio for its longest time and an error. A quote still loading takes two thirds of the widest text and keeps that.
+- A chip's touch target grows down and sideways, never into the bubble.
 
 Consistent rhythm across screens comes from `UiMetrics`:
 - Lists use `GapLarge` (`16dp`) horizontal gutters, `ConversationRow` (`72dp`) with `RowAvatar` (`48dp`) for two-line conversation rows, `CompactRow` (`48dp`) for one-line entries, and `Touch` (`48dp`) minimum hit targets on every interactive row and button.

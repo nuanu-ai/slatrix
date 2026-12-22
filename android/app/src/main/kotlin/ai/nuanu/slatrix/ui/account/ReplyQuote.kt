@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -27,10 +28,10 @@ import androidx.compose.ui.text.style.TextOverflow
  * loaded quote's two lines, so the row keeps its height when the parent lands; a tap jumps to the parent.
  */
 @Composable
-internal fun ReplyQuote(reply: ReplyPreview, onOpen: () -> Unit) {
+internal fun ReplyQuote(reply: ReplyPreview, late: Boolean, onOpen: () -> Unit) {
     val colors = SlatrixTheme.colors
     val ready = reply.state == ReplyPreview.State.Ready
-    QuoteLines(ready, "Show original message", onOpen) {
+    QuoteLines(ready, late, "Show original message", onOpen) {
         Text(if (ready) reply.senderName else " ", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
             color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(when (reply.state) {
@@ -46,19 +47,20 @@ internal fun ReplyQuote(reply: ReplyPreview, onOpen: () -> Unit) {
  * first message, held blank until [origin] is known; a tap opens the thread.
  */
 @Composable
-internal fun ThreadCopyQuote(origin: ThreadOrigin?, onOpen: ((String) -> Unit)?) {
+internal fun ThreadCopyQuote(origin: ThreadOrigin?, late: Boolean, onOpen: ((String) -> Unit)?) {
     val colors = SlatrixTheme.colors
-    QuoteLines(origin != null && onOpen != null, "View thread", { origin?.let { onOpen?.invoke(it.rootId) } }) {
-        Text("replied to a thread:", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary, maxLines = 1)
+    QuoteLines(origin != null && onOpen != null, late, "View thread", { origin?.let { onOpen?.invoke(it.rootId) } }) {
+        Text("replied to a thread:", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(origin?.preview ?: " ", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.accent,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
+/** As wide as its [lines], or one width of its own when they come [late], so the bubble doesn't change under the reader. */
 @Composable
-private fun QuoteLines(enabled: Boolean, label: String, onOpen: () -> Unit, lines: @Composable () -> Unit) {
+private fun QuoteLines(enabled: Boolean, late: Boolean, label: String, onOpen: () -> Unit, lines: @Composable () -> Unit) {
     val colors = SlatrixTheme.colors
-    Row(Modifier.height(IntrinsicSize.Min).padding(top = UiMetrics.LineGap, bottom = UiMetrics.GapTiny)
+    Row(Modifier.then(if (late) Modifier.fillMaxWidth(UiMetrics.LateQuoteShare) else Modifier).height(IntrinsicSize.Min).padding(top = UiMetrics.LineGap, bottom = UiMetrics.GapTiny)
         .clickable(enabled = enabled, onClickLabel = label, onClick = onOpen),
         horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall)) {
         Box(Modifier.width(UiMetrics.QuoteBar).fillMaxHeight().background(colors.quoteBar, MaterialTheme.shapes.extraSmall))
