@@ -56,7 +56,7 @@ enum AgentRoom {
                 // The last page reaches this timeline a moment later. A new one has all of it, once asked for more
                 // than the newest items it starts with.
                 timeline = try await open()
-                _ = try await timeline.paginateBackwards(numEvents: .max)
+                reachedStart = try await timeline.paginateBackwards(numEvents: .max)
             }
             found = await messages(in: timeline)
         }
@@ -76,11 +76,16 @@ enum AgentRoom {
         return event.threadRootEventId() ?? id
     }
 
-    static func send(_ text: String, thread: String? = nil, to room: Room) async throws -> String {
+    /// `validate` runs once the thread is found, right before the message goes out.
+    static func send(
+        _ text: String, thread: String? = nil, to room: Room, validate: @MainActor () throws -> Void = {}
+    ) async throws -> String {
         let root = if let thread { try await threadRoot(thread, in: room) } else { String?.none }
+        try await validate()
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
-        let content = String(decoding: try encoder.encode(Content(text, thread: root)), as: UTF8.self)
+        let content = String(
+            decoding: try encoder.encode(Content(text, thread: root, replyingTo: thread)), as: UTF8.self)
         do {
             return try await room.sendRaw(eventType: "m.room.message", content: content)
         } catch {
@@ -132,28 +137,32 @@ enum AgentRoom {
             case relation = "m.relates_to"
         }
 
-        /// At the start of a word, so not the end of `git@host:path` nor part of a link. The text is escaped by then:
-        /// a quote or bracket ends in a semicolon.
-        private static let people = try? NSRegularExpression(pattern: #"(?<![^\s(\[,;*])"# + MatrixID.userPattern)
+        /// Only punctuation may come between the space before an ID and the ID, so none is found inside a link or an
+        /// address like `git@host:path`.
+        private static let people = try? NSRegularExpression(
+            pattern: #"(?<=(?:^|\s)\p{P}{0,8})"# + MatrixID.userPattern)
 
         /// The text goes out as written; only the people it names in full are linked and notified.
-        init(_ text: String, thread: String?) {
+        init(_ text: String, thread: String?, replyingTo reply: String?) {
             body = text
-            var markup = ComposerFormat.escape(text)
+            var markup = ""
             var people: Set<String> = []
-            let range = NSRange(markup.startIndex..., in: markup)
-            for match in (Self.people?.matches(in: markup, range: range) ?? []).reversed() {
-                guard let range = Range(match.range, in: markup) else { continue }
-                let id = String(markup[range])
+            var end = text.startIndex
+            for match in Self.people?.matches(in: text, range: NSRange(end..., in: text)) ?? [] {
+                guard let range = Range(match.range, in: text) else { continue }
+                let id = String(text[range])
                 people.insert(id)
-                markup.replaceSubrange(range, with: "<a href=\"\(MatrixID.permalink(id))\">\(id)</a>")
+                markup += ComposerFormat.escape(String(text[end..<range.lowerBound]))
+                markup += "<a href=\"\(MatrixID.permalink(id))\">\(id)</a>"
+                end = range.upperBound
             }
+            markup += ComposerFormat.escape(String(text[end...]))
             mentions = Mentions(userIDs: people.sorted())
             if !people.isEmpty {
                 format = "org.matrix.custom.html"
                 html = markup.replacingOccurrences(of: "\n", with: "<br>")
             }
-            relation = thread.map { Relation(root: $0, reply: Reply(id: $0)) }
+            relation = thread.map { Relation(root: $0, reply: Reply(id: reply ?? $0)) }
         }
     }
 }

@@ -64,17 +64,21 @@ struct AgentRoomTests {
         let body = """
             @alice:localhost done, not @bob, @room or git@localhost:repo  <b>
             [docs](https://matrix.to/#/%40bob%3Alocalhost) https://matrix.to/#/@bob:localhost
-            https://localhost/search?owner=@bob:localhost "@carol:localhost"
+            https://localhost/search?users=me,@bob:localhost “@carol:localhost”
             """
         let sent = try await AgentRoom.send(body, thread: "$root", to: room)
         #expect(try await AgentRoom.read(room, thread: "$root", limit: 10).map(\.id) == ["$root", sent])
         // A reply's own ID leads to its thread, and a message from elsewhere to none.
+        #expect(try await AgentRoom.read(room, thread: sent, limit: 10).map(\.body) == ["$root", body])
         _ = try await AgentRoom.send("again", thread: sent, to: room)
-        #expect(try await AgentRoom.read(room, thread: sent, limit: 10).map(\.body) == ["$root", body, "again"])
         await #expect(throws: (any Error).self) { try await AgentRoom.send("lost", thread: "$elsewhere", to: room) }
         #expect(!server.bodies.contains("lost"))
         let content = try #require(server.contents.first { $0["body"] as? String == body })
         #expect(content["body"] as? String == body)
+        // Apps without threads show an answer under the message it was given to.
+        let again = try #require(server.contents.last?["m.relates_to"] as? [String: Any])
+        #expect((again["m.in_reply_to"] as? [String: String])?["event_id"] == sent)
+        #expect(again["event_id"] as? String == "$root")
         let relation = try #require(content["m.relates_to"] as? [String: Any])
         #expect(relation["rel_type"] as? String == "m.thread" && relation["event_id"] as? String == "$root")
         let mentions = try #require(content["m.mentions"] as? [String: Any])
@@ -84,16 +88,19 @@ struct AgentRoomTests {
         #expect(html.contains("href=\"https://matrix.to/#/@alice:localhost\"") && html.contains("&lt;b&gt;<br>[docs]"))
     }
 
-    // capability: agents.cli
-    @Test("read returns as many messages as asked for, from the server and again from the cache")
-    func longHistory() async throws {
-        let history: [[String: Any]] = (1...45).reversed().map { number in
+    nonisolated private static func history(_ count: Int) -> [[String: Any]] {
+        (1...count).reversed().map { number in
             [
                 "type": "m.room.message", "event_id": "$\(number)", "sender": "@alice:localhost",
                 "origin_server_ts": number * 1_000, "content": ["msgtype": "m.text", "body": "\(number)"],
             ]
         }
-        let server = try await FakeHomeserver(room: "!agent:localhost", messages: history)
+    }
+
+    // capability: agents.cli
+    @Test("read returns as many messages as asked for, from the server and again from the cache")
+    func longHistory() async throws {
+        let server = try await FakeHomeserver(room: "!agent:localhost", messages: Self.history(45))
         let scratch = try TemporaryDirectory()
         let client = try await signIn("me", to: server, in: scratch)
         let room = try await client.joinRoomById(roomId: server.room)

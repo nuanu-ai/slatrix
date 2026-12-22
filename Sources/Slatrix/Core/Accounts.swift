@@ -394,8 +394,12 @@ import Observation
             return try json(messages)
         case .send(let name, let target, let thread, let body):
             let service = try account(name)
+            let session = service.notificationSessionID
             let id = try destination(service, target, write: true).id
-            let event = try await AgentRoom.send(body, thread: thread, to: service.agentRoom(id))
+            let event = try await AgentRoom.send(body, thread: thread, to: service.agentRoom(id)) {
+                guard service.notificationSessionID == session else { throw denied }
+                _ = try destination(service, id, write: true)
+            }
             return try json(["eventID": event])
         }
     }
