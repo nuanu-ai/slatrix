@@ -257,6 +257,7 @@ object MessageBodyRenderer {
                 (listOf(node) + children + lines).any { part -> part.childNodes().any { it is TextNode && it.wholeText.isNotBlank() } } ||
                 node.allElements.any { it !== node && it.normalName() in unfit }) return false
             newline()
+            val before = runs.size
             val id = ++nextTableId
             tableCells += columns * rows.size
             rows.forEachIndexed { row, line ->
@@ -270,7 +271,9 @@ object MessageBodyRenderer {
                     trimEnd()
                 }
             }
-            append("\n", MessageRun(""), literal = true)
+            // With nothing in it, it shows nothing, and a message of only that shows its plain body.
+            if (runs.drop(before).all { it.style.marker || it.text.isBlank() }) runs.subList(before, runs.size).clear()
+            else append("\n", MessageRun(""), literal = true)
             return true
         }
 

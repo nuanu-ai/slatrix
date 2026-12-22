@@ -1,5 +1,5 @@
 {
-  "about": "Which <table> in a message's html shows as a table. shown is what the message shows from top to bottom: text, its line breaks included, or a table with its header (null without one), its rows and whether each column is numeric, which sets it against its end. A cell is its text or, when formatted, its runs as in message-format.json. A table needs two columns, a row under its header, plain lines of text in its cells, none merged and no text outside them, and sits in no quote, list or other table; any other is a line of text per row, its cells set apart by \" · \". A column is numeric when its cells under the header are numbers, each with a sign, a currency and a unit of up to three letters at most; blanks and dashes don't count, but one of them must be a number. A message's plain body is \"plain body\". limits: how much of a table a message holds before one turns into lines of text. A message is as many tables as tables says, or one, each of that many columns and rows and each cell holding 1; short rows hold one cell but the first. table is whether the last one shows as a table.",
+  "about": "Which <table> in a message's html shows as a table. shown is what the message shows from top to bottom: text, its line breaks included, or a table with its header (null without one), its rows and whether each column is numeric, which sets it against its end. A cell is its text or, when formatted, its runs as in message-format.json. A table needs two columns, a row under its header, something in one of its cells, plain lines of text in its cells, none merged and no text outside them, and sits in no quote, list or other table; any other is a line of text per row, its cells set apart by \" · \". A column is numeric when its cells under the header are numbers, each with a sign, a currency and a unit of up to three letters at most; blanks and dashes don't count, but one of them must be a number. A message's plain body is \"plain body\". limits: how much of a table a message holds before one turns into lines of text. A message is as many tables as tables says, or one, each of that many columns and rows and each cell holding 1; short rows hold one cell but the first. table is whether the last one shows as a table.",
   "cases": [
     {
       "name": "A header row and body rows",
@@ -50,6 +50,11 @@
       "name": "Empty cells and rows keep their place",
       "html": "<table><tr><td></td><td>b</td></tr><tr><td>c</td><td></td></tr><tr><td></td></tr></table>",
       "shown": [{"header": null, "rows": [["", "b"], ["c", ""], ["", ""]], "numeric": [false, false]}]
+    },
+    {
+      "name": "A table with nothing in any cell is no table",
+      "html": "<table><thead><tr><th></th><th> </th></tr></thead><tbody><tr><td>&nbsp;</td><td><p></p></td></tr></tbody></table>",
+      "shown": [{"text": "plain body"}]
     },
     {
       "name": "Spaces around a cell's text go, and its paragraphs and line breaks are lines",
