@@ -191,6 +191,7 @@ struct TimelineHostedTests {
                 return true
             }
         }
+        var picture: NSImage? { Self.views(in: hosting).lazy.compactMap { ($0 as? MediaImageView)?.image }.first }
         var showsImage: Bool { Self.views(in: hosting).contains { ($0 as? NSImageView)?.image != nil } }
     }
 
@@ -809,6 +810,27 @@ struct TimelineHostedTests {
         #expect(ceil(row.height(width: row.frame.width)) == row.frame.height)
         #expect(try #require(harness.top(of: "Before the photo")) == before)
         #expect(try #require(harness.top(of: "After the photo")) == after)
+    }
+
+    @Test("Hovering a photo's row leaves its picture alone")
+    func hoverKeepsPicture() async throws {
+        let harness = Harness(messages: [], height: 800)
+        defer { harness.close() }
+        harness.client.thumbnail = try pngData()
+        harness.service.projectMediaCaptionForChecks(
+            [FakeTimelineItem(try imageEvent("$photo", width: 1_600, height: 900))], roomID: Self.room.id,
+            inThread: false)
+        await settle(harness) { harness.showsImage }
+        let picture = harness.picture
+        let cell = try #require(harness.cell(showing: "$photo"))
+        let frame = cell.convert(cell.bounds, to: nil)
+        harness.scrollView?.onPointer?(NSPoint(x: frame.midX, y: frame.midY))
+        #expect(
+            await eventually {
+                harness.layout()
+                return cell.row?.hovered == true
+            })
+        #expect(picture != nil && harness.picture === picture)
     }
 
     @Test("Your own image appears once the server confirms it, without reopening the conversation")
