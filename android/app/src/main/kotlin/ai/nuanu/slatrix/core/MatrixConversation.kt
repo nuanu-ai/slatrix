@@ -1072,7 +1072,15 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         val outbox = outbox ?: return
         sending.launch {
             val picks = quietly { outbox.pick(ownUserId, room.id(), threadRoot, uris) } ?: return@launch announce("Couldn’t send this file.")
-            sendAttachments(picks.map { { outbox.prepare(it) } })
+            sendAttachments(picks.map { pick -> {
+                try { outbox.prepare(pick) } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    // Said here and now, so it doesn't go later.
+                    pick.folder.deleteRecursively()
+                    throw failure
+                }
+            } })
         }
     }
 

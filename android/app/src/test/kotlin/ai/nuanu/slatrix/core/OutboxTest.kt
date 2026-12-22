@@ -214,6 +214,37 @@ class OutboxTest {
         assertEquals(emptyList<OwedCopy>(), outbox().copies.owed(me))
     }
 
+    // capability: composer.attachments
+    @Test fun aRestoredFileThatCouldNotBeWrittenIsTriedAgainAndOneThatIsGoneIsDropped() = runTest {
+        val source = File(context.filesDir, "a.txt").apply { writeText("a") }
+        val pick = outbox().pick(me, "!team:example.org", null, listOf(Uri.fromFile(source), Uri.fromFile(File(context.filesDir, "gone.txt")))).first()
+        // Something in the way of the copy, as a full disk would be.
+        val inTheWay = File(pick.folder, "a.txt/full").apply { mkdirs() }
+        reopen(outbox(), QueueRoom()).join()
+        assertEquals(listOf(pick.folder), outbox().picks(me).map { it.folder })
+        inTheWay.parentFile!!.deleteRecursively()
+        val room = QueueRoom()
+        reopen(outbox(), room).join()
+        assertEquals("a.txt" to null, room.files.receive())
+    }
+
+    // capability: composer.attachments
+    @Test fun aFileThatCouldNotBeWrittenWhileItsConversationIsOpenDoesNotGoLater() = runTest {
+        val source = File(context.filesDir, "a.txt").apply { writeText("a") }
+        val outbox = outbox()
+        val room = QueueRoom()
+        val held = CompletableDeferred<Unit>()
+        val conversation = MatrixConversation(backgroundScope, room, outbox = outbox, work = work)
+        conversation.sendAttachments(listOf({ held.await(); file("film.txt") }))
+        conversation.attach(listOf(Uri.fromFile(source)))
+        runCurrent()
+        // Something in the way of the copy, as a full disk would be.
+        File(outbox.picks(me).single().folder, "a.txt/full").mkdirs()
+        held.complete(Unit)
+        assertEquals("Couldn’t send this file.", conversation.state.first { it.notice != null }.notice)
+        assertEquals(emptyList<PickedFile>(), outbox().picks(me))
+    }
+
     // capability: thread.send-to-channel
     @Test fun aDamagedLineLeavesTheOtherCopies() = runTest {
         outbox().copies.owe(me, OwedCopy("!team:example.org", "txn", "\$reply"))
@@ -233,6 +264,16 @@ class OutboxTest {
         File(first.folder.parentFile, "3").writeText("")
         assertTrue(runCatching { outbox.pick(me, "!team:example.org", null, listOf(uri, uri)) }.isFailure)
         assertEquals(listOf(first.folder), outbox().picks(me).map { it.folder })
+    }
+
+    // capability: composer.attachments
+    @Test fun twoPicksOfOneFileShareItsPermission() = runTest {
+        val uri = Uri.parse("content://com.example.files/plan.txt")
+        org.robolectric.Shadows.shadowOf(context.contentResolver).registerInputStream(uri, "plan".byteInputStream())
+        val outbox = outbox()
+        val picks = outbox.pick(me, "!team:example.org", null, listOf(uri, uri))
+        outbox.prepare(picks.first())
+        assertEquals(listOf(uri), context.contentResolver.persistedUriPermissions.map { it.uri })
     }
 
     // capability: composer.attachments

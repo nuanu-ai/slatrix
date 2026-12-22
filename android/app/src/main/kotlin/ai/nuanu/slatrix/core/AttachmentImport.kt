@@ -36,8 +36,28 @@ class AttachmentImport(context: Context) {
     // Kept past the screen that picked, so the Activity isn't.
     private val context = context.applicationContext
 
-    /** Copies [uri] into [folder], its own, so the name stays the one people see and two picks of the same name don't collide. */
+    /**
+     * Copies [uri] into [folder], its own, so the name stays the one people see and two picks of the same name don't
+     * collide. A source that can't be opened any more takes the folder with it; a copy that fails, as on a full disk,
+     * leaves it for another try.
+     */
     suspend fun copy(uri: Uri, folder: File): CopiedFile = withContext(Dispatchers.IO) {
+        val source = try { checkNotNull(context.contentResolver.openInputStream(uri)) } catch (failure: Exception) {
+            folder.deleteRecursively()
+            throw failure
+        }
+        source.use { input ->
+            val (name, mimeType) = nameAndType(uri)
+            val copy = target(folder, name)
+            try { copy.outputStream().use { input.copyTo(it) } } catch (failure: Exception) {
+                copy.delete()
+                throw failure
+            }
+            CopiedFile(copy, name, mimeType)
+        }
+    }
+
+    private fun nameAndType(uri: Uri): Pair<String, String> {
         val resolver = context.contentResolver
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -62,14 +82,7 @@ class AttachmentImport(context: Context) {
             !extensionMime.isNullOrBlank() -> extensionMime
             else -> rawMime ?: "application/octet-stream"
         }
-        val copy = target(folder, name)
-        try {
-            checkNotNull(resolver.openInputStream(uri)).use { input -> copy.outputStream().use { input.copyTo(it) } }
-        } catch (failure: Exception) {
-            folder.deleteRecursively()
-            throw failure
-        }
-        CopiedFile(copy, name, mimeType)
+        return name to mimeType
     }
 
     suspend fun describe(copied: CopiedFile): OutgoingAttachment = withContext(Dispatchers.IO) {

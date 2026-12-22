@@ -81,10 +81,8 @@ class Outbox(context: Context, private val directory: File = directory(context),
         }
     }
 
-    suspend fun prepare(pick: PickedFile): OutgoingAttachment = import.describe(pick.copied ?: import.copy(pick.uri, pick.folder).also {
-        write(PickedFile(pick.roomId, pick.threadRoot, pick.uri, pick.folder, it))
-        runCatching { resolver.releasePersistableUriPermission(pick.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-    })
+    suspend fun prepare(pick: PickedFile): OutgoingAttachment = import.describe(pick.copied ?: import.copy(pick.uri, pick.folder)
+        .also { write(PickedFile(pick.roomId, pick.threadRoot, pick.uri, pick.folder, it)) })
 
     private fun write(pick: PickedFile) = File(pick.folder, AttachmentImport.RECORD).replace(JSONObject().put("room", pick.roomId)
         .put("thread", pick.threadRoot).put("uri", pick.uri.toString()).put("name", pick.copied?.name).put("type", pick.copied?.mimeType).toString())
@@ -109,10 +107,10 @@ class Outbox(context: Context, private val directory: File = directory(context),
         val picked = picks(userId).groupBy { it.roomId }
         val owed = copies.owed(userId)
         copies.connection = connection
-        // A copy that failed and a sign-out leave theirs, and the system allows an app only so many.
+        // Every pick leaves its own, since two of one file share it, and the system allows an app only so many.
         val needed = picked.values.flatten().filter { it.copied == null }.mapTo(HashSet()) { it.uri }
-        for (grant in resolver.persistedUriPermissions) if (grant.uri !in needed) runCatching {
-            resolver.releasePersistableUriPermission(grant.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        for (uri in resolver.persistedUriPermissions.map { it.uri } - needed) runCatching {
+            resolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return scope.launch(work) {
             for ((roomId, picks) in picked) launch(start = CoroutineStart.UNDISPATCHED) {
