@@ -1011,7 +1011,7 @@ struct MessageRow: View {
                         Text("\(reaction.count)").font(m.font(.subheadline, .semibold)).fixedSize()
                             .foregroundStyle(reaction.mine ? colors.accent : colors.textSecondary)
                     }
-                }.buttonStyle(.row).disabled(actions.react == nil)
+                }.buttonStyle(.chip).disabled(actions.react == nil)
                     .accessibilityLabel(
                         reaction.tooltip(me: mentions.me) { id in mentions.members.first { $0.id == id }?.name }
                     )
@@ -1033,7 +1033,7 @@ struct MessageRow: View {
                 ReactionChip(mine: false) {
                     Image(systemName: "face.smiling").font(m.font(.body)).foregroundStyle(colors.textSecondary)
                 }
-            }.buttonStyle(.row).disabled(actions.openReactions == nil).help("Add reaction")
+            }.buttonStyle(.chip).disabled(actions.openReactions == nil).help("Add reaction")
                 .opacity(hovered ? 1 : 0).allowsHitTesting(hovered).accessibilityHidden(!hovered)
         }
     }
@@ -1317,7 +1317,7 @@ struct ThreadRepliesBar: View {
                 .surfaceSheen(cornerRadius: m.radius, active: hovering)
                 .animation(Motion.overlay, value: hovering)
             }
-        }.buttonStyle(.row)
+        }.buttonStyle(.chip)
             .onHover {
                 hovering = $0
                 if $0 { prepare() }
