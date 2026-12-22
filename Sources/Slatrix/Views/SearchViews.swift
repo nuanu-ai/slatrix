@@ -319,7 +319,9 @@ struct SearchResultsView: View {
                 FilterChip(title: query.date?.rawValue ?? "Date", active: query.date != nil)
             }
             Button {
-                bar.submitted?.mode = query.mode == .phrase ? .query : .phrase
+                // Read first: `?.mode =` holds the search open for writing while its right side runs.
+                let mode: MessageSearchQuery.Mode = query.mode == .phrase ? .query : .phrase
+                bar.submitted?.mode = mode
             } label: {
                 FilterChip(title: "Exact phrase", active: query.mode == .phrase, menu: false)
             }
