@@ -85,4 +85,11 @@ class CaptionEditTest {
         compose.onNodeWithText("Edit caption").performClick()
         compose.onNode(hasSetTextAction() and hasText("Caption", substring = true)).assertTextEquals("Caption", "")
     }
+
+    @Test fun aCaptionWithASpoilerIsNotEditedSinceItsWordsWouldGoOutInTheOpen() {
+        show(media("p", "who did it", own = true).copy(formattedBody = "<span data-mx-spoiler>who did it</span>"))
+        compose.onNodeWithText("[Spoiler hidden]", useUnmergedTree = true).performTouchInput { longClick() }
+        compose.onNodeWithContentDescription("Add reaction").assertExists()
+        compose.onNodeWithText("Edit caption").assertDoesNotExist()
+    }
 }

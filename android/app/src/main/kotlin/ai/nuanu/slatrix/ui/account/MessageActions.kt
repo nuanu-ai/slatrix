@@ -266,7 +266,7 @@ private fun MessageSheetItems(message: ConversationMessage, eventId: String?, ac
     }
     if (actions.onEdit != null && message.editable) MenuItem(Icons.Outlined.Edit, "Edit message") { act { actions.onEdit.invoke(message) } }
     // As on the Mac, an image's or a file's.
-    if (message.own && actions.onEditCaption != null && message.attachment?.kind in setOf(MessageAttachment.Kind.Image, MessageAttachment.Kind.File)) {
+    if (message.own && !message.hasSpoiler && actions.onEditCaption != null && message.attachment?.kind in setOf(MessageAttachment.Kind.Image, MessageAttachment.Kind.File)) {
         MenuItem(Icons.Outlined.Edit, "Edit caption") { onStep(Step.Caption) }
     }
     if (message.own && actions.onDelete != null) MenuItem(Icons.Outlined.Delete, "Delete message", colors.destructive) { onStep(Step.ConfirmDelete) }
