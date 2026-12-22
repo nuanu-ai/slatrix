@@ -77,7 +77,7 @@ struct TimelineHostedTests {
         let appearance = AppearanceStore()
         let client: FakeClient
         let popovers = Popovers()
-        let window: NSWindow
+        let window: OffscreenWindow
         let hosting: NSHostingView<Fixture>
         var reports: [PaneReport] = []
 
@@ -151,6 +151,12 @@ struct TimelineHostedTests {
         }
 
         func layout() { hosting.layoutSubtreeIfNeeded() }
+
+        /// Moves the pointer there, where the timeline also finds it when rows move under it.
+        func point(at point: NSPoint?) {
+            window.pointer = point
+            scrollView?.onPointer?(point)
+        }
         var rowCount: Int { (scrollView?.documentView as? NSTableView)?.numberOfRows ?? 0 }
 
         /// The body of the first message whose text is on screen.
@@ -2005,16 +2011,60 @@ extension TimelineHostedTests {
                 $0.string.hasPrefix(body) && $0.window != nil
             })
         let frame = text.convert(text.bounds, to: nil)
-        harness.scrollView?.onPointer?(NSPoint(x: frame.midX, y: frame.midY))
+        harness.point(at: NSPoint(x: frame.midX, y: frame.midY))
         harness.layout()
         return text
     }
 
-    private func toolbar(_ harness: Harness) -> NSView? {
-        harness.scrollView?.subviews.first { $0 is TimelineToolbarView && !$0.isHidden }
+    private func toolbar(_ harness: Harness) -> TimelineToolbarView? {
+        harness.scrollView?.subviews.lazy.compactMap { $0 as? TimelineToolbarView }.first { !$0.isHidden }
     }
 
-    @Test("Hovering a message hangs the toolbar on its top edge, clear of its text, and no row moves or changes height")
+    /// The hovered message's buttons, once the pointer has stayed on it.
+    private func shownToolbar(_ harness: Harness) async throws -> TimelineToolbarView {
+        _ = await eventually { toolbar(harness) != nil }
+        harness.layout()
+        return try #require(toolbar(harness))
+    }
+
+    /// Where the buttons are, in the window.
+    private func frame(_ toolbar: TimelineToolbarView) throws -> NSRect {
+        try #require(toolbar.superview).convert(toolbar.buttons, to: nil)
+    }
+
+    private func rowFrame(_ harness: Harness, _ eventID: String) throws -> NSRect {
+        let cell = try #require(harness.cell(showing: eventID))
+        return cell.convert(cell.bounds, to: nil)
+    }
+
+    private func hovered(_ harness: Harness) -> [String?] {
+        Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }
+            .filter { $0.window != nil && $0.row?.hovered == true }.map(\.entry?.id)
+    }
+
+    /// Messages with the last few by one sender in one group, each a single short line.
+    private static func grouped() -> [ChatMessage] {
+        var messages = actionable(0..<30)
+        for index in 26..<30 {
+            messages[index].senderID = "@group:example.org"
+            messages[index].senderName = "Group"
+            messages[index].timestamp = messages[26].timestamp.addingTimeInterval(Double(index - 26) * 5)
+        }
+        return messages
+    }
+
+    /// Moves the pointer in a straight line, `step` points at a time.
+    private func move(_ harness: Harness, from start: NSPoint, to end: NSPoint, step: CGFloat = 12) {
+        let steps = Int((max(abs(end.x - start.x), abs(end.y - start.y)) / step).rounded(.up))
+        for step in 0...steps {
+            let part = CGFloat(step) / CGFloat(steps)
+            harness.point(
+                at: NSPoint(x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part))
+        }
+        harness.layout()
+    }
+
+    @Test("Hovering a message shows its buttons inside its own row, and no row moves or changes height")
     func hoverKeepsRowsStill() async throws {
         var messages = Self.actionable(0..<30)
         messages[27].reactions = [MessageReaction(key: "👍", count: 2, mine: true, senders: [Self.user, "@b:x"])]
@@ -2038,12 +2088,8 @@ extension TimelineHostedTests {
             while let view = cell, !(view is TimelineCell) { cell = view.superview }
             let row = try #require(cell as? TimelineCell)
             let frame = row.convert(row.bounds, to: nil)
-            let shown = try #require(toolbar(harness))
-            let bar = shown.convert(shown.bounds, to: nil)
-            // Across the row's top edge, as Slack hangs it, and above the message's text.
-            #expect(bar.maxY > frame.maxY && bar.minY < frame.maxY, "\(body): \(bar) on \(frame)")
-            #expect(bar.minY >= text.convert(text.bounds, to: nil).maxY - 0.5, "\(body): \(bar)")
-            #expect(bar.maxX < frame.maxX && bar.height >= MessageToolbar.button)
+            let bar = try self.frame(await shownToolbar(harness))
+            #expect(frame.insetBy(dx: 0, dy: -0.5).contains(bar), "\(body): \(bar) in \(frame)")
             // The hovered row lays out at the height it was measured at without hover.
             #expect(abs(row.height(width: row.bounds.width) - row.bounds.height) < 0.5, "\(body)")
         }
@@ -2054,7 +2100,7 @@ extension TimelineHostedTests {
         func pixels(_ tops: [CGFloat?]) -> [CGFloat?] { tops.map { $0.map { ($0 * 2).rounded() } } }
         #expect(pixels(bodies.map(harness.top)) == pixels(tops))
         // Leaving the timeline takes the toolbar with it.
-        harness.scrollView?.onPointer?(nil)
+        harness.point(at: nil)
         #expect(toolbar(harness) == nil)
     }
 
@@ -2080,13 +2126,13 @@ extension TimelineHostedTests {
 
         // Hovering the real message shows the toolbar; moving onto the system notice clears it.
         _ = try hover(harness, "Hello channel")
-        #expect(toolbar(harness) != nil)
+        _ = try await shownToolbar(harness)
         let noticeCell = try #require(
             Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first {
                 $0.identifier?.rawValue == "timeline-system" && $0.window != nil
             })
         let frame = noticeCell.convert(noticeCell.bounds, to: nil)
-        harness.scrollView?.onPointer?(NSPoint(x: frame.midX, y: frame.midY))
+        harness.point(at: NSPoint(x: frame.midX, y: frame.midY))
         harness.layout()
         #expect(toolbar(harness) == nil)
         // PaneReport excludes system notices so viewing only a notice never marks offscreen messages above it as read.
@@ -2102,7 +2148,7 @@ extension TimelineHostedTests {
         await settle(harness) { harness.top(of: "Message 79") != nil }
         let scrollView = try #require(harness.scrollView)
         _ = try hover(harness, "Message 79")
-        #expect(toolbar(harness) != nil)
+        _ = try await shownToolbar(harness)
 
         let mid = scrollView.convert(NSPoint(x: scrollView.bounds.midX, y: scrollView.bounds.midY), to: nil)
         NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
@@ -2110,14 +2156,27 @@ extension TimelineHostedTests {
 
         for _ in 0..<6 {
             harness.scroll(toTop: max(0, harness.clip.bounds.minY - 60))
-            scrollView.onPointer?(mid)
+            harness.point(at: mid)
             harness.layout()
             #expect(toolbar(harness) == nil)
         }
 
+        // Slow enough that buttons waiting to appear would have.
+        var churned = false
+        let slow = ContinuousClock.now
+        _ = await eventually {
+            harness.scroll(toTop: max(0, harness.clip.bounds.minY - 1))
+            harness.point(at: mid)
+            harness.layout()
+            churned = churned || toolbar(harness) != nil || !hovered(harness).isEmpty
+            return slow.duration(to: .now) > .seconds(ToolbarCorridor.settle * 3)
+        }
+        #expect(!churned)
+
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
-        scrollView.onPointer?(mid)
-        #expect(toolbar(harness) != nil)
+        harness.point(at: mid)
+        #expect(toolbar(harness) == nil, "The buttons wait for the pointer to settle here too")
+        _ = try await shownToolbar(harness)
     }
 
     @Test("Live window resize keeps visible message text views mounted, preserves selection, and settles scrolled rows")
@@ -2165,36 +2224,236 @@ extension TimelineHostedTests {
         }
     }
 
-    @Test("In a wide pane the toolbar sits at the pane's right inset edge, however wide the pane")
+    @Test("In a wide pane the buttons end near the pane's right edge, however wide the pane")
     func toolbarAtColumnEdge() async throws {
         let harness = Harness(messages: Self.actionable(0..<30), width: 1_200, height: 560)
         defer { harness.close() }
         await settle(harness) { harness.top(of: "Message 29") != nil }
-        // Conversation rows span the pane width with a 20 pt edge inset on each side.
-        func barEdge() throws -> CGFloat {
+        // Past the rows' 20 pt inset, so the last icon rather than the air around it lines up with the text's edge.
+        func barEdge() async throws -> CGFloat {
             _ = try hover(harness, "Message 29")
-            let bar = try #require(toolbar(harness))
-            return bar.convert(bar.bounds, to: nil).maxX
+            return try frame(await shownToolbar(harness)).maxX
         }
-        #expect(abs(try barEdge() - (1_200 - 20)) < 1)
+        #expect(abs(try await barEdge() - (1_200 - 14)) < 1)
         harness.window.setContentSize(NSSize(width: 1_500, height: 560))
         harness.layout()
-        #expect(abs(try barEdge() - (1_500 - 20)) < 1)
+        #expect(abs(try await barEdge() - (1_500 - 14)) < 1)
     }
 
-    @Test("A one-line row under the same sender has the toolbar above its line, never over it")
-    func toolbarClearsGroupedRow() async throws {
-        var messages = Self.actionable(0..<30)
-        messages[29].timestamp = messages[28].timestamp.addingTimeInterval(5)
-        #expect(messages[29].senderID == messages[28].senderID)
+    enum FirstLine: CaseIterable {
+        case short, shortAboveLong, senderAboveLong, long, code, quote, longSender
+    }
+
+    @Test(
+        "The buttons share a row's first line where it has room, and hang on the row's top edge where it doesn't",
+        arguments: FirstLine.allCases)
+    func toolbarKeepsClear(of line: FirstLine) async throws {
+        let long = String(repeating: "word ", count: 60)
+        var messages = Self.grouped()
+        switch line {
+        case .short: break
+        case .shortAboveLong: messages[28].body = "Short\n" + long
+        case .senderAboveLong:
+            messages[28].senderID = "@sam:example.org"
+            messages[28].senderName = "Sam"
+            messages[28].body = long
+        case .long: messages[28].body = long
+        case .code: messages[28].formattedBody = "<pre><code>let x = 1</code></pre>"
+        case .quote:
+            messages[28].replyToID = "$Message-1"
+            messages[28].replyPreview = ChatReplyPreview(
+                state: .ready, eventID: "$Message-1", senderID: "@bo:example.org", senderName: "Bo", body: "Hi")
+        case .longSender:
+            messages[28].senderID = "@sam:example.org"
+            messages[28].senderName = "Sam Whose Name Goes On And On Across The Whole Of The Conversation"
+        }
         let harness = Harness(messages: messages, height: 560)
         defer { harness.close() }
         await settle(harness) { harness.top(of: "Message 29") != nil }
-        let text = try hover(harness, "Message 29")
-        let line = text.convert(text.bounds, to: nil)
-        let shown = try #require(toolbar(harness))
-        let bar = shown.convert(shown.bounds, to: nil)
-        #expect(bar.minY >= line.maxY - 0.5, "\(bar) over \(line)")
+        let row = try rowFrame(harness, "$Message-28")
+        harness.point(at: NSPoint(x: row.midX, y: row.midY))
+        let bar = try frame(await shownToolbar(harness))
+        switch line {
+        case .short, .shortAboveLong, .senderAboveLong:
+            #expect(row.insetBy(dx: 0, dy: -0.5).contains(bar), "\(bar) in \(row)")
+        case .long, .code, .quote, .longSender:
+            // Down to the first line, never over it.
+            let inset: CGFloat = line == .longSender ? 13 : 6
+            #expect(bar.maxY > row.maxY && bar.minY >= row.maxY - inset - 0.5, "\(bar) on \(row)")
+        }
+    }
+
+    @Test("The highlight follows the pointer at once; the buttons wait until it stays on a message, and leave at once")
+    func buttonsWaitForThePointer() async throws {
+        let harness = Harness(messages: Self.grouped(), height: 560)
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 29") != nil }
+        for index in 26..<30 {
+            let row = try rowFrame(harness, "$Message-\(index)")
+            harness.point(at: NSPoint(x: row.midX, y: row.midY))
+            #expect(hovered(harness) == ["$Message-\(index)"])
+            #expect(toolbar(harness) == nil, "None flash by on the way")
+        }
+        let bar = try frame(await shownToolbar(harness))
+        #expect(try rowFrame(harness, "$Message-29").insetBy(dx: 0, dy: -0.5).contains(bar))
+        let row = try rowFrame(harness, "$Message-27")
+        harness.point(at: NSPoint(x: row.midX, y: row.midY))
+        #expect(toolbar(harness) == nil && hovered(harness) == ["$Message-27"])
+    }
+
+    @Test("A pointer that drifts onto the next message on its way to the buttons keeps them, and its click presses one")
+    func driftKeepsTheButtons() async throws {
+        let harness = Harness(messages: Self.grouped(), width: 900, height: 560)
+        defer { harness.close() }
+        // Ordered in, still off every screen: a window that isn't takes no clicks.
+        harness.window.orderFrontRegardless()
+        await settle(harness) { harness.top(of: "Message 29") != nil }
+        let row = try rowFrame(harness, "$Message-27")
+        let start = NSPoint(x: row.minX + 100, y: row.midY)
+        harness.point(at: start)
+        let shown = try await shownToolbar(harness)
+        let bar = try frame(shown)
+        // Below the first emoji, over the next message, whose click it is until the pointer comes here for the buttons.
+        let below = NSPoint(x: bar.minX + 16, y: row.minY - 12)
+        func takesClick() -> Bool { harness.hosting.hitTest(below)?.isDescendant(of: shown) == true }
+        #expect(!takesClick())
+        move(harness, from: start, to: below)
+        #expect(hovered(harness) == ["$Message-27"])
+        #expect(takesClick())
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            await drainMainActor()
+            harness.window.sendEvent(
+                try #require(
+                    NSEvent.mouseEvent(
+                        with: type, location: below, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: harness.window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+        #expect(await eventually { harness.timeline.reactions.all == ["✅ $Message-27"] })
+
+        // Back in its row and then straight down, it leaves like any other pointer.
+        harness.point(at: NSPoint(x: below.x, y: row.midY))
+        move(harness, from: NSPoint(x: below.x, y: row.midY), to: below, step: 4)
+        #expect(hovered(harness) == ["$Message-28"])
+    }
+
+    enum Underneath: CaseIterable { case text, code, deleted, nothing }
+
+    @Test(
+        "A pointer resting past the row's edge keeps its buttons over empty space and gives way to what is there",
+        arguments: Underneath.allCases)
+    func restingPastTheEdge(over underneath: Underneath) async throws {
+        var messages = Self.grouped()
+        switch underneath {
+        case .text: messages[28].body = String(repeating: "word ", count: 60)
+        case .code: messages[28].formattedBody = "<pre><code>let x = 1</code></pre>"
+        case .deleted: messages[28].isRedacted = true
+        case .nothing: break
+        }
+        // Narrow enough for the line a deleted message leaves to reach under the first button.
+        let harness = Harness(messages: messages, width: underneath == .deleted ? 420 : 900, height: 560)
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 29") != nil }
+        let shown = try await reachPastTheEdge(harness)
+        let point = try #require(harness.window.pointer)
+        func takesClick() -> Bool { harness.hosting.hitTest(point)?.isDescendant(of: shown) == true }
+        #expect(takesClick(), "Still on the move, it means the lit button")
+        if underneath == .nothing {
+            let stopped = ContinuousClock.now
+            _ = await eventually { stopped.duration(to: .now) > .seconds(ToolbarCorridor.patience * 2) }
+            #expect(hovered(harness) == ["$Message-27"] && takesClick())
+        } else {
+            #expect(await eventually { hovered(harness) == ["$Message-28"] })
+            #expect(!takesClick())
+        }
+    }
+
+    /// Crosses message 27 to its first button and ends 12 pt under the row, over message 28.
+    private func reachPastTheEdge(_ harness: Harness) async throws -> TimelineToolbarView {
+        let row = try rowFrame(harness, "$Message-27")
+        let start = NSPoint(x: row.minX + 100, y: row.midY)
+        harness.point(at: start)
+        let shown = try await shownToolbar(harness)
+        move(harness, from: start, to: NSPoint(x: try frame(shown).minX + 16, y: row.minY - 12))
+        return shown
+    }
+
+    @Test("A menu opened past the row's edge keeps the buttons it belongs to while it is open")
+    func openMenuKeepsTheButtons() async throws {
+        var messages = Self.grouped()
+        messages[28].body = String(repeating: "word ", count: 60)
+        let harness = Harness(messages: messages, width: 900, height: 560)
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 29") != nil }
+        _ = try await reachPastTheEdge(harness)
+        var whileOpen: [String?]?
+        // An open menu runs the main run loop in this mode until it closes.
+        RunLoop.main.perform {
+            MainActor.assumeIsolated {
+                let close = Date(timeIntervalSinceNow: ToolbarCorridor.patience * 2)
+                while Date.now < close { RunLoop.main.run(mode: .eventTracking, before: close) }
+                whileOpen = hovered(harness)
+            }
+        }
+        #expect(await eventually { whileOpen != nil })
+        #expect(whileOpen == ["$Message-27"])
+        #expect(await eventually { hovered(harness) == ["$Message-28"] })
+    }
+
+    @Test("When a new message moves the rows under a pointer resting on a button, the row now there has it")
+    func rowsMoveUnderTheButtons() async throws {
+        var messages = Self.grouped()
+        var next = messages[29]
+        next.id = "$Message-30"
+        next.body = "Message 30"
+        next.timestamp += 5
+        let harness = Harness(messages: messages, width: 900, height: 560)
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 29") != nil }
+        let row = try rowFrame(harness, "$Message-28")
+        harness.point(at: NSPoint(x: row.midX, y: row.midY))
+        let bar = try frame(await shownToolbar(harness))
+        harness.point(at: NSPoint(x: bar.minX + 16, y: row.midY))
+        #expect(hovered(harness) == ["$Message-28"])
+        messages.append(next)
+        harness.service.messages = messages
+        await settle(harness) { harness.top(of: "Message 30") != nil }
+        #expect(await eventually { hovered(harness) == ["$Message-29"] })
+        let moved = try frame(await shownToolbar(harness))
+        #expect(try rowFrame(harness, "$Message-29").insetBy(dx: 0, dy: -0.5).contains(moved))
+    }
+
+    @Test("The buttons keep their columns from a row that holds them to one they hang over")
+    func sameColumnsOnTheCard() async throws {
+        var messages = Self.grouped()
+        messages[28].body = String(repeating: "word ", count: 60)
+        let harness = Harness(messages: messages, width: 900, height: 560)
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 29") != nil }
+        func bar(_ id: String) async throws -> NSRect {
+            let row = try rowFrame(harness, id)
+            harness.point(at: NSPoint(x: row.midX, y: row.midY))
+            return try frame(await shownToolbar(harness))
+        }
+        let inRow = try await bar("$Message-27")
+        let card = try await bar("$Message-28")
+        // The card's edges stand out from the same buttons by its padding.
+        let padding = MessageToolbar.cardPadding
+        #expect(abs(card.minX + padding - inRow.minX) < 0.5 && abs(card.maxX - padding - inRow.maxX) < 0.5)
+    }
+
+    @Test("A pointer that stops on the next message, short of the buttons, soon hovers that message")
+    func stoppingShortOfTheButtons() async throws {
+        let harness = Harness(messages: Self.grouped(), width: 900, height: 560)
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 29") != nil }
+        let row = try rowFrame(harness, "$Message-27")
+        let start = NSPoint(x: row.minX + 100, y: row.midY)
+        harness.point(at: start)
+        _ = try await shownToolbar(harness)
+        move(harness, from: start, to: NSPoint(x: row.midX, y: row.minY - 12))
+        #expect(hovered(harness) == ["$Message-27"])
+        #expect(await eventually { hovered(harness) == ["$Message-28"] })
     }
 
     @Test(
@@ -2228,18 +2487,19 @@ extension TimelineHostedTests {
         // Its top a few points under the header, its text below it.
         harness.scroll(toTop: row.minY - Self.insets.top + 6)
         let text = try hover(harness, "Message 22")
-        let shown = try #require(toolbar(harness))
-        #expect(shown.convert(shown.bounds, to: nil).maxY <= harness.headerBottom)
+        #expect(try self.frame(await shownToolbar(harness)).maxY <= harness.headerBottom)
         let frame = text.convert(text.bounds, to: nil)
-        harness.scrollView?.onPointer?(NSPoint(x: frame.midX, y: harness.headerBottom + 4))
+        harness.point(at: NSPoint(x: frame.midX, y: harness.headerBottom + 4))
         #expect(toolbar(harness) == nil)
     }
 
     @Test("The pointer is an I-beam over message text and an arrow over the hover toolbar on top of it")
     func toolbarCursor() async throws {
         var messages = Self.actionable(0..<6)
-        // Grouped under a long message, so the toolbar hung on its top edge covers that message's last lines.
+        // Grouped under a long message, with no room on its own first line, so the toolbar hung on its top edge covers
+        // that message's last lines.
         messages[4].body = String(repeating: "word ", count: 60)
+        messages[5].body = String(repeating: "next ", count: 60)
         messages[5].timestamp = messages[4].timestamp.addingTimeInterval(30)
         let harness = Harness(messages: messages)
         defer { harness.close() }
@@ -2250,8 +2510,8 @@ extension TimelineHostedTests {
                 $0.string.hasPrefix("word word")
             })
         let frame = text.convert(text.bounds, to: nil)
-        let shown = try #require(toolbar(harness))
-        let bar = shown.convert(shown.bounds, to: nil)
+        let shown = try await shownToolbar(harness)
+        let bar = try self.frame(shown)
         let overToolbar = NSPoint(x: bar.midX, y: bar.maxY - 3)
         let body = NSPoint(x: frame.minX + 10, y: frame.maxY - 6)
         #expect(frame.contains(overToolbar))
@@ -2283,6 +2543,7 @@ extension TimelineHostedTests {
         #expect(try moved(to: body) == .iBeam)
         // That hovered the long message; back down on the short one, its toolbar hangs over the long one's text again.
         _ = try hover(harness, messages[5].body)
+        _ = try await shownToolbar(harness)
         #expect(try moved(to: overToolbar) == .arrow)
         #expect(try moved(to: body) == .iBeam)
     }
@@ -2316,7 +2577,7 @@ extension TimelineHostedTests {
         // The reaction is the row's last line: a 24 pt chip over the row's 4 pt bottom padding, under the text.
         let m = Metrics()
         let chip = NSPoint(x: text.convert(text.bounds, to: nil).minX + m.sp8, y: row.minY + m.sp4 + m.sp24 / 2)
-        harness.scrollView?.onPointer?(chip)
+        harness.point(at: chip)
         let start = ContinuousClock.now
         #expect(tooltip(harness) == nil, "Nothing shows at once")
         _ = await eventually { tooltip(harness) != nil }
@@ -2331,7 +2592,7 @@ extension TimelineHostedTests {
         #expect(heights() == before)
         #expect(harness.top(of: "Message 3") == top)
 
-        harness.scrollView?.onPointer?(nil)
+        harness.point(at: nil)
         #expect(tooltip(harness) == nil)
     }
 
@@ -2378,7 +2639,9 @@ extension TimelineHostedTests {
             // Wide of the "Today" pill and the "New" label.
             scrollView.onPointer?(NSPoint(x: frame.minX + frame.width / 4, y: frame.midY))
             #expect(cells().filter { $0.row?.hovered == true }.map(\.entry?.id) == [below], "\(divider)")
-            #expect(scrollView.subviews.contains { $0 is TimelineToolbarView && !$0.isHidden }, "\(divider)")
+            #expect(
+                await eventually { scrollView.subviews.contains { $0 is TimelineToolbarView && !$0.isHidden } },
+                "\(divider)")
         }
     }
 }

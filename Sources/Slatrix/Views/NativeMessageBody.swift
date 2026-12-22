@@ -107,7 +107,7 @@ struct NativeMessageBody: View {
                 } label: {
                     Text(senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
                         .foregroundStyle(colors.textPrimary).lineLimit(1).truncationMode(.tail)
-                }.buttonStyle(.row).disabled(onOpenSender == nil).linkCursor().help("View profile")
+                }.buttonStyle(.row).disabled(onOpenSender == nil).linkCursor().help("View profile").rowPart()
             }
             ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                 let isFirst = index == 0
@@ -127,10 +127,11 @@ struct NativeMessageBody: View {
                         suffix: isLast ? editedSuffix : nil,
                         menuCommands: menuCommands, onOpenURL: { openURL($0) })
                 case .codeBlock(let code, let language):
-                    CodeBlockView(code: code, language: language, messageID: messageID)
+                    CodeBlockView(code: code, language: language, messageID: messageID).rowPart()
                 case .table(let runs):
                     MessageTableView(
-                        runs: runs, mentions: palette, menuCommands: menuCommands, onOpenURL: { openURL($0) })
+                        runs: runs, mentions: palette, menuCommands: menuCommands, onOpenURL: { openURL($0) }
+                    ).rowPart()
                 }
             }
             if edited, segments.last?.isCard == true {
