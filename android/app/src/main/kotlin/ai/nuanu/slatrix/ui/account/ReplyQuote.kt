@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -59,9 +58,9 @@ internal fun ThreadCopyQuote(origin: ThreadOrigin?, onOpen: ((String) -> Unit)?)
 @Composable
 private fun QuoteLines(enabled: Boolean, label: String, onOpen: () -> Unit, lines: @Composable () -> Unit) {
     val colors = SlatrixTheme.colors
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = UiMetrics.GapTiny)
+    Row(Modifier.height(IntrinsicSize.Min).padding(top = UiMetrics.LineGap, bottom = UiMetrics.GapTiny)
         .clickable(enabled = enabled, onClickLabel = label, onClick = onOpen),
-        horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapMedium)) {
+        horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall)) {
         Box(Modifier.width(UiMetrics.QuoteBar).fillMaxHeight().background(colors.quoteBar, MaterialTheme.shapes.extraSmall))
         Column { lines() }
     }

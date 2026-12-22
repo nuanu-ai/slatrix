@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 
 /** One line of a message, without its line break, and the block it sits in. */
@@ -375,8 +376,8 @@ fun MessageBody(message: ConversationMessage, color: Color, me: String?, names: 
     when (message.kind) {
         MessageKind.Deleted -> return Text(buildAnnotatedString {
             withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append("This message was deleted.") }
-        }, style = textStyle, color = colors.textSecondary)
-        MessageKind.Encrypted -> return Row(verticalAlignment = Alignment.CenterVertically,
+        }, Modifier.endsLastLine { null }, style = textStyle, color = colors.textSecondary)
+        MessageKind.Encrypted -> return Row(Modifier.endsLastLine { null }, verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapTiny)) {
             val secondary = MaterialTheme.typography.bodyMedium
             Icon(Icons.Outlined.Lock, null, Modifier.size(with(LocalDensity.current) { secondary.fontSize.toDp() }), tint = colors.textSecondary)
@@ -421,7 +422,7 @@ fun MessageBody(message: ConversationMessage, color: Color, me: String?, names: 
                     val content = @Composable {
                         MessagePieces(pieces, colors, groupColor, textStyle, indent, me, message.kind == MessageKind.Emote,
                             message.edited && !editedBelow && isFinal, onMention,
-                            endsMessage = isFinal && !block.code && !editedBelow)
+                            endsMessage = isFinal && !block.code && block.quote == 0 && !editedBelow)
                     }
                     val text = @Composable {
                         if (block.code) Surface(Modifier.padding(start = indent * block.list).fillMaxWidth(), shape = MaterialTheme.shapes.small,
@@ -436,17 +437,19 @@ fun MessageBody(message: ConversationMessage, color: Color, me: String?, names: 
                 }
             }
         }
-        if (editedBelow) Text("(edited)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+        if (editedBelow) Text("(edited)", Modifier.endsLastLine { null }, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
     }
 }
 
-/** Where a message's last line of text ends, so its time can follow it on that line. */
+/** Where a message's last line of text ends, so its time can follow it on that line; not given after a quote or code, which it goes under. */
 internal val LastLineEnd = VerticalAlignmentLine { _, last -> last }
 
-/** Gives [LastLineEnd] as where the laid out text's last line ends. */
-private fun Modifier.endsLastLine(text: () -> TextLayoutResult?) = layout { measurable, constraints ->
+/** Gives [LastLineEnd] as where the laid out [text]'s last line ends, or this whole element without one. */
+internal fun Modifier.endsLastLine(text: () -> TextLayoutResult?) = layout { measurable, constraints ->
     val placeable = measurable.measure(constraints)
-    val end = text()?.let { it.getLineRight(it.lineCount - 1).roundToInt() } ?: placeable.width
+    val rtl = layoutDirection == LayoutDirection.Rtl
+    val end = text()?.let { (if (rtl) it.getLineLeft(it.lineCount - 1) else it.getLineRight(it.lineCount - 1)).roundToInt() }
+        ?: if (rtl) 0 else placeable.width
     layout(placeable.width, placeable.height, mapOf(LastLineEnd to end)) { placeable.place(0, 0) }
 }
 

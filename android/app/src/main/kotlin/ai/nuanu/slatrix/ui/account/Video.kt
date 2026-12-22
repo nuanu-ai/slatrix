@@ -402,8 +402,9 @@ internal fun InlineVideo(attachment: MessageAttachment, load: PictureLoader, vid
                         style = MaterialTheme.typography.labelSmall, color = colors.onMedia, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                 }
-                attachment.durationMillis?.let {
-                    Text(durationLabel(it), Modifier.align(Alignment.BottomStart).padding(UiMetrics.GapSmall)
+                // At the top, as Telegram has it: the message's time takes the bottom.
+                else attachment.durationMillis?.let {
+                    Text(durationLabel(it), Modifier.align(Alignment.TopStart).padding(UiMetrics.GapSmall)
                         .background(colors.mediaShade, MaterialTheme.shapes.small).padding(horizontal = UiMetrics.GapTiny),
                         style = MaterialTheme.typography.labelMedium, color = colors.onMedia)
                 }
@@ -530,6 +531,7 @@ internal fun InlineAudio(
             } else {
                 Text(
                     subtitle,
+                    Modifier.endsLastLine { null },
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textSecondary,
                     maxLines = 1,
