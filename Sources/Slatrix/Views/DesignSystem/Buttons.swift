@@ -166,10 +166,12 @@ struct IconButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat? = nil
     var brightensOnHover = false
     var restForeground: Color? = nil
+    /// Set where the pointer is tracked for the button, over a wider area than the button's own.
+    var hovered: Bool? = nil
     func makeBody(configuration: Configuration) -> some View {
         StyledIcon(
             configuration: configuration, round: round, cornerRadius: cornerRadius, brightensOnHover: brightensOnHover,
-            restForeground: restForeground)
+            restForeground: restForeground, hovered: hovered)
     }
 
     private struct StyledIcon: View {
@@ -178,6 +180,7 @@ struct IconButtonStyle: ButtonStyle {
         let cornerRadius: CGFloat?
         let brightensOnHover: Bool
         let restForeground: Color?
+        let hovered: Bool?
         @Environment(\.isEnabled) private var enabled
         @Environment(\.isFocused) private var focusedWithin
         @State private var hovering = false
@@ -185,7 +188,8 @@ struct IconButtonStyle: ButtonStyle {
             IconChrome(
                 state: InteractionState(
                     enabled: enabled, pressed: configuration.isPressed, focused: keyboardFocused(focusedWithin),
-                    hovering: hovering), round: round, cornerRadius: cornerRadius, brightensOnHover: brightensOnHover,
+                    hovering: hovered ?? hovering), round: round, cornerRadius: cornerRadius,
+                brightensOnHover: brightensOnHover,
                 restForeground: restForeground
             ) { configuration.label }
             .onHover { hovering = $0 }

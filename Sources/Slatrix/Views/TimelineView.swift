@@ -734,6 +734,8 @@ struct MessageRow: View {
     var actions = MessageRowActions()
     /// Where each reaction sits while the row is hovered, for the timeline's tooltip naming who reacted.
     var reactionFrame: ((String, CGRect) -> Void)? = nil
+    /// The frames of what the row holds while it is hovered, message text aside, so its buttons keep clear of them.
+    var partFrames: (([CGRect]) -> Void)? = nil
     @Environment(\.metrics) private var m
     @Environment(\.mentions) private var mentions
     private var colors: AppColors { appearance.colors }
@@ -765,6 +767,10 @@ struct MessageRow: View {
             // bleeds through.
             .background(hovered ? colors.rowHover : .clear)
             .contentShape(Rectangle())
+            .environment(\.reportsRowParts, hovered)
+            .onPreferenceChange(RowPartFrames.self) { [partFrames] frames in
+                MainActor.assumeIsolated { partFrames?(frames) }
+            }
     }
     private var compactGutter: CGFloat { m(42) }
     private var compactGap: CGFloat { m.sp8 }
@@ -788,7 +794,13 @@ struct MessageRow: View {
                 .padding(.top, m.sp2)
         }
     }
-    /// The space above a row's first line, which the hover toolbar may hang into.
+    /// Where the hovered row's buttons go in its band: beside its first line, or down the whole of a one-line row.
+    static func toolbarBand(_ m: Metrics, band: CGRect, firstLine: CGRect) -> CGRect {
+        let end = firstLine.maxY + m(5)
+        let bottom = band.maxY - end < m.sp4 ? band.maxY : end
+        return CGRect(x: band.minX, y: band.minY, width: band.width, height: bottom - band.minY)
+    }
+    /// The space above a row's first line, which a toolbar hung on its edge may take.
     static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
         if compact { return grouped ? 0 : m.sp2 }
         if !grouped { return m.sp12 }
@@ -798,7 +810,7 @@ struct MessageRow: View {
         if compact {
             VStack(alignment: .leading, spacing: m.sp2) {
                 if !message.isRedacted, let replyPreview {
-                    replyPreview.id(message.id).padding(.leading, compactRail)
+                    replyPreview.id(message.id).rowPart().padding(.leading, compactRail)
                 }
                 HStack(alignment: .top, spacing: compactGap) {
                     Text(gutterTime)
@@ -887,9 +899,9 @@ struct MessageRow: View {
                             if let status = effectiveWaitStatus {
                                 SendingClock(since: message.timestamp, status: status, showsBlockedLabel: true)
                             }
-                        }
+                        }.rowPart()
                     }
-                    if !message.isRedacted, let replyPreview { replyPreview.id(message.id) }
+                    if !message.isRedacted, let replyPreview { replyPreview.id(message.id).rowPart() }
                     messageText
                     if !message.isRedacted { messageExtras }
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -910,7 +922,7 @@ struct MessageRow: View {
             } label: {
                 Text(message.senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
                     .foregroundStyle(colors.textPrimary).lineLimit(1).truncationMode(.tail)
-            }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help("View profile")
+            }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help("View profile").rowPart()
             if message.isRedacted || message.kind == "m.room.encrypted" || message.isEdited {
                 messageText
             }
@@ -924,7 +936,7 @@ struct MessageRow: View {
             if message.kind == "m.room.encrypted" {
                 // One quiet line per message; the header offers the recovery key once for all of them.
                 Label(message.body, systemImage: "lock").font(m.font(.body)).italic()
-                    .foregroundStyle(colors.textSecondary)
+                    .foregroundStyle(colors.textSecondary).rowPart()
             } else if message.showsMessageBody {
                 // Slack draws a message that hasn't reached the server lighter, and nothing else.
                 NativeMessageBody(
@@ -939,7 +951,7 @@ struct MessageRow: View {
     }
     @ViewBuilder private var messageExtras: some View {
         // A reused cell shows another message: a download or preview in flight must not carry over.
-        if let attachment { attachment.padding(.top, m(6)).id(message.id) }
+        if let attachment { attachment.rowPart().padding(.top, m(6)).id(message.id) }
         if !message.reactions.isEmpty { reactions.padding(.top, m(3)) }
         if !isThread, let count = message.replyCount, count > 0 {
             ThreadRepliesBar(
@@ -1292,65 +1304,192 @@ struct ThreadRepliesBar: View {
     }
 }
 
-/// Slack's hover toolbar: three one-click reactions, a hairline divider, then add reaction, reply in thread, save and
-/// more. The timeline floats one over the hovered row's top edge, so no row draws it or changes height for it.
+private struct RowPartFrames: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+}
+
+private struct ReportsRowPartsKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// Set inside the hovered row only, so rows at rest do no work for the toolbar.
+    fileprivate var reportsRowParts: Bool {
+        get { self[ReportsRowPartsKey.self] }
+        set { self[ReportsRowPartsKey.self] = newValue }
+    }
+}
+
+private struct RowPart: ViewModifier {
+    @Environment(\.reportsRowParts) private var reports
+    func body(content: Content) -> some View {
+        content.background {
+            if reports {
+                GeometryReader {
+                    Color.clear.preference(key: RowPartFrames.self, value: [$0.frame(in: .named(TimelineRow.space))])
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    /// Something in a message row that its buttons never cover. Message text answers for itself, line by line.
+    func rowPart() -> some View { modifier(RowPart()) }
+}
+
+/// The button under the pointer, by its column. The timeline tracks the pointer for the toolbar as it does for rows.
+@Observable @MainActor final class ToolbarAim {
+    private(set) var column: Int?
+    /// The pointer is above or below the buttons, having come for them: they take its click there.
+    private(set) var reaching = false
+
+    func aim(at column: Int?, reaching: Bool = false) {
+        if self.column != column { self.column = column }
+        if self.reaching != reaching { self.reaching = reaching }
+    }
+}
+
+/// A hovered message's buttons: three one-click reactions, a hairline divider, then add reaction, reply in thread, save
+/// and more. Slack hangs them over the row above; here they sit inside their own row on purpose, so reaching for them
+/// never leaves the message, and hang as a card only where the row's first line has no room.
 struct MessageToolbar: View {
+    /// A square button of the small bars over files and media.
     static let button: CGFloat = 24
+    /// A button's width; the next one starts where it ends.
+    static let column: CGFloat = 32
+    /// The visible hover shape in a column.
+    private static let shape = CGSize(width: 28, height: 26)
+    /// Around the card's buttons.
+    static let cardPadding = CGSize(width: 3, height: 2)
+    static let cardHeight = shape.height + 2 * cardPadding.height
+
+    private struct Item {
+        var symbol: String?
+        var emoji = ""
+        let label: String
+        let action: () -> Void
+    }
+
     let quick: [String]
     let isThread: Bool
     let isSaved: Bool
     /// A message still sending offers only its menu.
     let pending: Bool
     let actions: MessageRowActions
+    /// The band the buttons fill in their row, and how far down it the line beside them is centered.
+    struct Band: Equatable {
+        var height: CGFloat
+        var line: CGFloat
+    }
+    /// Nil hangs the buttons as a card.
+    var band: Band? = nil
+    /// How far above and below them a click still counts for a pointer reaching for one.
+    var reach: CGFloat = 0
+    var aim = ToolbarAim()
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
 
+    /// Left out, not dimmed, while the message can't take a reaction: a faded emoji looks broken.
+    private var reactions: [Item] {
+        guard !pending, let react = actions.react else { return [] }
+        return quick.map { emoji in
+            Item(
+                emoji: EmojiCatalog.presented(emoji), label: "React with \(EmojiCatalog.shortcode(for: emoji))",
+                action: { react(emoji) })
+        }
+    }
+    private var commands: [Item] {
+        guard !pending else { return [] }
+        var items: [Item] = []
+        if let openReactions = actions.openReactions {
+            items.append(Item(symbol: "face.smiling", label: "Find another reaction", action: openReactions))
+        }
+        if !isThread { items.append(Item(symbol: "text.bubble", label: "Reply in thread", action: actions.thread)) }
+        items.append(
+            Item(
+                symbol: isSaved ? "bookmark.fill" : "bookmark", label: isSaved ? "Remove from Later" : "Save for later",
+                action: actions.save))
+        return items
+    }
+    /// How many buttons there are, the menu included.
+    var columns: Int { reactions.count + commands.count + 1 }
+
     var body: some View {
-        let colors = appearance.colors
-        let corner = m(9)
-        let buttonCorner = m(6)
-        HStack(spacing: m(1)) {
-            if !pending {
-                // Left out, not dimmed, while the message can't take a reaction: a faded emoji looks broken.
-                if let react = actions.react, !quick.isEmpty {
-                    ForEach(quick, id: \.self) { emoji in
-                        Button {
-                            react(emoji)
-                        } label: {
-                            Text(EmojiCatalog.presented(emoji)).font(m.font(.body))
-                                .frame(width: m(Self.button), height: m(Self.button))
-                        }.buttonStyle(.icon(cornerRadius: buttonCorner))
-                            .help("React with \(EmojiCatalog.shortcode(for: emoji))")
+        let divided = reactions.count
+        let items = reactions + commands
+        let buttons = HStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.label) { column, item in
+                Button(action: item.action) {
+                    face {
+                        if let symbol = item.symbol { Image(systemName: symbol) } else { Text(item.emoji) }
                     }
-                    Rectangle().fill(colors.border)
-                        .frame(width: 1, height: m(15))
-                        .padding(.horizontal, m(3))
                 }
-                if let openReactions = actions.openReactions {
-                    button("face.smiling", "Find another reaction", corner: buttonCorner, action: openReactions)
+                .buttonStyle(style(column)).help(item.label).accessibilityLabel(item.label)
+                .overlay(alignment: .leading) {
+                    if column == divided, divided > 0 {
+                        Rectangle().fill(appearance.colors.borderStrong).frame(width: 1, height: m(15))
+                            .offset(y: lineOffset).allowsHitTesting(false)
+                    }
                 }
-                if !isThread { button("text.bubble", "Reply in thread", corner: buttonCorner, action: actions.thread) }
-                button(
-                    isSaved ? "bookmark.fill" : "bookmark", isSaved ? "Remove from Later" : "Save for later",
-                    corner: buttonCorner, action: actions.save)
             }
             Menu {
                 NativeMessageMenuCommands(commands: actions.menu())
             } label: {
-                Image(systemName: "ellipsis").font(m.font(.body))
-                    .frame(width: m(Self.button), height: m(Self.button))
-            }.menuStyle(.button).buttonStyle(.icon(cornerRadius: buttonCorner)).menuIndicator(.hidden)
+                face { Image(systemName: "ellipsis") }
+            }.menuStyle(.button).buttonStyle(style(items.count)).menuIndicator(.hidden)
                 .help("More actions")
                 .accessibilityLabel("More actions")
-        }
-        .foregroundStyle(colors.textSecondary).padding(m(3))
-        .floatingToolbarSurface(cornerRadius: corner)
+        }.foregroundStyle(appearance.colors.textSecondary)
+        Group {
+            if band == nil {
+                buttons.padding(.horizontal, m(Self.cardPadding.width))
+                    .padding(.vertical, aim.reaching ? 0 : m(Self.cardPadding.height))
+                    .background {
+                        Color.clear.floatingToolbarSurface(cornerRadius: m(9)).padding(
+                            .vertical, aim.reaching ? reach : 0)
+                    }
+            } else {
+                buttons
+            }
+        }.padding(.vertical, aim.reaching ? 0 : reach)
     }
 
-    private func button(_ symbol: String, _ label: String, corner: CGFloat, action: @escaping () -> Void) -> some View {
-        IconButton(
-            symbol: symbol, label: label, role: .body, side: Self.button, cornerRadius: corner,
-            brightensOnHover: true, action: action)
+    private func face(@ViewBuilder _ label: () -> some View) -> some View {
+        label().font(m.font(.body)).frame(width: m(Self.shape.width), height: faceHeight)
+    }
+
+    /// Centered on the line, so in a short band the shape is as tall as fits around it.
+    private var faceHeight: CGFloat {
+        let full = m(Self.shape.height)
+        return band.map { min(full, 2 * min($0.line, $0.height - $0.line) - m(1)) } ?? full
+    }
+
+    /// How far the line sits below the buttons' middle.
+    private var lineOffset: CGFloat { band.map { $0.line - $0.height / 2 } ?? 0 }
+
+    private func style(_ column: Int) -> ColumnButtonStyle {
+        // Only while reached for: a menu opens under its button's frame, and VoiceOver outlines it.
+        let past = aim.reaching ? reach + (band == nil ? m(Self.cardPadding.height) : 0) : 0
+        let height = band?.height ?? faceHeight
+        return ColumnButtonStyle(
+            size: CGSize(width: m(Self.column), height: height + 2 * past),
+            offset: lineOffset, cornerRadius: m(6), hovered: aim.column == column)
+    }
+}
+
+/// A button that takes clicks across its whole column, around a small hover shape.
+private struct ColumnButtonStyle: ButtonStyle {
+    let size: CGSize
+    /// How far the shape sits below the column's middle.
+    let offset: CGFloat
+    let cornerRadius: CGFloat
+    let hovered: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        IconButtonStyle(cornerRadius: cornerRadius, brightensOnHover: true, hovered: hovered)
+            .makeBody(configuration: configuration)
+            .offset(y: offset)
+            .frame(width: size.width, height: size.height)
+            .contentShape(Rectangle())
     }
 }
 
@@ -1358,17 +1497,24 @@ struct MessageToolbar: View {
 struct HoveredMessageToolbar: View {
     let entry: TimelineMessageEntry
     let context: TimelineRowContext
+    var band: MessageToolbar.Band? = nil
+    var reach: CGFloat = 0
+    var aim = ToolbarAim()
     var body: some View {
-        if let matrix = context.matrix, let appearance = context.appearance {
+        if let appearance = context.appearance {
             // Observe async pin-permission updates only in the active hover toolbar so resting rows never redraw.
             let _ = context.pinPermission.allowed
-            let message = entry.message
-            MessageToolbar(
-                quick: EmojiRecents.quick(matrix.recentEmoji), isThread: context.isThread, isSaved: entry.saved,
-                pending: message.senderID == matrix.user?.id && message.sendState != "sent",
-                actions: context.actions(for: entry, target: context.actionTarget(for: message))
-            ).environment(\.metrics, context.metrics).environmentObject(appearance)
+            toolbar.environment(\.metrics, context.metrics).environmentObject(appearance)
         }
+    }
+    var toolbar: MessageToolbar? {
+        guard let matrix = context.matrix else { return nil }
+        let message = entry.message
+        return MessageToolbar(
+            quick: EmojiRecents.quick(matrix.recentEmoji), isThread: context.isThread, isSaved: entry.saved,
+            pending: message.senderID == matrix.user?.id && message.sendState != "sent",
+            actions: context.actions(for: entry, target: context.actionTarget(for: message)), band: band, reach: reach,
+            aim: aim)
     }
 }
 
