@@ -444,6 +444,7 @@ struct TimelineTable: NSViewRepresentable {
         let before =
             !settingsChanged && (keeping == nil || position() == .bottom) && watched(difference, next)
             ? places() : nil
+        let glides = glides
         var changed = IndexSet()
         var crossing = Set<String>()
         preservingPosition(keeping: keeping, contentChange: !settingsChanged) {
@@ -495,7 +496,7 @@ struct TimelineTable: NSViewRepresentable {
         if let before {
             var arrived = Set<String>()
             if before.following { for case .insert(_, let id, _) in difference.insertions { arrived.insert(id) } }
-            travel(from: before.tops, arrived: arrived, changed: crossing)
+            travel(from: before.tops, arrived: arrived, changed: crossing, jumped: self.glides != glides)
         }
         if !opened { open() }
     }
@@ -1196,30 +1197,31 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     private var travels = 0
+    /// Whether rows have moved or faded since they were last stopped.
+    private var stirred = false
     /// Rows still fading in, some of which the table has yet to add.
     private var arriving = Set<String>()
 
     /// Draws the rows moving to their places from the ones in `tops`, and those that arrived fading in. Only the
     /// drawing lags, as in `glide`. Each change adds its own way to what is left of the last one's, so the rows go on
-    /// from where they are drawn.
-    private func travel(from tops: [String: CGFloat], arrived: Set<String>, changed: Set<String>) {
+    /// from where they are drawn. A change that came with a jump, which shows the way itself, or would leave rows drawn
+    /// a pane or more from their places, past the ones the table keeps, is in place at once.
+    private func travel(from tops: [String: CGFloat], arrived: Set<String>, changed: Set<String>, jumped: Bool) {
         let top = scrollView.contentView.bounds.minY
         var ways: [Int: CGFloat] = [:]
         if Motion.travelDuration > 0 {
             for (id, was) in tops {
                 if let row = index[id] { ways[row] = was - (table.rect(ofRow: row).minY - top) }
             }
-            // Nothing that was on screen still is.
-            if ways.values.contains(where: { abs($0) >= viewportHeight }) { ways = [:] }
         }
+        let up = max(0, ways.values.max() ?? 0)
+        let down = min(0, ways.values.min() ?? 0)
+        let reach = table.travel.lowerBound + down...table.travel.upperBound + up
+        guard !jumped, max(-reach.lowerBound, reach.upperBound) < viewportHeight else { return stopTravel() }
+        stirred = true
         for id in changed { index[id].flatMap(cell(ofRow:))?.fade() }
-        let up = ways.values.max() ?? 0
-        let down = ways.values.min() ?? 0
         guard up > 0 || down < 0 || !arrived.isEmpty else { return }
-        table.travel =
-            max(
-                -viewportHeight, table.travel.lowerBound + min(0, down))...min(
-                viewportHeight, table.travel.upperBound + max(0, up))
+        table.travel = reach
         arriving.formUnion(arrived)
         travels += 1
         let travel = travels
@@ -1290,6 +1292,8 @@ struct TimelineTable: NSViewRepresentable {
 
     /// The rows are drawn in their places from now on.
     private func stopTravel() {
+        guard stirred else { return }
+        stirred = false
         table.travel = 0...0
         arriving = []
         table.enumerateAvailableRowViews { rowView, _ in Self.rest(rowView) }

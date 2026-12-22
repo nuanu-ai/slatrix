@@ -136,7 +136,7 @@ In the timeline only what changed moves, and only while the reader watches. Rows
 | Reaction | A new chip grows from `85%`; a count rolls up or down. A row with replies under its reactions fades over into its new self | `150 ms` |
 | Sent, read, saved, pinned, edited | The mark fades in where it stands | `120 ms` |
 
-A change during a change adds to it from where the rows are drawn. A scroll, a resize or a zoom ends it at once. History, opening a conversation, messages over a minute old when they land, and rows past the screen's edge are in place at once. Reduce Motion keeps only the fades.
+A change during a change adds to it from where the rows are drawn. A scroll, a resize or a zoom ends the sliding and the fades of rows at once. History, opening a conversation, messages over a minute old when they land, rows past the screen's edge, a change that comes with a jump, and changes that together would move the rows by a screen are in place at once. Reduce Motion keeps only the fades.
 
 Borderless `.row` buttons dim to `70%` while pressed, at once, and ease back over `Motion.overlay`. Reaction chips and the replies bar (`.chip`) shrink to `95%` instead.
 

@@ -2245,6 +2245,23 @@ struct TimelineHostedTests {
         #expect(await finish(harness))
     }
 
+    @Test("Changes that together would move the rows by more than the pane are in place at once")
+    func arrivalsPastThePaneLand() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.service.messages += arriving(0..<7)
+        harness.hold(at: 0.01)
+        try #require(!harness.still)
+        harness.service.messages += arriving(7..<14)
+        #expect(harness.still)
+        #expect(harness.drawn().faults.isEmpty, "\(harness.drawn().faults)")
+        #expect(await finish(harness))
+        // The next one moves them again.
+        harness.service.messages += arriving(14..<15)
+        #expect(!harness.still)
+        #expect(await finish(harness))
+    }
+
     @Test("Messages in quick succession move the list as one piece in every frame")
     func quickArrivalsStayTogether() async throws {
         let harness = try await conversation()
@@ -2494,6 +2511,20 @@ struct TimelineHostedTests {
             #expect(abs(try #require(landed) - (harness.composerTop + harness.headerBottom) / 2) <= 1)
             #expect(middle() == landed)
         }
+    }
+
+    @Test("A jump that comes with a change is all that moves the rows")
+    func jumpInTheSameUpdate() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.service.messages[37].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-27")
+        harness.hold(at: 0)
+        let glide = harness.drawn().lag
+        #expect(glide != 0)
+        #expect(harness.travels().values.allSatisfy { abs($0.lag - glide) < 1 }, "\(glide) \(harness.travels())")
+        #expect(harness.drawn().faults.isEmpty, "\(harness.drawn().faults)")
+        #expect(await finish(harness))
     }
 
     /// The pane closed and opened again, as from the replies bar, or moved between the side and the overlay.
