@@ -2393,9 +2393,12 @@ struct TimelineHostedTests {
             return
         }
         try #require(entry.message.eventID != "Message-119", "The table kept the cell")
-        let taken = harness.picture(of: entry.message.eventID)
-        #expect(
-            !(await eventually(timeout: .milliseconds(400)) { harness.picture(of: entry.message.eventID) != taken }))
+        // The same message, in a cell of its own.
+        let other = try await conversation(messages)
+        defer { other.close() }
+        other.scroll(toTop: top)
+        let settled = try #require(other.picture(of: entry.message.eventID))
+        #expect(harness.picture(of: entry.message.eventID) == settled)
     }
 
     @Test("A jump during an arrival takes none of it to the rows it lands on")
