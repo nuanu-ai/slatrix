@@ -441,12 +441,14 @@ struct TimelineTable: NSViewRepresentable {
                 nil
             }
         if settingsChanged { stopTravel() }
+        // A jump on its way shows the way itself.
         let before =
-            !settingsChanged && (keeping == nil || position() == .bottom) && watched(difference, next)
+            !settingsChanged && pendingFocus == nil && (keeping == nil || position() == .bottom)
+                && watched(difference, next)
             ? places() : nil
-        let glides = glides
         var changed = IndexSet()
         var crossing = Set<String>()
+        var replied: [Int: CGFloat] = [:]
         preservingPosition(keeping: keeping, contentChange: !settingsChanged) {
             if !difference.isEmpty {
                 NSAnimationContext.beginGrouping()
@@ -482,6 +484,8 @@ struct TimelineTable: NSViewRepresentable {
                     cell(ofRow: row)?.endFade()
                 } else if before != nil, rows[row].crosses(to: next[row]) {
                     crossing.insert(rows[row].id)
+                } else if before != nil, next[row].hasReplies {
+                    replied[row] = table.rect(ofRow: row).height
                 }
                 rows[row] = next[row]
                 known[rows[row].id] = nil
@@ -496,7 +500,11 @@ struct TimelineTable: NSViewRepresentable {
         if let before {
             var arrived = Set<String>()
             if before.following { for case .insert(_, let id, _) in difference.insertions { arrived.insert(id) } }
-            travel(from: before.tops, arrived: arrived, changed: crossing, jumped: self.glides != glides)
+            // Reactions that take another line, or leave one, move the replies bar under them.
+            for (row, height) in replied where table.rect(ofRow: row).height != height {
+                crossing.insert(rows[row].id)
+            }
+            travel(from: before.tops, left: before.left, arrived: arrived, changed: crossing)
         }
         if !opened { open() }
     }
@@ -1186,14 +1194,24 @@ struct TimelineTable: NSViewRepresentable {
             && inserted.allSatisfy { next[$0].sentAt.map { $0.timeIntervalSinceNow > -Self.justSent } ?? false }
     }
 
-    /// Where the rows on screen are, from the pane's top, and whether the reader follows the newest message.
-    private func places() -> (tops: [String: CGFloat], following: Bool) {
+    /// Where the rows on screen are, from the pane's top, how far from there they are still drawn, and whether the
+    /// reader follows the newest message.
+    private func places() -> (tops: [String: CGFloat], left: ClosedRange<CGFloat>, following: Bool) {
         let top = scrollView.contentView.bounds.minY
         var tops: [String: CGFloat] = [:]
         for row in Range(table.rows(in: table.visibleRect)) ?? 0..<0 where rows[row].hasContent {
             tops[rows[row].id] = table.rect(ofRow: row).minY - top
         }
-        return (tops, position() == .bottom)
+        var left: ClosedRange<CGFloat> = 0...0
+        if table.travel != left {
+            table.enumerateAvailableRowViews { rowView, _ in
+                guard let layer = rowView.layer, let drawn = layer.presentation() else { return }
+                let lag = drawn.position.y - layer.position.y
+                left = min(left.lowerBound, lag)...max(left.upperBound, lag)
+            }
+        }
+        // A row view the table has just moved to another message is still drawn at the last one's place.
+        return (tops, left.clamped(to: table.travel), position() == .bottom)
     }
 
     private var travels = 0
@@ -1204,9 +1222,11 @@ struct TimelineTable: NSViewRepresentable {
 
     /// Draws the rows moving to their places from the ones in `tops`, and those that arrived fading in. Only the
     /// drawing lags, as in `glide`. Each change adds its own way to what is left of the last one's, so the rows go on
-    /// from where they are drawn. A change that came with a jump, which shows the way itself, or would leave rows drawn
-    /// a pane or more from their places, past the ones the table keeps, is in place at once.
-    private func travel(from tops: [String: CGFloat], arrived: Set<String>, changed: Set<String>, jumped: Bool) {
+    /// from where they are drawn. A change that would leave rows drawn a pane or more from their places, past the ones
+    /// the table keeps, is in place at once.
+    private func travel(
+        from tops: [String: CGFloat], left: ClosedRange<CGFloat>, arrived: Set<String>, changed: Set<String>
+    ) {
         let top = scrollView.contentView.bounds.minY
         var ways: [Int: CGFloat] = [:]
         if Motion.travelDuration > 0 {
@@ -1216,11 +1236,14 @@ struct TimelineTable: NSViewRepresentable {
         }
         let up = max(0, ways.values.max() ?? 0)
         let down = min(0, ways.values.min() ?? 0)
-        let reach = table.travel.lowerBound + down...table.travel.upperBound + up
-        guard !jumped, max(-reach.lowerBound, reach.upperBound) < viewportHeight else { return stopTravel() }
-        stirred = true
-        for id in changed { index[id].flatMap(cell(ofRow:))?.fade() }
+        let reach = left.lowerBound + down...left.upperBound + up
+        guard max(-reach.lowerBound, reach.upperBound) < viewportHeight else { return stopTravel() }
+        for cell in changed.compactMap({ index[$0].flatMap(cell(ofRow:)) }) {
+            stirred = true
+            cell.fade()
+        }
         guard up > 0 || down < 0 || !arrived.isEmpty else { return }
+        stirred = true
         table.travel = reach
         arriving.formUnion(arrived)
         travels += 1
@@ -1887,10 +1910,7 @@ extension TimelineEntry {
     /// Whether something besides what animates by itself, the reactions and the highlight, differs in a message's row.
     fileprivate func crosses(to next: TimelineEntry) -> Bool {
         guard case .message(var old) = kind, case .message(let new) = next.kind else { return false }
-        // Reactions that come or go move the replies bar under them.
-        if old.message.reactions.count == new.message.reactions.count || (new.message.replyCount ?? 0) == 0 {
-            old.message.reactions = new.message.reactions
-        }
+        old.message.reactions = new.message.reactions
         old.highlighted = new.highlighted
         return old != new
     }
@@ -1901,6 +1921,10 @@ extension TimelineEntry {
         guard case .message(let old) = kind, case .message(let new) = next.kind else { return false }
         return !old.message.isRedacted && new.message.isRedacted
             || old.message.replyPreview?.isRedacted != true && new.message.replyPreview?.isRedacted == true
+    }
+
+    fileprivate var hasReplies: Bool {
+        if case .message(let entry) = kind { (entry.message.replyCount ?? 0) > 0 } else { false }
     }
 
     /// The space at a conversation's ends has no place of its own.

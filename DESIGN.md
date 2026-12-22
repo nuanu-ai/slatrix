@@ -133,7 +133,7 @@ In the timeline only what changed moves, and only while the reader watches. Rows
 |---|---|---|
 | New messages while the list follows the newest | The list moves up by their height as one piece and they fade in | `150 ms` |
 | Edit, reaction row, deletion | The row changes, its neighbors slide to their new places. Deleted words, in a quote too, are gone at once | `150 ms` |
-| Reaction | A new chip grows from `85%`; a count rolls up or down. A row with replies under its reactions fades over into its new self | `150 ms` |
+| Reaction | A new chip grows from `85%`; a count rolls up or down. When reactions take another line over the replies, the row fades over into its new self | `150 ms` |
 | Sent, read, saved, pinned, edited | The mark fades in where it stands | `120 ms` |
 
 A change during a change adds to it from where the rows are drawn. A scroll, a resize or a zoom ends the sliding and the fades of rows at once. History, opening a conversation, messages over a minute old when they land, rows past the screen's edge, a change that comes with a jump, and changes that together would move the rows by a screen are in place at once. Reduce Motion keeps only the fades.

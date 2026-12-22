@@ -2262,12 +2262,25 @@ struct TimelineHostedTests {
         #expect(await finish(harness))
     }
 
+    @Test("A change adds only to what is left of the one before")
+    func arrivalAfterMostOfAnother() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.service.messages += arriving(0..<7)
+        harness.hold(at: 0.1)
+        try #require(!harness.still)
+        harness.service.messages += arriving(7..<14)
+        #expect(!harness.still)
+        #expect(await finish(harness))
+    }
+
     @Test("Messages in quick succession move the list as one piece in every frame")
     func quickArrivalsStayTogether() async throws {
         let harness = try await conversation()
         defer { harness.close() }
         for index in 0..<4 {
             harness.service.messages += arriving(index..<index + 1)
+            #expect(!harness.still)
             for _ in 0..<3 {
                 let lags = harness.travels().values.map(\.lag)
                 #expect(try #require(lags.max()) - (try #require(lags.min())) < 1, "\(lags)")
@@ -2386,6 +2399,23 @@ struct TimelineHostedTests {
         let final = try #require(other.picture(of: "Message-38"))
         #expect((first == final) != watched)
         #expect(await eventually { harness.picture(of: "Message-38") == final })
+    }
+
+    @Test("A row fades over when its counts push the replies under them to another line", arguments: [2, 1000])
+    func wrappedReactionsFade(count: Int) async throws {
+        var messages = Self.messages(0..<40)
+        messages[37].replyCount = 2
+        messages[37].reactions = ["👍", "🎉", "❤️", "🚀", "👀", "🔥", "🙏", "😄"].map {
+            MessageReaction(key: $0, count: 1, mine: false)
+        }
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        let height = contentHeight(harness)
+        for index in messages[37].reactions.indices { messages[37].reactions[index].count = count }
+        harness.service.messages = messages
+        #expect(harness.fading == (count == 1000 ? ["Message-37"] : []))
+        #expect((contentHeight(harness) > height) == (count == 1000))
+        #expect(await finish(harness))
     }
 
     @Test("With Reduce Motion a new message still fades in, but nothing slides or rolls")
@@ -2517,14 +2547,19 @@ struct TimelineHostedTests {
     func jumpInTheSameUpdate() async throws {
         let harness = try await conversation()
         defer { harness.close() }
-        harness.service.messages[37].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
+        harness.service.messages[33].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
         harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-27")
+        let reacted = try #require(harness.picture(of: "Message-33"))
         harness.hold(at: 0)
         let glide = harness.drawn().lag
         #expect(glide != 0)
         #expect(harness.travels().values.allSatisfy { abs($0.lag - glide) < 1 }, "\(glide) \(harness.travels())")
         #expect(harness.drawn().faults.isEmpty, "\(harness.drawn().faults)")
         #expect(await finish(harness))
+        // The same row, opened with the reaction in it.
+        let other = try await conversation(harness.service.messages)
+        defer { other.close() }
+        #expect(other.picture(of: "Message-33") == reacted)
     }
 
     /// The pane closed and opened again, as from the replies bar, or moved between the side and the overlay.
