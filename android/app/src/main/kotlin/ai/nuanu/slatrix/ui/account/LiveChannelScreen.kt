@@ -465,7 +465,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         LiveMessageRow(row, last, afterAttachment, named,
             state.ownUserId, rowNames, actions.onReact, { reacted = it }, onOpenThread.takeIf { threadRoot == null },
             onOpenReplies.takeIf { threadRoot == null }, onOpenMessage, loadPicture, videos, row.id in opening, openFile, { tile -> viewing = row.id to tile }, onPerson,
-            loadThreadOrigin, actions.onQuote, lifted) { y -> menu = Pressed(row, last, afterAttachment, y) }
+            loadThreadOrigin, actions.onQuote, lifted,
+            pinned = row.eventId in actions.pinned, saved = row.eventId in actions.saved) { y -> menu = Pressed(row, last, afterAttachment, y) }
     }
     var origin by remember { mutableFloatStateOf(0f) }
     Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow().y }) {

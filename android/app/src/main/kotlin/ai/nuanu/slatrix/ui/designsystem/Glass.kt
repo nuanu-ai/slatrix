@@ -111,7 +111,7 @@ private class BubbleNode(var shape: Shape, var fill: Color, var edge: Color) : M
  * A chat bubble, rounded all round except toward its author: a corner that meets the same author's bubble above or
  * below is tighter, and the last of a run ends in the tail, tighter still, so a run reads as one and ends once.
  */
-fun bubbleShape(own: Boolean, grouped: Boolean, last: Boolean): Shape {
+fun bubbleShape(own: Boolean, grouped: Boolean, last: Boolean): RoundedCornerShape {
     val round = DesignTokens.radii.getValue("bubble").dp
     val joined = DesignTokens.radii.getValue("small").dp
     val tail = DesignTokens.radii.getValue("extraSmall").dp

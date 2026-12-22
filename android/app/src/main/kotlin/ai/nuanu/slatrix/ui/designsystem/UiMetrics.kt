@@ -32,6 +32,9 @@ object UiMetrics {
     val TicksWidth = 13.dp
     val TicksHeight = 10.dp
     val TicksGap = 3.dp
+
+    /** The pin and the bookmark by a message's time. */
+    val TimeMark = 12.dp
     /** A grey bar standing in for a line of text while it loads. */
     val SkeletonLine = 12.dp
     /** Design B's two-line conversation row and its 48 dp avatar or channel tile. */
