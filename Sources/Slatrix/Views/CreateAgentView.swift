@@ -2,16 +2,12 @@ import SwiftUI
 
 struct CreateAgentView: View {
     let preview: (AgentForm) -> String?
-    let validation: (String) -> String?
     let busy: Bool
-    @Binding var error: String?
     let onCancel: () -> Void
     let submit: (AgentForm) -> Void
     @State private var homeserver: String
     @State private var username = ""
     @State private var displayName = ""
-    @State private var customAlias: String?
-    @State private var editing = false
     @FocusState private var focused: Field?
     @Environment(\.metrics) private var m
     @ThemeColors private var colors
@@ -19,31 +15,29 @@ struct CreateAgentView: View {
     private enum Field: Hashable { case homeserver, username, displayName }
 
     init(
-        homeserver: String, busy: Bool, error: Binding<String?>,
-        preview: @escaping (AgentForm) -> String?, validation: @escaping (String) -> String?,
-        onCancel: @escaping () -> Void, submit: @escaping (AgentForm) -> Void
+        homeserver: String, busy: Bool,
+        preview: @escaping (AgentForm) -> String?, onCancel: @escaping () -> Void, submit: @escaping (AgentForm) -> Void
     ) {
         self.busy = busy
-        _error = error
         self.preview = preview
-        self.validation = validation
         self.onCancel = onCancel
         self.submit = submit
         _homeserver = State(initialValue: homeserver)
     }
 
-    private var alias: String { customAlias ?? trim(username) }
     private var trimmedForm: AgentForm {
         AgentForm(
-            homeserver: trim(homeserver), username: trim(username), displayName: trim(displayName), alias: trim(alias))
+            homeserver: trim(homeserver), username: trim(username).lowercased(), displayName: trim(displayName))
     }
     private var canSubmit: Bool {
         let draft = trimmedForm
-        return !busy && !editing && !draft.homeserver.isEmpty && !draft.username.isEmpty
-            && !draft.displayName.isEmpty && validation(draft.alias) == nil
+        return !busy && !draft.homeserver.isEmpty && draft.validUsername && !draft.displayName.isEmpty
     }
     var body: some View {
-        let mxidPreview = trim(username).isEmpty ? nil : preview(trimmedForm)
+        let form = trimmedForm
+        let hint =
+            form.username.isEmpty
+            ? nil : form.validUsername ? preview(form) : "Start with a–z or 0–9, then a–z, 0–9, . _ or -"
         let note = Text("Slatrix generates and saves the password.")
             .font(m.font(.caption)).foregroundStyle(colors.textSecondary)
         let actions = HStack(spacing: m.sp8) {
@@ -63,23 +57,15 @@ struct CreateAgentView: View {
                     VStack(alignment: .leading, spacing: m.sp4) {
                         field("Username", "e.g. alex-claude", $username, .username, .displayName).textContentType(
                             .username)
-                        Text(mxidPreview ?? " ").font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+                        Text(hint ?? " ").font(m.font(.caption)).foregroundStyle(colors.textSecondary)
                             .lineLimit(1).truncationMode(.middle)
-                            .opacity(mxidPreview == nil ? 0 : 1).accessibilityHidden(mxidPreview == nil)
+                            .opacity(hint == nil ? 0 : 1).accessibilityHidden(hint == nil)
                     }
                 }
                 GridRow {
                     Text("Display name").font(m.font(.body, .semibold))
                     field("Display name", "e.g. Alex · Claude", $displayName, .displayName, nil)
                 }
-            }
-            Divider().overlay(colors.border)
-            CLIIdentityRow(
-                alias: alias, editing: $editing,
-                validation: validation, error: $error
-            ) {
-                customAlias = $0
-                return true
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: m.sp12) {
