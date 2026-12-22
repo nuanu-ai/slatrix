@@ -2073,7 +2073,7 @@ struct TimelineHostedTests {
     }
 
     enum FirstFrame: CaseIterable {
-        case arrival, arrivalUnderTables, edit, jump
+        case arrival, arrivalUnderTables, edit, reactionOverReplies, jump
     }
 
     @Test("The first frame of a change looks like the last one before it", arguments: FirstFrame.allCases)
@@ -2085,6 +2085,7 @@ struct TimelineHostedTests {
                     "<table><tr><th>Service</th><th>p95</th></tr><tr><td>Search \(index)</td><td>95 ms</td></tr></table>"
             }
         }
+        if change == .reactionOverReplies { messages[37].replyCount = 2 }
         let harness = try await conversation(messages)
         defer { harness.close() }
         // Still off screen, but ordered in, so the window server composites it.
@@ -2101,6 +2102,8 @@ struct TimelineHostedTests {
         switch change {
         case .arrival, .arrivalUnderTables: harness.service.messages += arriving(0..<3)
         case .edit: harness.service.messages[37].body += "\nOne more line"
+        case .reactionOverReplies:
+            harness.service.messages[37].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
         // Close enough to glide all the way, with its highlight still above the pane.
         case .jump: harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-27")
         }

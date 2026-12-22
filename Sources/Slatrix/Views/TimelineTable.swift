@@ -1882,7 +1882,10 @@ extension TimelineEntry {
     /// Whether something besides what animates by itself, the reactions and the highlight, differs in a message's row.
     fileprivate func crosses(to next: TimelineEntry) -> Bool {
         guard case .message(var old) = kind, case .message(let new) = next.kind else { return false }
-        old.message.reactions = new.message.reactions
+        // Reactions that come or go move the replies bar under them.
+        if old.message.reactions.count == new.message.reactions.count || (new.message.replyCount ?? 0) == 0 {
+            old.message.reactions = new.message.reactions
+        }
         old.highlighted = new.highlighted
         return old != new
     }
