@@ -502,7 +502,7 @@ enum MatrixMapping {
         let html = htmlBody(formatted)
         if html?.localizedCaseInsensitiveContains("data-mx-spoiler") == true { return "[Spoiler hidden]" }
         let rendered = MessageBodyRenderer.shared.render(body: body, formattedBody: html)
-        let text = MessageBodyRenderer.named(rendered.runs) { names[$0] }.map(\.text).joined()
+        let text = MessageBodyRenderer.named(MessageTable.asLines(rendered.runs)) { names[$0] }.map(\.text).joined()
         return rendered.usedPlainTextFallback ? DesktopMessageNotification.stripMarkdown(text) : text
     }
 
@@ -4190,7 +4190,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
     func loadForwardMessage(_ target: MessageActionTarget) async throws -> ForwardMessageReview {
         let (source, mapped) = try actionTimeline(target)
-        if mapped.supportsCaptionEditing { _ = try actionMedia(target) }
+        if mapped.isMedia { _ = try actionMedia(target) }
         do {
             let event = try await source.getEventTimelineItemByEventId(eventId: target.message.eventID)
             _ = try actionTimeline(target)

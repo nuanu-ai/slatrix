@@ -227,7 +227,11 @@ struct ConversationSwitchHostedTests {
             let observer = CFRunLoopObserverCreateWithHandler(
                 nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max
             ) { [weak self] _, _ in
-                MainActor.assumeIsolated { if let self { self.frames.append(self.sample()) } }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.frames.append(self.sample())
+                    markPerformanceLog("frame")
+                }
             }
             self.observer = observer
             CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
@@ -242,16 +246,15 @@ struct ConversationSwitchHostedTests {
             observer = nil
             let start = clickDate
             frames.removeAll { $0.date < start }
-            let messages = await performanceMessages(since: start)
-            log = messages.map(\.message)
-            let measures = messages.filter { $0.message.hasPrefix("interval=rows.measure ") }
-            var previous = start
-            for index in frames.indices {
-                frames[index].header = header(frames[index].headerPixels)
-                frames[index].measured = measures.filter { $0.date > previous && $0.date <= frames[index].date }
-                    .compactMap { $0.message.split(separator: " ").first { $0.hasPrefix("rows=") } }
+            let messages = await performanceMessages(since: start - 1).map(\.message)
+            log = Array(messages[(messages.lastIndex(of: "event=test.click") ?? 0)...])
+            let passes = log.split(separator: "event=test.frame", omittingEmptySubsequences: false)
+            #expect(passes.count > frames.count, "The log lacks some of the frames")
+            for index in frames.indices { frames[index].header = header(frames[index].headerPixels) }
+            for (index, pass) in zip(frames.indices, passes) {
+                frames[index].measured = pass.filter { $0.hasPrefix("interval=rows.measure ") }
+                    .compactMap { $0.split(separator: " ").first { $0.hasPrefix("rows=") } }
                     .compactMap { Int($0.dropFirst(5)) }.reduce(0, +)
-                previous = frames[index].date
             }
             return frames
         }
@@ -264,6 +267,7 @@ struct ConversationSwitchHostedTests {
                 MainActor.assumeIsolated {
                     self.clicked = .now
                     self.clickDate = Date()
+                    markPerformanceLog("click")
                     NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": action])
                 }
             }
@@ -335,13 +339,14 @@ struct ConversationSwitchHostedTests {
                 faults.append("introduces a conversation it has not read: \(frame)")
             }
             // A conversation not held goes up empty, and placeholder rows hold its rows' place only past the delay
-            // any loading state waits, which most reads never reach.
+            // any loading state waits, which most reads never reach. The wait starts with the pane, up to 75 ms after the
+            // click, and ends a frame or two before they are drawn.
             let delay = LoadingPresentation.indicatorDelay
             if frame.rows.isEmpty && held {
                 faults.append("empty pane: \(frame)")
             } else if frame.rows.isEmpty && frame.placeholder && frame.at < delay {
                 faults.append("placeholder rows before the loading delay: \(frame)")
-            } else if frame.rows.isEmpty, !frame.placeholder, !frame.loading, frame.at > delay + .milliseconds(100) {
+            } else if frame.rows.isEmpty, !frame.placeholder, !frame.loading, frame.at > delay + .milliseconds(200) {
                 faults.append("empty pane past the loading delay: \(frame)")
             }
             for (id, top) in frame.rows where frame.header == to {

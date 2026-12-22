@@ -68,10 +68,14 @@ struct Metrics: Equatable {
     /// Monospace font optically balanced with reading prose (~12.5 pt at 14 pt reading size).
     var codeFont: Font { .system(size: max(10, size(.reading) * 0.89), weight: .regular, design: .monospaced) }
     func lineHeight(_ role: TextRole) -> CGFloat { role.lineHeight * zoom }
+    /// A line of the role's text on its own, without the spacing that follows it in a paragraph.
+    func naturalLine(_ role: TextRole) -> CGFloat {
+        let font = nsFont(role)
+        return (font.ascender - font.descender + font.leading).rounded(.up)
+    }
     /// The gap SwiftUI adds between wrapped lines, so they sit at the role's line height.
     func lineSpacing(_ role: TextRole) -> CGFloat {
-        let font = nsFont(role)
-        return max(0, lineHeight(role) - (font.ascender - font.descender + font.leading).rounded(.up))
+        max(0, lineHeight(role) - naturalLine(role))
     }
 
     // 4-pt spacing scale (2 is the hairline half-step).
@@ -185,7 +189,9 @@ enum Motion {
     }
     /// `overlay`'s length, for AppKit views; zero under Reduce Motion.
     static var overlayDuration: TimeInterval { reduced ? 0 : 0.12 }
-    /// Photos fading in over initials, scroll-to.
+    /// The timeline easing into the place it jumped to; zero under Reduce Motion.
+    static var jumpDuration: TimeInterval { reduced ? 0 : 0.15 }
+    /// Photos fading in over initials.
     static var content: Animation? { reduced ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.12) }
     /// A picture that was waited on since `start`: a late one fades in, a quick one is simply there.
     static func arrival(since start: ContinuousClock.Instant) -> Animation? {

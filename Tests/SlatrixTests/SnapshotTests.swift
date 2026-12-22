@@ -766,14 +766,9 @@ struct Snapshots {
         try await search("a")
         press(36, "\r")
         _ = try await settledImage(hosting)
-        // The People tab, last in the results' tab bar.
-        let tab = CGPoint(x: 617, y: 900 - 116)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            window.sendEvent(
-                NSEvent.mouseEvent(
-                    with: type, location: tab, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
-        }
+        VoiceOver.listen()
+        try #require(accessible("People", in: hosting).contains { $0.accessibilityPerformPress?() == true })
+        VoiceOver.done()
         try write(await settledImage(hosting), "search-people-\(name)")
 
         NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": "people"])
@@ -1637,6 +1632,54 @@ struct Snapshots {
         defer { window.close() }
         try write(
             await settledImage(hosting), "rows-\(density)-\(Int(look.zoom * 100))-\(look.theme.rawValue)")
+    }
+
+    @Test(
+        "Message rows with tables: numbers, wrapping, links, more to the side", arguments: MessageDensity.allCases,
+        [
+            (1, Theme.light, 620), (1, .dark, 620), (1, .light, 300), (1.1, .light, 620), (1.5, .light, 620),
+            (1.5, .dark, 300),
+        ])
+    func tables(density: MessageDensity, look: (zoom: Double, theme: Theme, width: Double)) async throws {
+        let defaults = try #require(UserDefaults(suiteName: "snapshot-tables"))
+        defer { defaults.removePersistentDomain(forName: "snapshot-tables") }
+        let appearance = AppearanceStore(defaults: defaults)
+        appearance.density = density
+        func row(_ body: String, _ html: String) -> MessageRow {
+            MessageRow(
+                message: ChatMessage(
+                    id: body, roomID: "!room:example.org", senderID: "@julia:example.org", senderName: "Julia",
+                    body: body, formattedBody: html, timestamp: Date(timeIntervalSince1970: 1_800_000_000)),
+                grouped: density == .comfortable && body != "1")
+        }
+        let services =
+            "<table><thead><tr><th>Service</th><th>Owner</th><th>p95</th><th>Errors</th></tr></thead><tbody>"
+            + "<tr><td>billing-api</td><td><a href=\"https://matrix.to/#/@alice:example.org\">Alice</a></td>"
+            + "<td>180 ms</td><td>0.02 %</td></tr><tr><td><a href=\"https://example.org\">web</a></td><td>Sam</td>"
+            + "<td>95 ms</td><td>1.11 %</td></tr><tr><td><code>search</code></td><td></td><td>1 240 ms</td><td>—</td>"
+            + "</tr></tbody></table>"
+        let sentences =
+            "<table><tr><th>Step</th><th>What happens</th><th>Days</th></tr><tr><td>Export</td><td>The tax export runs "
+            + "against last year’s totals and we compare every line by hand</td><td>3</td></tr><tr><td><b>Sign</b></td>"
+            + "<td>Short</td><td>12</td></tr></table>"
+        let wide =
+            "<table><tr><th>Team</th>" + (1...12).map { "<th>Week \($0)</th>" }.joined() + "</tr>"
+            + ["Design", "Mobile"].map { team in
+                "<tr><td>\(team)</td>" + (1...12).map { "<td>\($0 * 137) h</td>" }.joined() + "</tr>"
+            }.joined() + "</table>"
+        let (window, hosting) = try themedWindow(
+            VStack(spacing: 0) {
+                row("1", "<p>Yesterday’s numbers:</p>\(services)<p>Search is the odd one out.</p>")
+                row("2", sentences)
+                row("3", "<p>The code block it should sit like:</p><pre><code>let a = 1</code></pre><p>Then:</p>")
+                row("4", "<p>Hours by week</p>\(wide)")
+            }
+            .environment(\.metrics, Metrics(zoom: look.zoom)).frame(width: look.width * look.zoom),
+            theme: look.theme, appearance: appearance)
+        defer { window.close() }
+        try write(
+            await settledImage(hosting),
+            "tables-\(density)-\(Int(look.width))-\(Int(look.zoom * 100))-\(look.theme.rawValue)")
     }
 
     @Test("The New line over the first unread message", arguments: Theme.allCases)

@@ -936,11 +936,15 @@ class MatrixConversationTest {
     @Test fun aReplyQuotesItsMessageAndAnEditReplacesYourOwn() = runTest {
         val emote = TimelineItemContent.MsgLike(MsgLikeContent(MsgLikeKind.Message(MessageContent(
             MessageType.Emote(EmoteMessageContent("waves", null)), "waves", false, null)), null, null, null))
+        val spoiler = TimelineItemContent.MsgLike(MsgLikeContent(MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent(
+            "who did it", FormattedBody(MessageFormat.Html, "<span data-mx-spoiler>who did it</span>"))), "who did it", false, null)), null, null, null))
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello", editable = true),
-            conversationItem("stable-2", "\$two", "", editable = true, content = emote)))
+            conversationItem("stable-2", "\$two", "", editable = true, content = emote),
+            conversationItem("stable-3", "\$three", "", editable = true, content = spoiler)))
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
-        val (text, waving) = conversation.state.first { it.rows.isNotEmpty() }.rows.messages
+        val (text, waving, hidden) = conversation.state.first { it.rows.isNotEmpty() }.rows.messages
         assertTrue(text.editable)
+        assertFalse("An edit would lose what a spoiler hides", hidden.editable)
         assertFalse("An edit goes out as text, so a /me stays as it is", waving.editable)
 
         val reply = async { conversation.send(ComposerMessage("Agreed", null, emptyList(), false, ComposerTarget.Reply("\$one", "Mira Chen", "Hello"))) }
