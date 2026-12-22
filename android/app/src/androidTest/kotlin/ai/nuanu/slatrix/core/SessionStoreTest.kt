@@ -1,10 +1,13 @@
 package ai.nuanu.slatrix.core
 
 import android.content.ContextWrapper
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.io.IOException
+import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.util.UUID
 import org.junit.After
@@ -111,6 +114,22 @@ class SessionStoreTest {
         SessionStore(context).save(storedSession())
         SessionStore(context).clear()
         assertNull(SessionStore(context).load())
+    }
+
+    // capability: auth.sign-out
+    @Test fun aKeyThatNoLongerWorksGoesWithTheSessionSoSignInWorksAgain() {
+        SessionStore(context).save(storedSession())
+        // Stands in for a damaged entry: it's there, but isn't a key the session can use.
+        val alias = keys.aliases().toList().single { it.startsWith("${context.packageName}.") }
+        keys.deleteEntry(alias)
+        KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
+            initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN).build())
+        }.generateKeyPair()
+        assertThrows(IOException::class.java) { SessionStore(context).load() }
+
+        SessionStore(context).clear()
+        SessionStore(context).save(storedSession())
+        assertEquals(storedSession(), SessionStore(context).load())
     }
 
     private fun removeTestKeys() {

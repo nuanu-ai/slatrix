@@ -75,10 +75,14 @@ class SessionStore(context: Context) {
                     .put("slidingSyncVersion", session.slidingSyncVersion.name))
             val plaintext = json.toString().toByteArray(Charsets.UTF_8)
             require(plaintext.size <= MAX_FILE_SIZE - 29)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key(create = !hasFile()))
-            cipher.updateAAD(byteArrayOf(1))
-            val bytes = byteArrayOf(1) + cipher.iv + cipher.doFinal(plaintext)
+            val bytes = try {
+                encrypt(plaintext)
+            } catch (error: Exception) {
+                // A damaged key would refuse every sign-in from now on. With no session saved under it, it can go.
+                if (hasFile()) throw error
+                KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
+                encrypt(plaintext)
+            }
             val output = file.startWrite()
             try {
                 output.write(bytes)
@@ -119,6 +123,13 @@ class SessionStore(context: Context) {
             DataInputStream(input).readFully(it)
             require(input.read() == -1)
         }
+    }
+
+    private fun encrypt(plaintext: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key(create = !hasFile()))
+        cipher.updateAAD(byteArrayOf(1))
+        return byteArrayOf(1) + cipher.iv + cipher.doFinal(plaintext)
     }
 
     private fun key(create: Boolean): SecretKey {
