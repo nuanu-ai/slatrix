@@ -383,6 +383,29 @@ class LiveWorkspaceTest {
     }
 
     // capability: conversation.read
+    @Test fun readingAMessageJumpedToClearsWhatCameNoLater() = withChannel(at = "\$old") { channel ->
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val activity = MatrixActivity("@alex:example.org", channel.scope) { _, _ -> null }
+        for ((id, at) in listOf("\$earlier" to READ_AT - 2_000, "\$old" to READ_AT - 1_000, "\$one" to READ_AT)) {
+            PushNotifications(context).show("@alex:example.org", channel.room.id, id, NotificationStatus.Event(notification(id, at)))
+            activity.listener.onNotification(notification(id, at), channel.room.id)
+        }
+        // Enough after it that the newest message stays out of sight, and so unread.
+        channel.items.addAll(0, (-40..40).map {
+            if (it == 0) conversationItem("old", "\$old", "Old", timestamp = (READ_AT - 1_000).toULong())
+            else conversationItem("m$it", "\$m$it", "Message $it", timestamp = (READ_AT - 1_000 + it).toULong())
+        })
+        compose.setContent { SlatrixTheme { channel.Show(activity) } }
+        channel.settle { activity.items.value.any { !it.unread } }
+        compose.waitForIdle()
+        assertEquals(listOf("\$one"), activity.items.value.filter { it.unread }.map { it.eventId })
+        assertEquals(listOf("\$one"), context.getSystemService(NotificationManager::class.java).activeNotifications
+            .map { it.notification.extras.getString(PushNotifications.EVENT_ID) })
+        activity.close()
+    }
+
+    // capability: conversation.read
     @Test fun theForwardPageOverTheConversationKeepsNewMessagesUnread() = withChannel { channel ->
         compose.setContent { SlatrixTheme { channel.Show() } }
         channel.settle { channel.reads.lastOrNull() == "\$one" && PushNotifications.watched == channel.room.id to null }
@@ -414,8 +437,8 @@ class LiveWorkspaceTest {
         activity.close()
     }
 
-    private fun withChannel(opens: Boolean = true, inThread: Boolean = false, test: (OpenedChannel) -> Unit) {
-        val channel = OpenedChannel(opens, inThread)
+    private fun withChannel(opens: Boolean = true, inThread: Boolean = false, at: String? = null, test: (OpenedChannel) -> Unit) {
+        val channel = OpenedChannel(opens, inThread, at)
         PushNotifications.watched = null
         try { test(channel) } finally {
             PushNotifications.watched = null
@@ -423,8 +446,8 @@ class LiveWorkspaceTest {
         }
     }
 
-    /** A channel open in its workspace, or a thread on its one message, with a network this turns off. */
-    private inner class OpenedChannel(opens: Boolean, inThread: Boolean) {
+    /** A channel open in its workspace, [at] an older message or not, or a thread on its one message, with a network this turns off. */
+    private inner class OpenedChannel(opens: Boolean, inThread: Boolean, at: String?) {
         val room = RoomSummary("!team:example.org", "Team", false, "", UnreadBadge.None, "T", 0)
         val scheduler = TestCoroutineScheduler()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -455,13 +478,14 @@ class LiveWorkspaceTest {
                     return timeline
                 }
                 override suspend fun setUnreadFlag(newValue: Boolean) = Unit
+                override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? = null
                 override fun subscribeToTypingNotifications(listener: TypingNotificationsListener): TaskHandle =
                     object : TaskHandle(NoHandle) { override fun cancel() = Unit }
                 override suspend fun loadComposerDraft(threadRoot: String?): ComposerDraft? = null
                 override suspend fun saveComposerDraft(draft: ComposerDraft, threadRoot: String?) = Unit
                 override suspend fun clearComposerDraft(threadRoot: String?) = Unit
             }
-        }, StandardTestDispatcher(scheduler)).also { it.open(room, threadRoot = "\$one".takeIf { inThread }) }
+        }, StandardTestDispatcher(scheduler)).also { it.open(room, threadRoot = "\$one".takeIf { inThread }, at = at) }
         val conversation get() = workspace.selected.value?.conversation
         private val media = MatrixMedia(object : Client(NoHandle) {}, "@alex:example.org", compose.activity.cacheDir)
 

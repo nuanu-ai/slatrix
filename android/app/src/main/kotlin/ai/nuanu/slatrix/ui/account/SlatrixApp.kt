@@ -607,17 +607,16 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
             if (open.threadRoot == null) conversation?.refreshThreadUnread()
         }
         val messageActions = rememberMessageActions(conversation, composer, main, room)
+        val clearRead = { event: String, through: Long ->
+            PushNotifications(context).clearMessages(open.room.id, threadRoot = open.threadRoot, throughTimestamp = through)
+            if (open.threadRoot != null) {
+                activity?.markThreadRead(open.room.id, open.threadRoot, throughTimestamp = through)
+                onThreadRead(open.room.id, open.threadRoot, event, through)
+            } else activity?.markRoomMessagesRead(open.room.id, throughTimestamp = through)
+        }
         LiveChannelScreen(room, timeline, draft, { composer?.edit(it); if (draft.target !is ComposerTarget.Edit) open.typing?.changed(it) }, { composer?.send(); open.typing?.stopped() },
             { owner?.back() }, { conversation?.loadOlder() },
-            { event ->
-                owner?.read(open, event) { through ->
-                    PushNotifications(context).clearMessages(open.room.id, threadRoot = open.threadRoot, throughTimestamp = through)
-                    if (open.threadRoot != null) {
-                        activity?.markThreadRead(open.room.id, open.threadRoot, throughTimestamp = through)
-                        onThreadRead(open.room.id, open.threadRoot, event, through)
-                    } else activity?.markRoomMessagesRead(open.room.id, throughTimestamp = through)
-                }
-            },
+            { event -> owner?.read(open, event) { through -> clearRead(event, through) } },
             { if (draft.error != null) composer?.retry() else if (conversation?.retry() != true) owner?.retry(open) },
             { conversation?.retrySend(it) }, { conversation?.deleteUnsent(it) },
             { root -> onOpenThread(root, row(root), null, false) },
@@ -672,7 +671,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                             val acked = conversation?.acknowledgeSeen(eventId, seenRow.timestamp) == true
                             if (acked) {
                                 activity?.markReadIds(matching.mapTo(HashSet()) { it.id })
-                                if (open.threadRoot != null) onThreadRead(open.room.id, open.threadRoot, eventId, seenRow.timestamp)
+                                clearRead(eventId, seenRow.timestamp)
                             } else if (matching.isNotEmpty() && matching.all { it.kind == ActivityKind.Reaction }) {
                                 activity?.markReadIds(matching.mapTo(HashSet()) { it.id })
                             }
