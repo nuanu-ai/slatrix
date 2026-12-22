@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -322,6 +323,56 @@ class MatrixRoomsTest {
         assertEquals("unread true", alpha.writes.last())
         alpha.failWrites = true
         assertFalse(rooms.setUnread("!a:example.org", false))
+        rooms.close()
+    }
+
+    // capability: conversation.mark-unread
+    @Test fun markingUnreadFromHomeDropsAReadThatStillWaitsForTheNetwork() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("one", "\$one", "Hello")))
+        val left = ConversationRoom(timeline)
+        val conversation = MatrixConversation(backgroundScope, left, work = StandardTestDispatcher(testScheduler))
+        conversation.state.first { it.rows.isNotEmpty() }
+        val rooms = MatrixRooms(backgroundScope, RoomsClient(listOf(TestRoom(roomInfo(left.id(), "design")))))
+        timeline.receiptFailure = IllegalStateException("Offline")
+        val read = async { conversation.markRead("\$one") }
+        runCurrent()
+
+        assertTrue(rooms.setUnread(left.id(), true))
+        timeline.receiptFailure = null
+        assertFalse(read.await())
+        assertTrue(left.markedUnread)
+        conversation.close()
+        rooms.close()
+    }
+
+    // capability: conversation.mark-unread
+    @Test fun markingUnreadAfterMarkingReadStays() = runTest {
+        val reading = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val alpha = TestRoom(roomInfo("!a:example.org", "Alpha", messages = 3u)).apply {
+            onMarkRead = { reading.complete(Unit); answer.await() }
+        }
+        val rooms = MatrixRooms(backgroundScope, RoomsClient(listOf(alpha)))
+        val read = async { rooms.setUnread("!a:example.org", false) }
+        reading.await()
+
+        assertTrue(rooms.setUnread("!a:example.org", true))
+        answer.complete(Unit)
+        read.await()
+        assertEquals("unread true", alpha.writes.last { it.startsWith("unread") })
+        rooms.close()
+    }
+
+    // capability: notifications.alert
+    @Test fun aRoomYouLeftSaysSoOnReadRooms() = runTest {
+        val design = TestRoom(roomInfo("!design:example.org", "design"))
+        val rooms = MatrixRooms(backgroundScope, RoomsClient(listOf(design)))
+        val read = Channel<ReadRoom>(Channel.UNLIMITED)
+        backgroundScope.launch { rooms.readRooms.collect { read.trySend(it) } }
+        rooms.state.first { !it.loading }
+
+        design.emit(design.info.copy(membership = Membership.LEFT))
+        assertEquals(ReadRoom("!design:example.org", null, left = true), read.receive())
         rooms.close()
     }
 
@@ -1205,8 +1256,10 @@ private class TestRoom(var info: RoomInfo, var latest: LatestEventValue = Latest
     var failWrites = false
     override suspend fun markAsRead(receiptType: ReceiptType) {
         if (failWrites) throw IllegalStateException("Offline")
+        onMarkRead()
         writes += if (receiptType == ReceiptType.READ) "read" else "fully read"
     }
+    var onMarkRead: suspend () -> Unit = {}
     override suspend fun setUnreadFlag(newValue: Boolean) {
         if (failWrites) throw IllegalStateException("Offline")
         writes += "unread $newValue"

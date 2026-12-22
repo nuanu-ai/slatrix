@@ -45,6 +45,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.hasText
@@ -663,6 +664,83 @@ class LiveChannelScreenTest {
     private val clipboard get() = ApplicationProvider.getApplicationContext<Context>().getSystemService(ClipboardManager::class.java)
 
     private val progress = hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)
+
+    // capability: notifications.alert
+    @Test fun onlyTheNewestMessagesInViewCountAsWatched() {
+        val many = (1..80).map { message("Message $it", minutes = it) }
+        val state = mutableStateOf(ConversationState(many, loading = false, highlight = "\$Message 20"))
+        var watching: Boolean? = null
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {},
+                    onWatching = { watching = it })
+            }
+        }
+        compose.onNodeWithText("Message 20").assertIsDisplayed()
+        compose.runOnIdle { assertNotEquals("Opened at an older message", true, watching) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.runOnIdle { assertEquals("Back at the newest", true, watching) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+        compose.runOnIdle { assertEquals("Reading older messages", false, watching) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.runOnIdle { state.value = state.value.copy(focused = true) }
+        compose.runOnIdle { assertEquals("At the end of what is loaded around an old message", false, watching) }
+    }
+
+    // capability: message.media-viewer
+    @Test fun aPictureOverTheConversationKeepsNewMessagesUnread() {
+        val picture = message("office.jpg", minutes = 1).copy(kind = MessageKind.Attachment, attachment = MessageAttachment(
+            MessageAttachment.Kind.Image, "office.jpg", "image/jpeg", 2_000_000, 1600, 900, TestMediaSource("mxc://example.org/office")))
+        val state = mutableStateOf(ConversationState(listOf(picture), loading = false))
+        var watching: Boolean? = null
+        var read: String? = null
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, { read = it }, {}, {}, {},
+                    onWatching = { watching = it })
+            }
+        }
+        compose.onNodeWithContentDescription("office.jpg").performClick()
+        compose.onNodeWithContentDescription("Save to device").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(false, watching)
+            state.value = state.value.copy(rows = state.value.rows + message("Seen it?", minutes = 2))
+        }
+        compose.runOnIdle { assertEquals("\$office.jpg", read) }
+
+        compose.onNodeWithContentDescription("Close").performClick()
+        compose.runOnIdle {
+            assertEquals(true, watching)
+            assertEquals("\$Seen it?", read)
+        }
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aJumpLandsOnceThoughThePhoneTurns() = staysWhereTheReaderWentWhenThePhoneTurns(
+        ConversationState((1..80).map { message("Message $it", minutes = it) }, loading = false, highlight = "\$Message 20"))
+
+    // capability: conversation.unread-line
+    @Test fun theNewLineIsGoneToOnceThoughThePhoneTurns() = staysWhereTheReaderWentWhenThePhoneTurns(
+        ConversationState((1..80).map { message("Message $it", minutes = it) }, loading = false,
+            firstUnread = "\$Message 20", startsAtUnread = true))
+
+    private fun staysWhereTheReaderWentWhenThePhoneTurns(opened: ConversationState) {
+        val state = mutableStateOf(opened)
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {},
+                    onLanded = { state.value = state.value.copy(landed = true) })
+            }
+        }
+        compose.onNodeWithText("Message 20").assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        compose.onNodeWithText("Message 59").assertIsDisplayed()
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Message 59").assertIsDisplayed()
+        compose.onNodeWithText("Message 20").assertDoesNotExist()
+    }
 
     // capability: conversation.jump-to-message
     @Test fun aJumpShowsItsMessageAndAsksForNewerOnceTheNewestShows() {

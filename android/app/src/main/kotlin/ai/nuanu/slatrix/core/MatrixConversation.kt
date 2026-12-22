@@ -143,8 +143,11 @@ data class ConversationMessage(
     val runs: List<MessageRun> by lazy(LazyThreadSafetyMode.PUBLICATION) { MessageBodyRenderer.render(body, formattedBody) }
 }
 
-/** One emoji's reactions: how many, whether one is yours, and who, as user IDs in the order they reacted. */
-data class MessageReaction(val key: String, val count: Int, val mine: Boolean, val senders: List<String>)
+/**
+ * One emoji's reactions: how many, whether one is yours, who, as user IDs in the order they reacted, and when the newest
+ * from someone else came.
+ */
+data class MessageReaction(val key: String, val count: Int, val mine: Boolean, val senders: List<String>, val newestAt: Long = 0)
 
 /** The quoted parent above a reply; until it loads, or when it can't, only its event ID is known. */
 data class ReplyPreview(val eventId: String, val state: State, val senderName: String = "", val body: String = "") {
@@ -173,6 +176,8 @@ data class ConversationState(
     val loadingHistory: Boolean = false,
     val hasMore: Boolean = true,
     val error: String? = null,
+    /** It couldn't open or stopped updating, so what it shows isn't what is there now. */
+    val failed: Boolean = false,
     val sending: Boolean = false,
     val sendError: String? = null,
     /** Says for a moment that an action on a message failed. */
@@ -192,6 +197,8 @@ data class ConversationState(
      * so: m.fully_read can trail a read receipt.
      */
     val startsAtUnread: Boolean = false,
+    /** Whether this visit already went to its [highlight] or New line, so a screen built again leaves the reader where they are. */
+    val landed: Boolean = false,
     /** Everyone in the room by name, for mentions and reactions. */
     val names: Map<String, String> = emptyMap(),
     /** The pictures of those who have one, for the faces on reactions. */
@@ -244,10 +251,12 @@ internal fun opening(root: ConversationMessage?, error: String? = null, openedWi
             } else listOf(threadRootRow) + cachedRows
         }
     }
-    return ConversationState(rows = rows, ownUserId = ownUserId, loading = threadRootRow == null, error = error,
+    return ConversationState(rows = rows, ownUserId = ownUserId, loading = threadRootRow == null, error = error, failed = error != null,
         replies = ThreadRepliesLine.count(false, emptyList(), root?.thread?.replies, openedWith), preview = rows.isNotEmpty())
 }
 private const val NOTICE_MILLIS = 4_000L
+/** Waits before a read receipt the network lost goes out again. */
+private val READ_RETRY_MILLIS = listOf(1_000L, 5_000L, 25_000L)
 private val RECEIPT_TYPES = listOf(ReceiptType.READ, ReceiptType.READ_PRIVATE)
 /** Requests in a row for one reply's parent before its quote says it is unavailable. */
 private const val QUOTE_ATTEMPTS = 2
@@ -281,8 +290,11 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     listedRoot: Boolean = false,
     /** Cached snapshot rows from a prior visit, held while the live timeline emits its first batch. */
     cachedRows: List<ConversationRow> = emptyList(),
+    private val written: WrittenThreads = WrittenThreads(),
     private val work: CoroutineDispatcher = Dispatchers.Default) {
     @Volatile private var target = at
+    /** The event an unread conversation opened at; it places the New line until the SDK's marker arrives, this visit only. */
+    @Volatile private var anchor = at.takeIf { resume }
     @Volatile private var openedCount = openedWith
     @Volatile private var root = root?.asThreadRoot()
     /** The root's row as the channel holds it now; while the channel holds none, the thread's own row stands. */
@@ -317,6 +329,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private var lastRead: Pair<String, Int>? = null
     /** Marked unread on this visit, so reading stops; guarded by [readLock]. */
     private var heldUnread = false
+    private val unreadFlag by lazy { UnreadFlag.of(room.id()) }
     /** True after [clearVisit] already reset per-visit read state, so a warm [revisit] doesn't double-send a receipt. */
     @Volatile private var visitCleared = false
     /** The timeline on screen; it and [pending] change only on [operations], which runs on one thread. */
@@ -351,7 +364,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private val localReadThreads = ConcurrentHashMap<String, Pair<String?, Long>>()
     private val receiptEventTimestamps = ConcurrentHashMap<String, Long>()
 
-    private data class ThreadCandidate(val senderId: String, val lastReplyAt: Long, val lastReplyEventId: String?)
+    private data class ThreadCandidate(val ownRoot: Boolean, val senderId: String, val lastReplyAt: Long, val lastReplyEventId: String?)
 
     private sealed interface Update {
         data class Batch(val source: Source, val diff: List<TimelineDiff>) : Update
@@ -529,6 +542,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 if (reset || swapped || first != oldest) { oldest = first; blankPages = 0 }
                 holdsRoot = source.holds(threadRoot)
                 val nextRows = withRoot(rows)
+                if (threadRoot != null && nextRows.any { it is ConversationMessage && it.own && it.eventId != threadRoot }) {
+                    written.add(room.id(), threadRoot)
+                }
                 val needsAck = initialized && !swapped && hasNewReactionOrEdit(mutableState.value.rows, nextRows)
                 initialized = true
                 val jumpTarget = target
@@ -584,7 +600,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             ready.completeExceptionally(failure)
             mutableState.update {
                 it.copy(rows = if (it.preview) listOfNotNull(this@MatrixConversation.root) else it.rows,
-                    loading = false, preview = false, error = "Couldn’t load this conversation.")
+                    loading = false, preview = false, error = "Couldn’t load this conversation.", failed = true)
             }
         } finally {
             stopped = true
@@ -991,6 +1007,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** The screen shows the newest messages, what the reader sent among them. */
     fun sendShown() = mutableState.update { it.copy(sendToShow = false) }
 
+    fun landed() = mutableState.update { it.copy(landed = true) }
+
     /**
      * The channel's copy of a thread reply, sent once the reply has an event ID to quote. The send queue only takes
      * replies that stay in the replied-to event's thread, so the copy goes out directly.
@@ -1175,39 +1193,49 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     suspend fun markRead(eventId: String): Boolean {
         if (!lifetime.isActive) return false
-        val task = operations.async {
-            readLock.withLock {
-                try {
-                    val timeline = timeline()
-                    // Drain already-queued SDK diffs so a newly arrived undecrypted message isn't marked read prematurely.
-                    caughtUp()
-                    val token = mutableState.value.ackToken
-                    if (heldUnread || !isLatestRemote(eventId)) return@withLock false
-                    if (lastRead == eventId to token) return@withLock true
-                    // On the timeline's latest event, not the message: the SDK never points a receipt at your own
-                    // message, so after one the server would still count what others added to it, a reaction say, as
-                    // unread. A thread's timeline sends this for the thread; the channel's marker and unread flag stay.
-                    timeline.markAsRead(ReceiptType.READ)
-                    currentCoroutineContext().ensureActive()
-                    if (!isLatestRemote(eventId)) return@withLock false
-                    if (threadRoot != null) { lastRead = eventId to token; return@withLock true }
-                    timeline.sendReadReceipt(ReceiptType.FULLY_READ, eventId)
-                    currentCoroutineContext().ensureActive()
-                    if (!isLatestRemote(eventId)) return@withLock false
-                    room.setUnreadFlag(false)
-                    currentCoroutineContext().ensureActive()
-                    if (!isLatestRemote(eventId)) return@withLock false
-                    lastRead = eventId to token
-                    true
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // The next visible message sends it again.
-                    false
-                }
+        // As the reader saw it: an edit or a reaction after this, or marking the channel unread, keeps it unread.
+        val token = mutableState.value.ackToken
+        val raised = unreadFlag.raised
+        // Goes on without its caller, so leaving the conversation doesn't leave what was read unread.
+        return operations.async {
+            for (wait in READ_RETRY_MILLIS) {
+                sendRead(eventId, token, raised)?.let { return@async it }
+                delay(wait)
             }
+            sendRead(eventId, token, raised) ?: false
+        }.await()
+    }
+
+    /** Null when the network lost it; [token] and [raised] are the conversation's when the message was seen. */
+    private suspend fun sendRead(eventId: String, token: Int, raised: Int): Boolean? = readLock.withLock {
+        try {
+            val timeline = timeline()
+            // Drain already-queued SDK diffs so a newly arrived undecrypted message isn't marked read prematurely.
+            caughtUp()
+            if (heldUnread || threadRoot == null && raised != unreadFlag.raised || token != mutableState.value.ackToken || !isLatestRemote(eventId)) {
+                return@withLock false
+            }
+            if (lastRead == eventId to token) return@withLock true
+            // On the timeline's latest event, not the message: the SDK never points a receipt at your own
+            // message, so after one the server would still count what others added to it, a reaction say, as
+            // unread. A thread's timeline sends this for the thread; the channel's marker and unread flag stay.
+            timeline.markAsRead(ReceiptType.READ)
+            currentCoroutineContext().ensureActive()
+            if (!isLatestRemote(eventId)) return@withLock false
+            if (threadRoot != null) { lastRead = eventId to token; return@withLock true }
+            timeline.sendReadReceipt(ReceiptType.FULLY_READ, eventId)
+            currentCoroutineContext().ensureActive()
+            if (!isLatestRemote(eventId)) return@withLock false
+            if (!unreadFlag.lower(room, raised)) return@withLock false
+            currentCoroutineContext().ensureActive()
+            if (!isLatestRemote(eventId)) return@withLock false
+            lastRead = eventId to token
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
-        return try { task.await() } finally { task.cancel() }
     }
 
     /**
@@ -1217,8 +1245,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** Clears per-visit jump/unread state when parking a conversation in cache so Frame 1 of reuse never flashes it. */
     internal fun clearVisit() {
         target = null
+        forgetAnchor()
         visitCleared = true
-        mutableState.update { it.copy(highlight = null, startsAtUnread = false, seekingTarget = false) }
+        mutableState.update { it.copy(highlight = null, startsAtUnread = false, landed = false, seekingTarget = false) }
         operations.launch { readLock.withLock { heldUnread = false; lastRead = null } }
     }
 
@@ -1228,6 +1257,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     fun revisit(root: ConversationMessage? = null, openedWith: Int? = null, listedRoot: Boolean = false) {
         target = null
+        forgetAnchor()
         val needsReset = !visitCleared
         visitCleared = false
         val nextRoot = root?.asThreadRoot()
@@ -1250,7 +1280,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 if (current != null && merged != null && merged != current) state.rows.toMutableList().apply { this[rootIndex] = merged }
                 else state.rows
             } else state.rows
-            state.copy(rows = updatedRows, highlight = null, startsAtUnread = false, seekingTarget = false).counted()
+            state.copy(rows = updatedRows, highlight = null, startsAtUnread = false, landed = false, seekingTarget = false).counted()
         }
         if (needsReset) operations.launch { readLock.withLock { heldUnread = false; lastRead = null } }
         if (threadRoot == null && view == ConversationView.Timeline) updates.trySend(Update.RefreshThreadUnread)
@@ -1283,7 +1313,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 state
             } else {
                 matched = true
-                state.copy(highlight = eventId, jump = state.jump + 1, startsAtUnread = false)
+                state.copy(highlight = eventId, jump = state.jump + 1, startsAtUnread = false, landed = false)
             }
         }
         return matched
@@ -1293,7 +1323,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         if (!lifetime.isActive) return false
         val task = operations.async {
             // After any read already under way, so that read can't clear the flag.
-            val marked = readLock.withLock { (quietly { room.setUnreadFlag(true) } != null).also { heldUnread = it } }
+            val marked = readLock.withLock { (quietly { unreadFlag.raise(room) } != null).also { heldUnread = it } }
             if (!marked) operations.launch { announce("Couldn’t mark this conversation unread.") }
             marked
         }
@@ -1346,7 +1376,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 }
             }
         }
-        return try { task.await() } finally { task.cancel() }
+        return task.await()
     }
 
     private enum class TargetedReceiptDecision { Send, AlreadyCovered, UnknownOrder }
@@ -1473,13 +1503,14 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             val thread = message.shownThread ?: continue
             val at = thread.lastReplyAt ?: continue
             val sender = thread.lastReplySenderId ?: continue
-            put(rootId, ThreadCandidate(sender, at, thread.lastReplyEventId))
+            put(rootId, ThreadCandidate(message.own, sender, at, thread.lastReplyEventId))
         }
     }
 
     private fun scheduleThreadUnreadScan(candidates: Map<String, ThreadCandidate>, force: Boolean) {
         if (!force && candidates == lastScannedThreads) return
         lastScannedThreads = candidates
+        for ((rootId, candidate) in candidates) if (candidate.senderId == ownUserId) written.add(room.id(), rootId)
         val relevant = candidates.filterValues { it.senderId != ownUserId }
         if (relevant.isEmpty()) {
             threadUnreadGeneration.incrementAndGet()
@@ -1524,6 +1555,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 )
             ) continue
             val (threadIds, threadTimes) = loadReceipts(ReceiptThread.Thread(rootId))
+            // A thread you're not in stays quiet, as the Threads list leaves it out.
+            if (!candidate.ownRoot && threadIds.isEmpty() && !written.contains(room.id(), rootId)) continue
             if (ThreadUnreadPolicy.isSummaryUnread(
                     candidate.senderId, candidate.lastReplyAt, candidate.lastReplyEventId, me,
                     (unthreadedIds + threadIds).toSet(), unthreadedTimes + threadTimes, local?.first, local?.second,
@@ -1629,7 +1662,15 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             is ConversationMessage -> UnreadLine.Mark(shown = it.eventId, own = it.own)
             else -> UnreadLine.Mark()
         }
-    })
+    }, anchor)
+
+    private fun forgetAnchor() {
+        anchor ?: return
+        anchor = null
+        mutableState.update { it.copy(firstUnread = null) }
+        // Maps the rows again, now by the SDK's marker alone.
+        shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
+    }
 
     private object ReadMarker
 
@@ -1727,7 +1768,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             readBy = event.readReceipts.keys.toList(),
             reactions = event.reactions.map { reaction ->
                 MessageReaction(reaction.key, reaction.senders.size, reaction.senders.any { it.senderId == ownUserId },
-                    reaction.senders.map { it.senderId })
+                    reaction.senders.map { it.senderId },
+                    reaction.senders.filter { it.senderId != ownUserId }.maxOfOrNull { it.timestamp.toLong() } ?: 0)
             },
             replyTo = content.inReplyTo?.let { replyPreview(it, eventId) },
             repliedToThread = content.threadRoot == null && content.inReplyTo?.let { quotesOwnWords(event.sender, content.kind, it) } == true,

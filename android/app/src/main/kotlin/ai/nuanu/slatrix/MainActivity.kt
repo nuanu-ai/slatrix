@@ -9,16 +9,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -26,7 +16,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import ai.nuanu.slatrix.core.AccountState
-import ai.nuanu.slatrix.core.MatrixWorkspace
 import ai.nuanu.slatrix.core.RoomListState
 import ai.nuanu.slatrix.ui.account.SlatrixApp
 import ai.nuanu.slatrix.push.NotificationTarget
@@ -88,19 +77,6 @@ class MainActivity : ComponentActivity() {
         content.viewTreeObserver.addOnPreDrawListener(listener)
         launchPreDraw = content to listener
         consumeCallback(intent)
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                try {
-                    activeOpenTarget(accountModel.workspace, accountModel.threads).collect { target ->
-                        PushNotifications.openRoom = target?.first
-                        PushNotifications.openThread = target?.second
-                    }
-                } finally {
-                    PushNotifications.openRoom = null
-                    PushNotifications.openThread = null
-                }
-            }
-        }
     }
     override fun onDestroy() {
         launchPreDraw?.let { (view, listener) ->
@@ -137,13 +113,3 @@ internal fun isLaunchReady(account: AccountState, rooms: RoomListState?): Boolea
     is AccountState.Connected -> rooms != null && !rooms.loading && rooms.spacesKnown
     else -> true
 }
-
-/** The room (and optional thread) currently on screen, preferring an active thread over the channel under it. */
-@OptIn(ExperimentalCoroutinesApi::class)
-internal fun activeOpenTarget(workspace: StateFlow<MatrixWorkspace?>, threads: StateFlow<MatrixWorkspace?>): Flow<Pair<String, String?>?> =
-    combine(workspace, threads) { main, thread -> main to thread }.flatMapLatest { (main, thread) ->
-        combine(main?.selected ?: flowOf(null), thread?.selected ?: flowOf(null)) { channel, activeThread ->
-            activeThread?.let { it.room.id to it.threadRoot } ?: channel?.let { it.room.id to null }
-        }
-    }
-

@@ -11,7 +11,7 @@ class UnreadLineTest {
 
     // capability: conversation.unread-line
     @Test fun `the New line goes where every shared case puts it`() {
-        for (item in spec["line"].asJsonArray) {
+        for (item in spec["line"].asJsonArray + spec["unmarked"].asJsonArray) {
             val case = item.asJsonObject
             val marks = case["items"].asJsonArray.map {
                 when (val value = it.asString) {
@@ -20,7 +20,7 @@ class UnreadLineTest {
                     else -> UnreadLine.Mark(shown = value.removePrefix("own:"), own = value.startsWith("own:"))
                 }
             }
-            assertEquals(case["name"].asString, case["line"].orNull(), UnreadLine.first(marks))
+            assertEquals(case["name"].asString, case["line"].orNull(), UnreadLine.first(marks, case["anchor"].orNull()))
         }
     }
 

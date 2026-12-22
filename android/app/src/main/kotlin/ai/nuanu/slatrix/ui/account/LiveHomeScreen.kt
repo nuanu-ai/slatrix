@@ -300,7 +300,7 @@ fun LiveWorkspace(covers: List<WorkspaceCover>, home: @Composable () -> Unit) {
 
 /** Holds [content]'s lifecycle at CREATED while [covered], and otherwise follows the screen's. */
 @Composable
-private fun Covered(covered: Boolean, content: @Composable () -> Unit) {
+internal fun Covered(covered: Boolean, content: @Composable () -> Unit) {
     val parent = LocalLifecycleOwner.current
     val cap = if (covered) Lifecycle.State.CREATED else Lifecycle.State.RESUMED
     val owner = remember(parent) { object : LifecycleOwner {
