@@ -76,6 +76,8 @@
     {"id": "composer.up-to-edit", "what": "Press ↑ in an empty composer to edit your last message.", "mac": "done", "android": "n/a: phone keyboards have no arrow keys"},
 
     {"id": "message.rich-text", "what": "Formatted messages show bold, italic, code, lists, quotes, links and spoilers.", "mac": "done", "android": "done"},
+    {"id": "message.tables", "what": "Tables show their columns, numbers lined up, and scroll sideways when they are wider than the message.", "mac": "missing", "android": "done"},
+    {"id": "message.large-emoji", "what": "A message of nothing but emoji shows them large.", "mac": "done", "android": "done"},
     {"id": "message.mention-pills", "what": "Mentions show as names in pills, with yours highlighted.", "mac": "done", "android": "done"},
     {"id": "message.matrix-links", "what": "Links to Matrix rooms, messages and people open in the app.", "mac": "done", "android": "done"},
     {"id": "message.open-native-matrix-link", "what": "Open a matrix: link from another app.", "mac": "done", "android": "missing"},
@@ -84,6 +86,7 @@
     {"id": "message.deleted", "what": "A deleted message shows as deleted and keeps nothing it said.", "mac": "done", "android": "done"},
     {"id": "message.image", "what": "Images show inline, with their space kept while they load.", "mac": "done", "android": "done"},
     {"id": "message.video", "what": "Videos show inline with a poster and their length, and play in place.", "mac": "done", "android": "done"},
+    {"id": "message.photo-grid", "what": "Pictures sent one after another show together as one grid.", "mac": "missing", "android": "missing"},
     {"id": "message.file", "what": "Files show as a tile you can open.", "mac": "done", "android": "done"},
     {"id": "message.media-viewer", "what": "Open an image or video full size and step through the conversation's media.", "mac": "done", "android": "done"},
     {"id": "message.reactions.show", "what": "Reactions show under a message with their counts, yours marked, and who reacted.", "mac": "done", "android": "done"},

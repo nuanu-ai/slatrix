@@ -14,8 +14,11 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -243,6 +246,25 @@ class OutboxTest {
         held.complete(Unit)
         assertEquals("Couldn’t send this file.", conversation.state.first { it.notice != null }.notice)
         assertEquals(emptyList<PickedFile>(), outbox().picks(me))
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun pickingAFileGivesUpAJumpStillLoading() = runTest {
+        val source = File(context.filesDir, "a.txt").apply { writeText("a") }
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))).apply { aroundReady = CompletableDeferred() }
+        val conversation = MatrixConversation(backgroundScope, room, outbox = outbox(), work = work)
+        conversation.state.first { !it.loading }
+        val seen = mutableListOf<ConversationState>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { conversation.state.collect { seen += it } }
+        conversation.goTo("\$old")
+        runCurrent()
+        conversation.attach(listOf(Uri.fromFile(source)))
+        // The connection is back before the file has been copied.
+        checkNotNull(room.aroundReady).complete(Unit)
+        advanceUntilIdle()
+        assertTrue(seen.none { it.focused })
+        conversation.close()
     }
 
     // capability: thread.send-to-channel

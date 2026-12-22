@@ -8,14 +8,23 @@ import ai.nuanu.slatrix.core.MatrixActivity
 import ai.nuanu.slatrix.core.MatrixMedia
 import ai.nuanu.slatrix.core.MatrixWorkspace
 import ai.nuanu.slatrix.core.conversationItem
+import ai.nuanu.slatrix.core.quotedParent
+import ai.nuanu.slatrix.core.quoting
 import ai.nuanu.slatrix.push.PushNotifications
 import ai.nuanu.slatrix.ui.account.LiveConversation
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Composer
+import androidx.compose.runtime.CompositionTracer
+import androidx.compose.runtime.InternalComposeTracingApi
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performTextInput
+import kotlinx.coroutines.CompletableDeferred
+import androidx.compose.ui.test.isEnabled
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -382,6 +391,59 @@ class LiveWorkspaceTest {
             .map { it.notification.extras.getString(PushNotifications.EVENT_ID) })
     }
 
+    // A message, its neighbours and all their text laid out again for one reaction is what drops frames in a busy channel.
+    @OptIn(InternalComposeTracingApi::class)
+    @Test fun aReactionRedrawsItsMessageAlone() = withChannel { channel ->
+        channel.items += (1..12).map { conversationItem("m$it", "\$m$it", "Message $it", timestamp = (READ_AT + it).toULong()) }
+        compose.setContent { SlatrixTheme { channel.Show() } }
+        channel.settle { channel.reads.isNotEmpty() }
+        compose.onNodeWithText("Message 5").assertIsDisplayed()
+
+        val drawn = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        Composer.setTracer(object : CompositionTracer {
+            override fun isTraceInProgress() = true
+            override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) { drawn += info.substringBefore(' ').substringAfterLast('.') }
+            override fun traceEventEnd() = Unit
+        })
+        try {
+            channel.change(5, conversationItem("m5", "\$m5", "Message 5", timestamp = (READ_AT + 5).toULong(),
+                reactions = listOf(Reaction("👍", listOf(ReactionSenderData("@sam:example.org", READ_AT.toULong(), null))))))
+            channel.settle { compose.onAllNodesWithText("👍", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitForIdle()
+        } finally {
+            Composer.setTracer(null)
+        }
+        assertEquals("Messages redrawn", 1, drawn.count { it == "LiveMessageRow" })
+        assertEquals("Texts styled and laid out again", 0, drawn.count { it == "PillText" })
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun theLastQuoteTappedWinsAndSendingGivesItUp() = withChannel { channel ->
+        channel.items += listOf(quoting(quotedParent, "b", "\$quick"), quoting(quotedParent, "c", "\$slow"))
+        compose.setContent { SlatrixTheme { channel.Show() } }
+        val quotes = compose.onAllNodesWithText("Ship it?", substring = true, useUnmergedTree = true)
+        channel.settle { quotes.fetchSemanticsNodes().size == 2 }
+        // The list counts from its newest message.
+        fun tap(quote: Int, id: String) {
+            quotes[quote].performClick()
+            channel.settle { channel.lookups.containsKey(id) }
+        }
+        tap(0, "\$slow")
+        tap(1, "\$quick")
+        channel.settle { "\$slow" in channel.givenUp }
+        channel.lookups.getValue("\$quick").complete(Unit)
+        channel.settle { channel.jumps.isNotEmpty() }
+        assertEquals(listOf("\$quick"), channel.jumps)
+
+        channel.givenUp.clear()
+        channel.lookups.clear()
+        tap(0, "\$slow")
+        compose.onNode(hasSetTextAction()).performTextInput("On it")
+        channel.settle { compose.onAllNodes(hasContentDescription("Send message") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Send message").performClick()
+        channel.settle { "\$slow" in channel.givenUp }
+    }
+
     // capability: conversation.read
     @Test fun readingAMessageJumpedToClearsWhatCameNoLater() = withChannel(at = "\$old") { channel ->
         val context = ApplicationProvider.getApplicationContext<Application>()
@@ -451,6 +513,10 @@ class LiveWorkspaceTest {
         val room = RoomSummary("!team:example.org", "Team", false, "", UnreadBadge.None, "T", 0)
         val scheduler = TestCoroutineScheduler()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        /** Threads being looked up for a jump, each answered once completed. */
+        val lookups = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        val givenUp = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val jumps = java.util.concurrent.CopyOnWriteArrayList<String>()
         val reads = java.util.concurrent.CopyOnWriteArrayList<String>()
         @Volatile var online = true
         @Volatile var tried = false
@@ -477,6 +543,11 @@ class LiveWorkspaceTest {
                     check(opens) { "Store busy" }
                     return timeline
                 }
+                override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent {
+                    try { lookups.getOrPut(eventId) { CompletableDeferred() }.await() }
+                    catch (cancelled: CancellationException) { givenUp += eventId; throw cancelled }
+                    return object : TimelineEvent(NoHandle) { override fun threadRootEventId(): String? = null }
+                }
                 override suspend fun setUnreadFlag(newValue: Boolean) = Unit
                 override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? = null
                 override fun subscribeToTypingNotifications(listener: TypingNotificationsListener): TaskHandle =
@@ -489,6 +560,7 @@ class LiveWorkspaceTest {
         val conversation get() = workspace.selected.value?.conversation
         private val media = MatrixMedia(object : Client(NoHandle) {}, "@alex:example.org", compose.activity.cacheDir)
 
+        fun change(index: Int, item: TimelineItem) { items[index] = item; listener!!.onUpdate(listOf(TimelineDiff.Set(index.toUInt(), item))) }
         fun add(item: TimelineItem) { items += item; listener!!.onUpdate(listOf(TimelineDiff.PushBack(item))) }
 
         /** Runs the conversation's work, without letting its waits pass, until [ready]. */
@@ -496,7 +568,7 @@ class LiveWorkspaceTest {
 
         @Composable fun Show(activity: MatrixActivity? = null) {
             workspace.selected.collectAsState().value?.let { open ->
-                LiveConversation(open, workspace, workspace, { _, _, _ -> }, null, media, emptyList(), { _, _, _ -> }, null, { _, _ -> },
+                LiveConversation(open, workspace, workspace, { _, id, _ -> jumps += id }, null, media, emptyList(), { _, _, _ -> }, null, { _, _ -> },
                     activity = activity)
             }
         }

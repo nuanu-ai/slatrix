@@ -562,12 +562,23 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
     }
     val draft = composer?.state?.collectAsState()?.value ?: ComposerState()
     val scope = rememberCoroutineScope()
+    var looking by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    // A quote, a link and a pin don't know their message's thread, so it is looked up before jumping. The reader's last
+    // word wins, whichever lookup or load is slower.
+    val stay = { looking?.cancel(); conversation?.stay() }
+    val follow = { target: RoomSummary, id: String ->
+        stay()
+        looking = scope.launch { jump(target, id, main?.threadRootOf(target.id, id)) }
+    }
     var details by rememberSaveable(open.room.id) { mutableStateOf(false) }
     // A direct message's header opens the other person once its room info names exactly one, as Slack's does.
     val counterpart by produceState<Person?>(null, open.room.id, people) {
         if (open.room.direct) value = people?.counterpart(open.room.id)
     }
-    val profile = { id: String -> onPerson(id, timeline.rows.firstNotNullOfOrNull { (it as? ConversationMessage)?.takeIf { row -> row.senderId == id }?.senderName }) }
+    // Every row takes these callbacks, so they stay the same as the timeline changes, or each change redraws every message.
+    val shown by rememberUpdatedState(timeline)
+    val openPerson by rememberUpdatedState(onPerson)
+    val profile = remember { { id: String -> openPerson(id, shown.rows.firstNotNullOfOrNull { (it as? ConversationMessage)?.takeIf { row -> row.senderId == id }?.senderName }) } }
     var notice by remember { mutableStateOf<String?>(null) }
     notice?.let { LaunchedEffect(it) { delay(UiMetrics.NoticeMillis); notice = null } }
     val actions = remember(rooms, open.room.id, conversation) {
@@ -598,17 +609,16 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
             val spaces by remember(roomList) { derivedStateOf { roomList?.value?.spaces.orEmpty() } }
             ChannelDetailsScreen(room, timeline.ownUserId, actions, onLeft = { details = false; owner?.back() }, onOpenMessage = { id ->
                 details = false
-                // A pin doesn't know its thread, so it asks before jumping.
-                scope.launch { jump(open.room, id, main?.threadRootOf(open.room.id, id)) }
+                follow(open.room, id)
             }, spaces, onPerson = profile) { details = false }
         } })) {
-        // A Matrix link in a message opens here; a message in a thread opens in its thread, so it is looked up first.
+        // A Matrix link in a message opens here.
         ProvideMatrixLinks({ roomList?.value?.rooms.orEmpty() }, { alias -> rooms?.client?.let { MatrixLinks.roomIdOf(it, alias) } },
             { target, event ->
-                if (event != null) scope.launch { jump(target, event, main?.threadRootOf(target.id, event)) }
+                if (event != null) follow(target, event)
                 else { if (open.threadRoot != null) owner?.back(); main?.open(target) }
             }, profile, { notice = it }) {
-        fun row(root: String) = timeline.rows.firstOrNull { (it as? ConversationMessage)?.eventId == root } as? ConversationMessage
+        fun row(root: String) = shown.rows.firstOrNull { (it as? ConversationMessage)?.eventId == root } as? ConversationMessage
         LaunchedEffect(room.direct, conversation) { conversation?.setDirect(room.direct) }
         LaunchedEffect(room.unread, room.latest, room.resumeAt, conversation, open.threadRoot) {
             if (open.threadRoot == null) conversation?.refreshThreadUnread()
@@ -621,7 +631,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 onThreadRead(open.room.id, open.threadRoot, event, through)
             } else activity?.markRoomMessagesRead(open.room.id, throughTimestamp = through)
         }
-        LiveChannelScreen(room, timeline, draft, { composer?.edit(it); if (draft.target !is ComposerTarget.Edit) open.typing?.changed(it) }, { composer?.send(); open.typing?.stopped() },
+        LiveChannelScreen(room, timeline, draft, { composer?.edit(it); if (draft.target !is ComposerTarget.Edit) open.typing?.changed(it) }, { if (draft.target !is ComposerTarget.Edit) stay(); composer?.send(); open.typing?.stopped() },
             { owner?.back() }, { conversation?.loadOlder() },
             { event -> owner?.read(open, event) { through -> clearRead(event, through) } },
             { if (draft.error != null) composer?.retry() else if (conversation?.retry() != true) owner?.retry(open) },
@@ -643,11 +653,10 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 onNeedPeople = { composer?.loadPeople() },
                 onMention = { start, end, candidate -> composer?.mention(start, end, candidate) },
                 onFormat = { start, end, kind, href -> composer?.format(start, end, kind, href) }, onAlsoToChannel = { composer?.alsoToChannel(it) },
-                onAttach = { uris -> conversation?.attach(uris) },
+                onAttach = { uris -> stay(); conversation?.attach(uris) },
                 recentEmoji = messageActions.recent, onUseEmoji = { main?.emojiHistory?.use(it) }), { conversation?.loadNewer(it) },
-            onShowNewest = { conversation?.showNewest() },
-            // A quote doesn't know its parent's thread, so it asks before jumping.
-            { eventId -> scope.launch { jump(open.room, eventId, main?.threadRootOf(open.room.id, eventId)) } },
+            onShowNewest = { stay(); conversation?.showNewest() },
+            { eventId -> follow(open.room, eventId) },
             { attachment, width, height, full -> media.picture(attachment, width, height, full) },
             { openAttachment(context, media, it) }, { media.file(it) }, { counterpart?.let { onPerson(it.id, it.name) } ?: run { details = true } },
             typing = open.typing?.others?.collectAsState(emptyList())?.value.orEmpty(), onPerson = profile,

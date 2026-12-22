@@ -344,6 +344,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** A timeline that replaces [shown] once it holds [pendingAnchor], or with none at its first update. */
     @Volatile private var pending: Source? = null
     private var pendingAnchor: String? = null
+    /** The message [pending] was opened for by a jump, which lights up as it takes over. */
+    private var goingTo: String? = null
+    @Volatile private var finding: Job? = null
     /** Whether this conversation can stay warm in cache: live, healthy, and without an in-flight target jump. */
     internal val canKeep: Boolean
         get() = !mutableState.value.focused && !mutableState.value.seekingTarget &&
@@ -515,6 +518,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     batch.forEach { source.apply(it) }
                     source.rows() to source.unread().takeIf { threadRoot == null }
                 }
+                // A jump given up meanwhile closed its timeline.
+                if (source !== shown && source !== pending) continue
                 var swapped = false
                 if (source === pending) {
                     if (pendingAnchor != null && !source.holdsAnchor(pendingAnchor)) continue
@@ -541,8 +546,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         pending = null
                     }
                 }
-                // The live rows wait while the timeline around the message loads, so they never flash.
-                if (pending?.focused == true) continue
+                // Opening at a message, the live rows wait while the timeline around it loads, so they never flash.
+                if (pending?.focused == true && goingTo == null) continue
+                val arrivedAt = goingTo.takeIf { swapped }
                 // A cleared or reset timeline starts over from the live end.
                 val reset = batch.any { it is TimelineDiff.Clear || it is TimelineDiff.Reset }
                 val first = rows.firstOrNull { it is ConversationMessage || it is SystemNotice }?.id
@@ -580,7 +586,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         rows = publishedRows, loading = stillSeeking && this@MatrixConversation.root == null,
                         preview = inPreview,
                         hasMore = it.hasMore || reset || swapped,
-                        focused = source.focused, highlight = foundHighlight, firstUnread = unread,
+                        focused = source.focused, highlight = arrivedAt ?: foundHighlight, firstUnread = unread,
+                        jump = if (arrivedAt == null) it.jump else it.jump + 1, landed = it.landed && arrivedAt == null,
+                        startsAtUnread = it.startsAtUnread && arrivedAt == null,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
                         seekingTarget = stillSeeking,
                         unreadThreadRoots = unreadThreadRoots,
@@ -686,7 +694,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         }
 
     fun loadOlder(): Job = operations.launch {
-            if (!pageLock.tryLock()) return@launch
+            if (!afterJump() || !pageLock.tryLock()) return@launch
             try {
                 caughtUp()
                 if (!mutableState.value.hasMore || blankPages >= MAX_BLANK_PAGES) return@launch
@@ -793,7 +801,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     fun loadNewer(anchor: String?) {
         operations.launch {
-            if (!pageLock.tryLock()) return@launch
+            if (!afterJump() || !pageLock.tryLock()) return@launch
             try {
                 val focused = shown?.takeIf { it.focused } ?: return@launch
                 if (pending != null) return@launch
@@ -827,6 +835,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** Takes a conversation opened at an older message to its newest, live, as Slack's jump to recent messages does. */
     fun showNewest() {
+        stay()
         operations.launch {
             pageLock.withLock {
                 try {
@@ -941,6 +950,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     suspend fun send(message: ComposerMessage): Boolean {
         if (!lifetime.isActive || message.body.isBlank()) return false
+        if (message.target !is ComposerTarget.Edit) stay()
         val task = operations.async {
             if (!sendLock.tryLock()) return@async false
             try {
@@ -1070,9 +1080,10 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** Sends the files picked with the system's pickers; the outbox keeps them until the send queue has them. */
     fun attach(uris: List<Uri>) {
         val outbox = outbox ?: return
+        stay()
         sending.launch {
             val picks = quietly { outbox.pick(ownUserId, room.id(), threadRoot, uris) } ?: return@launch announce("Couldn’t send this file.")
-            sendAttachments(picks.map { pick -> {
+            queueInTurn(picks.map { pick -> {
                 try { outbox.prepare(pick) } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -1086,8 +1097,12 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** Prepares and sends each in turn, so they arrive in the order picked, even once the conversation has closed. */
     internal fun sendAttachments(attachments: List<suspend () -> OutgoingAttachment>) {
-        sending.launch { if (outbox == null) queueFiles(attachments) else outbox.inTurn(room.id()) { queueFiles(attachments) } }
+        stay()
+        sending.launch { queueInTurn(attachments) }
     }
+
+    private suspend fun queueInTurn(attachments: List<suspend () -> OutgoingAttachment>) =
+        if (outbox == null) queueFiles(attachments) else outbox.inTurn(room.id()) { queueFiles(attachments) }
 
     private suspend fun queueFiles(attachments: List<suspend () -> OutgoingAttachment>) {
         for (prepare in attachments) {
@@ -1234,6 +1249,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     /** Clears per-visit jump/unread state when parking a conversation in cache so Frame 1 of reuse never flashes it. */
     internal fun clearVisit() {
+        stay()
         target = null
         forgetAnchor()
         visitCleared = true
@@ -1307,6 +1323,69 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             }
         }
         return matched
+    }
+
+    /**
+     * Takes the open conversation to [eventId], highlighted: where it is when the rows hold it, else once what is around
+     * it has loaded, and until then what is on screen stays. False when nothing is loaded yet to stay on.
+     */
+    fun goTo(eventId: String): Boolean {
+        stay()
+        if (show(eventId)) return true
+        val state = mutableState.value
+        if (stopped || view != ConversationView.Timeline || state.loading || state.preview || state.failed || state.seekingTarget) return false
+        finding = operations.launch {
+            val found = try {
+                pageLock.withLock { if (threadRoot == null) goAround(eventId) else findReply(eventId) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                false
+            }
+            // On its own, so the next jump doesn't leave the notice up.
+            if (!found) operations.launch { announce("Couldn’t open this message.") }
+        }
+        return true
+    }
+
+    /** Gives up a jump still loading: whatever the reader did last is where they go. */
+    fun stay() { finding?.cancel() }
+
+    /** Waits out a jump still loading. False when it went elsewhere, where a page asked for here isn't wanted. */
+    private suspend fun afterJump(): Boolean {
+        val here = shown
+        while (true) (finding?.takeUnless { it.isCompleted } ?: return shown === here).join()
+    }
+
+    /** Swaps in the timeline around [eventId] once it holds it. */
+    private suspend fun goAround(eventId: String): Boolean {
+        var next: Source? = null
+        try {
+            open(TimelineFocus.Event(eventId, 30u, TimelineEventFocusThreadMode.Automatic(true))) {
+                next = it
+                pending = it
+                pendingAnchor = eventId
+                goingTo = eventId
+            }
+            caughtUp()
+            return pending !== next
+        } finally {
+            goingTo = null
+            next?.takeIf { pending === it }?.let { pending = null; it.close() }
+        }
+    }
+
+    /** Loads a thread's older replies until [eventId] is among them. */
+    private suspend fun findReply(eventId: String): Boolean {
+        var pages = 0
+        while (shown?.holds(eventId) != true && mutableState.value.hasMore && pages++ < MAX_TARGET_PAGES) {
+            val endReached = timeline().paginateBackwards(50u)
+            currentCoroutineContext().ensureActive()
+            mutableState.update { it.copy(hasMore = !endReached).counted() }
+            caughtUp()
+        }
+        return show(eventId)
     }
 
     suspend fun markUnread(): Boolean {
@@ -1763,7 +1842,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             },
             replyTo = content.inReplyTo?.let { replyPreview(it, eventId) },
             repliedToThread = content.threadRoot == null && content.inReplyTo?.let { quotesOwnWords(event.sender, content.kind, it) } == true,
-        ).also { it.runs }
+        ).also { it.runs; it.attachment?.blur }
     }
 }
 
@@ -1807,7 +1886,8 @@ private fun shown(kind: MsgLikeKind): Shown = when (kind) {
             is MessageType.Image -> type.content.run { attached(caption ?: filename, html(formattedCaption), MessageAttachment(
                 MessageAttachment.Kind.Image, filename, info?.mimetype, info?.size?.long, info?.width?.int, info?.height?.int,
                 source, info?.thumbnailSource, info?.thumbnailInfo?.size?.long,
-                animated = info?.isAnimated == true || info?.mimetype?.equals("image/gif", ignoreCase = true) == true)) }
+                animated = info?.isAnimated == true || info?.mimetype?.equals("image/gif", ignoreCase = true) == true,
+                blurhash = info?.blurhash)) }
             is MessageType.Video -> type.content.run { attached(caption ?: filename, html(formattedCaption), MessageAttachment(
                 MessageAttachment.Kind.Video, filename, info?.mimetype, info?.size?.long, info?.width?.int, info?.height?.int,
                 source, info?.thumbnailSource, info?.thumbnailInfo?.size?.long, info?.duration?.toMillis())) }

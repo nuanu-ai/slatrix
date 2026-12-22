@@ -104,6 +104,8 @@ object UiMetrics {
     const val ConnectionNoticeMillis = 2_000L
     /** How long a message jumped to stays highlighted, as on the Mac. */
     const val HighlightMillis = 1_500L
+    /** How far from a message far off a jump lands, to ease in the rest. */
+    val JumpReach = 160.dp
     /** Slack's message sheet: its icons and its Reply tile. */
     val SheetIcon = 24.dp
     val ActionTile = 86.dp
@@ -126,6 +128,11 @@ object UiMetrics {
     val ChipHeight = 24.dp
     /** The tallest an inline image gets; wider ones fill the row. */
     val MediaMaxHeight = 320.dp
+    /** A grid of pictures: its widest, each row's height by the grid's width, and the line between pictures. */
+    val PhotoGridMax = 440.dp
+    const val PhotoRow = 0.45f
+    val PhotoGap = 2.dp
+    const val PictureFadeMillis = 120
     /** Compact size cap for Matrix stickers. */
     val StickerMaxSize = 180.dp
     /** Inline audio player waveform/track dimensions. */
@@ -140,10 +147,38 @@ object UiMetrics {
     const val ViewerPixels = 2_048
     const val ViewerMaxZoom = 5f
     const val ViewerDoubleTapZoom = 2.5f
-    /** A list's indent, in multiples of the text size, as on the Mac. */
-    const val ListIndentScale = 1.6f
     /** Code reads a little smaller than the text around it, as on the Mac. */
     const val CodeTextScale = 0.89f
+
+    // Inside a message's text, in multiples of its size, so the rhythm grows with it.
+    /** A list's indent, and what each digit past the first adds to it, up to [ListDigits]. */
+    const val ListIndentScale = 1.25f
+    const val ListDigitScale = 0.56f
+    const val ListDigits = 3
+    const val Heading1Scale = 1.25f
+    const val Heading2Scale = 1.12f
+    /** The room between paragraphs, above and below a heading, around a quote, list, code block or table, and between items. */
+    const val ParagraphGap = 0.5f
+    const val HeadingGapAbove = 0.75f
+    const val HeadingGapBelow = 0.2f
+    const val BlockGap = 0.4f
+    const val ItemGap = 0.15f
+    /** Emoji alone in a message: 32 sp against its text's 16. */
+    const val LargeEmojiScale = 2f
+    const val TableTextScale = 0.875f
+    const val TableHeaderScale = 0.75f
+    val TableCellHorizontal = 8.dp
+    val TableCellVertical = 6.dp
+    /** The widest a table's column gets before its text wraps. */
+    val TableColumnMax = 240.dp
+    /** A table's column gives way to fit the message down to its longest word, or to this if that word is longer and has to break. */
+    val TableWordMax = 120.dp
+    /** The longest a line of code runs before it wraps, short of what a text layout can measure. */
+    val CodeLineMax = 2_000.dp
+    /** How far content that scrolls sideways fades at the edge that hides more of it. */
+    val EdgeFade = 24.dp
+    /** How strongly that edge is shaded, for a cut that falls where there is nothing to fade. */
+    const val EdgeShade = 0.06f
 }
 
 /** Defers reading [PaddingValues] until layout so animated bars never recompose the content behind them. */
