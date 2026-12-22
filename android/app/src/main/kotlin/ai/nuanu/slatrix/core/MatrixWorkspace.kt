@@ -220,6 +220,11 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
 
     fun back() = select(null)
 
+    /** Reads [open] through [eventId], then runs [onRead], also when that takes until after the reader left. */
+    fun read(open: OpenChannel, eventId: String, onRead: () -> Unit) {
+        session.launch { if (open.conversation?.markRead(eventId) == true) onRead() }
+    }
+
     /**
      * Silently warms up to [WARM_LIMIT] idle rooms into [recent] so the very first tap after a cold restart opens on
      * frame 0 with cached SDK rows. Yields immediately as soon as the reader opens a conversation, closing any

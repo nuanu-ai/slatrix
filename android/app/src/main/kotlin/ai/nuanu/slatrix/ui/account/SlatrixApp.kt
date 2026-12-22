@@ -295,7 +295,7 @@ internal fun SlatrixApp(
                     }
                     launch {
                         source.readRooms.collect { read ->
-                            PushNotifications(context).clearMessages(read.roomId, throughTimestamp = read.throughTimestamp)
+                            PushNotifications(context).clearRead(read)
                             activity?.markRoomMessagesRead(read.roomId, throughTimestamp = read.throughTimestamp)
                             activity?.let { act -> launch { act.reconcileReceipts(source.client, setOf(read.roomId)) } }
                         }
@@ -309,6 +309,10 @@ internal fun SlatrixApp(
                                 val changed = HashSet<String>()
                                 for ((id, summary) in current) {
                                     val before = previous?.get(id) ?: continue
+                                    // A deletion shows here when it was the newest message or an unread one.
+                                    if (before.latest != summary.latest || before.unread != summary.unread) {
+                                        launch { PushNotifications(context).clearDeleted(source.client, id) }
+                                    }
                                     if (before.mentions > 0 && summary.mentions == 0L) {
                                         act.markRoomMentionsRead(id, throughTimestamp = summary.latest?.timestamp)
                                     }
@@ -532,9 +536,11 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
     onOpenThread: (root: String, row: ConversationMessage?, openedWith: Int?, replying: Boolean) -> Unit = { _, _, _, _ -> }) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    // The message and the copy read when Forward was tapped, so the copy is the message the page shows.
+    var forwarding by remember { mutableStateOf<Pair<ConversationMessage, MessageType>?>(null) }
     // However a thread opens, its Activity replies clear only while the thread itself is resumed and uncovered.
-    LaunchedEffect(activity, open.room.id, open.threadRoot, lifecycleOwner) {
-        val root = open.threadRoot ?: return@LaunchedEffect
+    LaunchedEffect(activity, open.room.id, open.threadRoot, lifecycleOwner, forwarding == null) {
+        val root = open.threadRoot?.takeIf { forwarding == null } ?: return@LaunchedEffect
         val feed = activity ?: return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             feed.items.collect { feed.markThreadRead(open.room.id, root) }
@@ -567,8 +573,6 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
         if (open.room.direct) value = people?.counterpart(open.room.id)
     }
     val profile = { id: String -> onPerson(id, timeline.rows.firstNotNullOfOrNull { (it as? ConversationMessage)?.takeIf { row -> row.senderId == id }?.senderName }) }
-    // The message and the copy read when Forward was tapped, so the copy is the message the page shows.
-    var forwarding by remember { mutableStateOf<Pair<ConversationMessage, MessageType>?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     notice?.let { LaunchedEffect(it) { delay(UiMetrics.NoticeMillis); notice = null } }
     val actions = remember(rooms, open.room.id, conversation) {
@@ -595,7 +599,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
     }
     Box(Modifier.fillMaxSize()) {
         // Details push over the conversation, which stays under them as it was.
-        LiveWorkspace(listOfNotNull(actions?.takeIf { details }?.let { actions -> WorkspaceCover("details") {
+        Covered(forwarding != null) { LiveWorkspace(listOfNotNull(actions?.takeIf { details }?.let { actions -> WorkspaceCover("details") {
             val spaces by remember(roomList) { derivedStateOf { roomList?.value?.spaces.orEmpty() } }
             ChannelDetailsScreen(room, timeline.ownUserId, actions, onLeft = { details = false; owner?.back() }, onOpenMessage = { id ->
                 details = false
@@ -618,17 +622,14 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
         LiveChannelScreen(room, timeline, draft, { composer?.edit(it); if (draft.target !is ComposerTarget.Edit) open.typing?.changed(it) }, { composer?.send(); open.typing?.stopped() },
             { owner?.back() }, { conversation?.loadOlder() },
             { event ->
-                scope.launch {
-                    if (conversation?.markRead(event) == true) {
-                        if (open.threadRoot != null) {
-                            PushNotifications(context).clearMessages(open.room.id, threadRoot = open.threadRoot)
-                            activity?.markThreadRead(open.room.id, open.threadRoot)
-                            onThreadRead(open.room.id, open.threadRoot, event)
-                        } else {
-                            PushNotifications(context).clearMessages(open.room.id)
-                            activity?.markRoomMessagesRead(open.room.id)
-                        }
-                    }
+                // The read can take until after the reader left, and a push may alert to something newer meanwhile.
+                val alerts = PushNotifications(context).messages(open.room.id, threadRoot = open.threadRoot)
+                owner?.read(open, event) {
+                    PushNotifications(context).clear(alerts)
+                    if (open.threadRoot != null) {
+                        activity?.markThreadRead(open.room.id, open.threadRoot)
+                        onThreadRead(open.room.id, open.threadRoot, event)
+                    } else activity?.markRoomMessagesRead(open.room.id)
                 }
             },
             { if (draft.error != null) composer?.retry() else if (conversation?.retry() != true) owner?.retry(open) },
@@ -694,7 +695,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 }
             })
         }
-        }
+        } }
         forwarding?.let { (message, content) ->
             ForwardScreen(message, room, roomList?.value?.rooms.orEmpty().filter { it.canPost }, { destination, note ->
                 val fresh = conversation?.forwardable(message)

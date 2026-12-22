@@ -190,10 +190,15 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         if (connected && !hadConnection.value) reconnects++
         hadConnection.value = connected
     }
+    // The row and its tile's pixels, saved, so the viewer stays open on the same image when the phone turns.
+    var viewing by rememberSaveable { mutableStateOf<Pair<String, Pair<Int, Int>>?>(null) }
+    // Under a picture, or with nothing live to show, the reader doesn't see what comes.
+    val covered = viewing?.let { (id) -> state.rows.any { it.id == id && (it as? ConversationMessage)?.viewable == true } } == true
+    val reading = resumed && ready && !covered && !state.failed
     val read by rememberUpdatedState(onRead)
-    LaunchedEffect(latest?.id, latest?.eventId, latest?.kind, state.ackToken, state.seekingTarget, ready, resumed, jumped, reconnects) {
+    LaunchedEffect(latest?.id, latest?.eventId, latest?.kind, state.ackToken, reading, jumped, reconnects) {
         val event = latest?.eventId ?: return@LaunchedEffect
-        if (!resumed || !jumped || !ready || state.seekingTarget) return@LaunchedEffect
+        if (!reading || !jumped) return@LaunchedEffect
         snapshotFlow {
             list.layoutInfo.visibleItemsInfo.any { item ->
                 item.key == latest.id && ReadState.seen(item.offset.toFloat(), (item.offset + item.size).toFloat(),
@@ -205,10 +210,10 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val highlightedRow = state.highlight?.let { targetId ->
         state.rows.firstOrNull { it is ConversationMessage && it.eventId == targetId } as? ConversationMessage
     }
-    LaunchedEffect(highlightedRow?.id, highlightedRow?.eventId, highlightedRow?.kind, state.jump, ready, resumed, jumped, reconnects) {
+    LaunchedEffect(highlightedRow?.id, highlightedRow?.eventId, highlightedRow?.kind, state.jump, reading, jumped, reconnects) {
         val row = highlightedRow ?: return@LaunchedEffect
         if (row.eventId == null || row.kind == MessageKind.Encrypted || row.sendState != MessageSendState.Sent) return@LaunchedEffect
-        if (!resumed || !jumped || !ready || state.seekingTarget) return@LaunchedEffect
+        if (!reading || !jumped) return@LaunchedEffect
         snapshotFlow {
             list.layoutInfo.visibleItemsInfo.any { item ->
                 item.key == row.id && ReadState.seen(item.offset.toFloat(), (item.offset + item.size).toFloat(),
@@ -239,7 +244,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             following = !scrolling && list.atBottom(isThread)
         }
     }
-    val showsNewest by rememberUpdatedState(jumped && ready && !state.focused)
+    val showsNewest by rememberUpdatedState(reading && jumped && !state.focused)
     val watch by rememberUpdatedState(onWatching)
     LaunchedEffect(lifecycle) {
         // Leaving the app stops its frames, so this ends with the lifecycle rather than with a recomposition.
@@ -429,13 +434,10 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             { sheetTop = it }) { menu = null }
     }
     var reacted by remember { mutableStateOf<ConversationMessage?>(null) }
-    // The row and its tile's pixels, saved, so the viewer stays open on the same image when the phone turns.
-    var viewing by rememberSaveable { mutableStateOf<Pair<String, Pair<Int, Int>>?>(null) }
     viewing?.let { (id, tile) ->
         val viewerItems = remember(state.rows) {
             state.rows.filterIsInstance<ConversationMessage>().mapNotNull { row ->
-                val att = row.attachment?.takeIf { it.kind == MessageAttachment.Kind.Image && row.kind != MessageKind.Deleted }
-                    ?: return@mapNotNull null
+                val att = row.attachment?.takeIf { row.viewable } ?: return@mapNotNull null
                 val safeCaption = row.caption?.let { fallback ->
                     row.runs.joinToString("") { it.text }.takeIf { it.isNotBlank() } ?: fallback
                 }
@@ -905,3 +907,6 @@ internal fun typingLabel(names: List<String>) = when (names.size) {
     2 -> "${names[0]} and ${names[1]} are typing…"
     else -> "Several people are typing…"
 }
+
+/** Whether the viewer can show its picture. */
+private val ConversationMessage.viewable get() = attachment?.kind == MessageAttachment.Kind.Image && kind != MessageKind.Deleted

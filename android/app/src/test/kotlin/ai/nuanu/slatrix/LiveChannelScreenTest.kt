@@ -688,6 +688,34 @@ class LiveChannelScreenTest {
         compose.runOnIdle { assertEquals("At the end of what is loaded around an old message", false, watching) }
     }
 
+    // capability: message.media-viewer
+    @Test fun aPictureOverTheConversationKeepsNewMessagesUnread() {
+        val picture = message("office.jpg", minutes = 1).copy(kind = MessageKind.Attachment, attachment = MessageAttachment(
+            MessageAttachment.Kind.Image, "office.jpg", "image/jpeg", 2_000_000, 1600, 900, TestMediaSource("mxc://example.org/office")))
+        val state = mutableStateOf(ConversationState(listOf(picture), loading = false))
+        var watching: Boolean? = null
+        var read: String? = null
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, { read = it }, {}, {}, {},
+                    onWatching = { watching = it })
+            }
+        }
+        compose.onNodeWithContentDescription("office.jpg").performClick()
+        compose.onNodeWithContentDescription("Save to device").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(false, watching)
+            state.value = state.value.copy(rows = state.value.rows + message("Seen it?", minutes = 2))
+        }
+        compose.runOnIdle { assertEquals("\$office.jpg", read) }
+
+        compose.onNodeWithContentDescription("Close").performClick()
+        compose.runOnIdle {
+            assertEquals(true, watching)
+            assertEquals("\$Seen it?", read)
+        }
+    }
+
     // capability: conversation.jump-to-message
     @Test fun aJumpLandsOnceThoughThePhoneTurns() = staysWhereTheReaderWentWhenThePhoneTurns(
         ConversationState((1..80).map { message("Message $it", minutes = it) }, loading = false, highlight = "\$Message 20"))
