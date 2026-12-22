@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.first
 // runs from its root down. Both have an item without height at the newest end.
 
 /** The room between the header and the composer, where all of a message shows. */
-private val LazyListLayoutInfo.clear get() = viewportEndOffset - afterContentPadding
+internal val LazyListLayoutInfo.clear get() = viewportEndOffset - afterContentPadding
 
 /** Whether all of the item at [index] shows between the header and the composer. */
 internal fun LazyListState.shows(index: Int) =

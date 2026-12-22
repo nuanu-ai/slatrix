@@ -69,6 +69,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.scrollBy
@@ -177,6 +178,11 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         }
     }
     val landed = remember(state.highlight, state.jump) { state.landed }
+    val around by rememberUpdatedState(state.focused)
+    val seen = rememberSaveable { mutableStateOf<String?>(null) }
+    val ways = rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val position = remember(list) { ReadingPosition(list, seen, ways, { rows }, { around }) }
+    val date = remember(list, isThread) { FloatingDate(list, isThread) { rows } }
     // Decided as it opens: nothing that arrives while it's open, read as it comes, adds a line.
     if (!newLine.decided && ready && state.rows.any { it is ConversationMessage && it.eventId != null && it.eventId == state.firstUnread }) {
         newLine.at = state.firstUnread
@@ -185,6 +191,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         newLine.decided = true
         newLine.start = newLine.at.takeIf { !isThread && state.startsAtUnread && state.highlight == null && !landed }
         newLine.back = place?.takeIf { (id) -> newLine.start == null && (state.highlight == null || landed) && state.rows.any { it.id == id } }
+        position.open(newLine.at)
     }
     val line = newLine.at
     // Threads lay out top-down (`reverseLayout = false`) with root at index 0, so only jumps or restored scroll offsets
@@ -198,6 +205,9 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val still = isSystemMotionReduced(context)
     val reach = with(LocalDensity.current) { UiMetrics.JumpReach.toPx() }.takeUnless { still }
     val arrivals = remember(list, isThread) { Arrivals(list, isThread) }
+    LaunchedEffect(position, jumped && ready) { if (jumped && ready) position.watch() }
+    val offline = connectionLost()
+    LaunchedEffect(date, opened, offline) { if (opened) date.run(covered = offline) }
     val latest = (state.rows.lastOrNull { it is ConversationMessage && it.eventId != null } as ConversationMessage?)
         ?.takeIf { it.kind != MessageKind.Encrypted }
     val connected = LocalConnection.current == ConnectionState.Connected
@@ -347,6 +357,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 }
             }
             jumped = true
+            position.landed()
             land()
             delay(UiMetrics.HighlightMillis)
             if (coroutineContext.isMotionReduced(context)) highlightAlpha.snapTo(0f)
@@ -534,6 +545,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             ) { viewing = null }
         }
     }
+    val openMessage by rememberUpdatedState(onOpenMessage)
+    val openQuote = remember(position) { { quoted: String, from: String? -> position.follow(from); openMessage(quoted) } }
     val files = rememberCoroutineScope()
     // A file opens from the screen, not its row, so scrolling the row away doesn't cancel the download.
     var opening by remember { mutableStateOf(emptySet<String>()) }
@@ -555,7 +568,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         val rowNames = if (row.kind != MessageKind.Deleted && (row.reactions.isNotEmpty() || row.runs.any { it.mention != null })) state.names else emptyMap()
         LiveMessageRow(row, last, afterAttachment, named,
             state.ownUserId, rowNames, actions.onReact, { reacted = it }, onOpenThread.takeIf { threadRoot == null },
-            onOpenReplies.takeIf { threadRoot == null }, onOpenMessage, loadPicture, videos, row.id in opening, openFile, { tile -> viewing = row.id to tile }, onPerson,
+            onOpenReplies.takeIf { threadRoot == null }, openQuote, loadPicture, videos, row.id in opening, openFile, { tile -> viewing = row.id to tile }, onPerson,
             loadThreadOrigin, actions.onQuote, lifted, lateQuote,
             pinned = row.eventId in actions.pinned, saved = row.eventId in actions.saved, highlight = highlight) { y, late -> menu = Pressed(row, last, afterAttachment, y, late) }
     }
@@ -647,7 +660,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                     val comes = remember { arrivals.brings(row.id) }
                     val fade = remember { Animatable(if (comes) 0f else 1f) }
                     if (comes) LaunchedEffect(Unit) { fade.animateTo(1f, Motion.appear()) }
-                    Box(itemModifier.graphicsLayer { alpha = if (row.id != forward) fade.value else 0f }) {
+                    Box(itemModifier.graphicsLayer { alpha = if (row.id == forward) 0f else if (row is DayDivider) date.leaves(row.id) else fade.value }) {
                     CompositionLocalProvider(LocalDay provides day) { when (row) {
                         is DayDivider -> DayDividerRow(row.timestamp)
                         is SystemNotice -> SystemNoticeRow(row, state.names, onPerson)
@@ -687,18 +700,15 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 }
             }
             val jumps = rememberCoroutineScope()
-            AnimatedVisibility(jumpShows, Modifier.align(Alignment.BottomEnd).padding(footerOnly).padding(UiMetrics.GapLarge),
-                enter = fadeIn(Motion.snappy()) + scaleIn(Motion.snappy(), initialScale = 0.8f),
-                exit = fadeOut(Motion.gentle()) + scaleOut(Motion.gentle(), targetScale = 0.8f)) {
-                Surface({
-                    following = true
-                    onShowNewest()
-                    if (!state.focused) jumps.launch { list.toNewest(isThread, reach) }
-                }, Modifier.size(UiMetrics.Touch).semantics { contentDescription = "Jump to recent messages" }, shape = CircleShape,
-                    color = colors.bubbleIn, contentColor = colors.textSecondary, shadowElevation = UiMetrics.Hairline * 2) {
-                    Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.ArrowDownward, null, Modifier.size(UiMetrics.Icon)) }
-                }
-            }
+            JumpButtons(jumpShows, position.back.isNotEmpty(), { position.below }, onNewest = {
+                following = true
+                onShowNewest()
+                if (!state.focused) jumps.launch { list.toNewest(isThread, reach) }
+            }, onBack = { position.use()?.let(onOpenMessage) },
+                Modifier.align(Alignment.BottomEnd).padding(footerOnly).padding(UiMetrics.GapLarge))
+            date.gap = with(LocalDensity.current) { UiMetrics.GapSmall.roundToPx() }
+            FloatingDateRow(date, Modifier.padding(headerOnly))
+            FindingLine(state.finding, Modifier.padding(headerOnly))
             Box(Modifier.padding(headerOnly)) { OfflineBanner() }
             val notices = Modifier.align(Alignment.BottomCenter).padding(footerOnly).padding(UiMetrics.GapLarge)
             state.notice?.let { Snackbar(notices) { Text(it) } }
@@ -879,11 +889,11 @@ private fun ConversationIntro(room: RoomSummary) {
 }
 
 @Composable
-private fun DayDividerRow(timestamp: Long) {
+internal fun DayDividerRow(timestamp: Long, /** Over messages rather than wallpaper, so nothing shows through. */ floating: Boolean = false) {
     val colors = SlatrixTheme.colors
     val label = remember(timestamp, LocalDay.current) { dayLabel(timestamp) }
     Box(Modifier.fillMaxWidth().padding(vertical = UiMetrics.GapSmall), contentAlignment = Alignment.Center) {
-        Text(label, Modifier.clip(CircleShape).background(colors.dateChip)
+        Text(label, Modifier.clip(CircleShape).background(if (floating) colors.dateChip.compositeOver(colors.wallpaper) else colors.dateChip)
             .border(UiMetrics.Divider, colors.glassEdge, CircleShape)
             .padding(horizontal = UiMetrics.GapMedium, vertical = UiMetrics.GapTiny),
             style = MaterialTheme.typography.labelMedium, color = colors.onDateChip)

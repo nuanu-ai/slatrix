@@ -95,7 +95,7 @@ internal fun timeLabel(timestamp: Long): String = DateFormat.getTimeInstance(Dat
 @Composable
 internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, afterAttachment: Boolean, named: Boolean, me: String?, names: Map<String, String>, onReact: ((ConversationMessage, String) -> Unit)?,
     onShowReactions: (ConversationMessage) -> Unit, onOpenThread: ((String) -> Unit)?, onOpenReplies: ((String, Int) -> Unit)?,
-    onOpenReply: (String) -> Unit,
+    onOpenReply: (quoted: String, from: String?) -> Unit,
     loadPicture: PictureLoader, videos: VideoPlayback, opening: Boolean, onOpenFile: (ConversationMessage) -> Unit, onView: (tile: Pair<Int, Int>) -> Unit,
     onPerson: (String) -> Unit, loadThreadOrigin: suspend (String) -> ThreadOrigin?, onReply: ((ConversationMessage) -> Unit)?,
     /** Brought forward over the message sheet, on a shadow. */
@@ -250,7 +250,7 @@ private fun MessageParts(own: Boolean, named: Boolean, modifier: Modifier, side:
 /** What a message says, in its bubble, with its time in the corner. */
 @Composable
 private fun Bubble(message: ConversationMessage, named: Boolean, me: String?, names: Map<String, String>, onOpenThread: ((String) -> Unit)?,
-    onOpenReplies: ((String, Int) -> Unit)?, onOpenReply: (String) -> Unit, loadPicture: PictureLoader, videos: VideoPlayback, opening: Boolean,
+    onOpenReplies: ((String, Int) -> Unit)?, onOpenReply: (quoted: String, from: String?) -> Unit, loadPicture: PictureLoader, videos: VideoPlayback, opening: Boolean,
     onOpenFile: (ConversationMessage) -> Unit, onView: (tile: Pair<Int, Int>) -> Unit, onPerson: (String) -> Unit,
     loadThreadOrigin: suspend (String) -> ThreadOrigin?, onMenu: () -> Unit, late: Boolean, shape: CornerBasedShape, pinned: Boolean, saved: Boolean,
     /** How much of what it holds still shows, while a deleted message's words leave. */
@@ -279,7 +279,7 @@ private fun Bubble(message: ConversationMessage, named: Boolean, me: String?, na
                     notInThread = origin == null
                 }
                 if (message.repliedToThread && !notInThread) ThreadCopyQuote(origin, late, onOpenThread)
-                else ReplyQuote(reply, late) { onOpenReply(reply.eventId) }
+                else ReplyQuote(reply, late) { onOpenReply(reply.eventId, message.eventId) }
             }
         },
         attachment = { attachment?.let { Attachment(it, loadPicture, videos, opening, { onOpenFile(message) }, onMenu, onView) } },

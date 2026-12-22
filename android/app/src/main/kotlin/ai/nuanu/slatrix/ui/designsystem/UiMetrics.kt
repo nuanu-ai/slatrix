@@ -104,6 +104,8 @@ object UiMetrics {
     const val ConnectionNoticeMillis = 2_000L
     /** How long a message jumped to stays highlighted, as on the Mac. */
     const val HighlightMillis = 1_500L
+    /** How long the floating date stays once the list rests. */
+    const val DateMillis = 1_000L
     /** How far from a message far off a jump lands, to ease in the rest. */
     val JumpReach = 160.dp
     /** Slack's message sheet: its icons and its Reply tile. */
