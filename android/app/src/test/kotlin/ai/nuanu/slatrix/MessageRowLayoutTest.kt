@@ -94,6 +94,7 @@ class MessageRowLayoutTest {
         "tiny photo" to file(MessageAttachment.Kind.Image, "dot.png", 24, 24),
         "video" to file(MessageAttachment.Kind.Video, "clip.mp4", 720, 1280),
         "small video" to file(MessageAttachment.Kind.Video, "small.mp4", 96, 54),
+        "narrow video" to file(MessageAttachment.Kind.Video, "narrow.mp4", 60, 150),
         "wide photo" to file(MessageAttachment.Kind.Image, "rule.png", 1200, 60),
         "file" to file(MessageAttachment.Kind.File, "The report for the third quarter, final v3.pdf"),
         "short file with a caption" to file(MessageAttachment.Kind.File, "a.md"),
