@@ -94,6 +94,7 @@ struct RootView: View {
     private let accounts: Accounts?
     @State private var switchingAccount = false
     @State private var signingInAgain = false
+    @State private var expiredAgent: SavedAgent?
     @State private var identityPrompt = false
     @State private var showRecovery = false
     @State private var editingProfile = false
@@ -440,7 +441,7 @@ struct RootView: View {
         }
         .onChange(of: matrix.status) { _, status in
             if status == .signedOut {
-                accounts?.signedOut(matrix, signingInAgain: signingInAgain)
+                accounts?.signedOut(matrix, signingInAgain: signingInAgain, agent: expiredAgent)
                 signingInAgain = false
             }
         }
@@ -3142,6 +3143,8 @@ struct RootView: View {
     }
     private func beginLogout() {
         signingInAgain = matrix.sessionExpired
+        // Signing out clears the user the agent is known by.
+        expiredAgent = accounts?.agent(for: matrix)
         let owner = logoutOwner
         Task { @MainActor in
             await logoutRecovery.signOut(

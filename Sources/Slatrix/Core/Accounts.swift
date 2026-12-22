@@ -25,14 +25,19 @@ import Observation
     /// The open account's window has its own way to sign in again.
     private func needsSignIn(_ service: MatrixService) -> Bool { service.sessionExpired && service !== current }
 
-    /// What signing in again would clear from an agent's expired session.
+    /// What signing in again would clear from an agent's session that ended or didn't open.
     func signInWarning(for agent: SavedAgent) -> SignOutWarning? {
-        services.first { $0.credentials.slot == agent.slot }?.expiredSessionWarning
+        guard let service = services.first(where: { $0.credentials.slot == agent.slot }), service.agentStoreID == nil,
+            let saved = try? service.credentials.load(), agent.accepts(saved.userId)
+        else { return nil }
+        return service.sessionExpired ? service.expiredSessionWarning : .unopenedSession
     }
 
-    func isAgent(_ service: MatrixService) -> Bool {
-        savedAgents.contains { $0.phase == .configured && $0.userID == service.user?.id }
+    func agent(for service: MatrixService) -> SavedAgent? {
+        savedAgents.first { $0.phase == .configured && $0.userID == service.user?.id }
     }
+
+    func isAgent(_ service: MatrixService) -> Bool { agent(for: service) != nil }
 
     enum SettingsAccount {
         case signedIn(MatrixService)
@@ -177,10 +182,9 @@ import Observation
         }
         let existing = services.first { $0.credentials.slot == agent.slot }
         let service = existing ?? MatrixService(credentials: credentials.scoped(to: agent.slot), storeRoots: roots)
-        if needsSignIn(service) { try await service.logoutLocally() }
-        if service.user == nil, try service.credentials.load() != nil { await service.restore() }
-        // A saved session that still doesn't open is replaced once the password works.
-        if service.user == nil {
+        // A session that ended or didn't open can't be revived, so the password starts a new one in its place.
+        if service.agentStoreID == nil {
+            if existing != nil { try await service.logoutLocally() }
             try await service.login(
                 homeserver: agent.form.homeserver, username: agent.form.username, password: agent.password,
                 acceptUser: agent.accepts)
@@ -251,10 +255,11 @@ import Observation
         select(previous)
     }
 
-    func signedOut(_ service: MatrixService, signingInAgain: Bool = false) {
+    /// `agent` is whose expired session it was, if an agent's.
+    func signedOut(_ service: MatrixService, signingInAgain: Bool = false, agent: SavedAgent? = nil) {
         guard service === current, service.status == .signedOut, !service.sessionCleanupPending else { return }
         // Only Slatrix knows an agent's password, so its sign-in form can't be left to the person.
-        if signingInAgain, let agent = pendingAgents.first(where: { $0.slot == service.credentials.slot }) {
+        if signingInAgain, let agent {
             Task {
                 do { _ = try await resumeAgent(agent.id) } catch {
                     service.errorMessage = MatrixService.safeError(error)

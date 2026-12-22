@@ -108,10 +108,8 @@ import Testing
         #expect(try credentials.agents().isEmpty)
     }
 
-    @Test(
-        "An agent that failed to open at launch can sign in, whether or not its session opens now",
-        arguments: [false, true])
-    func failedRestore(opens: Bool) async throws {
+    @Test("An agent that failed to open at launch signs in anew after a warning, without CLI access")
+    func failedRestore() async throws {
         let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
         let root = try TemporaryDirectory()
         let credentials = SecureSessionStore(file: root.path("sessions"))
@@ -128,21 +126,17 @@ import Testing
         let folder = root.path("data").appendingPathComponent("Sessions/\(try #require(agent.agentStoreID))")
         await agent.stopForChecks()
         // A file in the folder's place stands in for a store the app can't open.
-        let aside = root.path("aside")
-        try FileManager.default.moveItem(at: folder, to: aside)
+        try FileManager.default.removeItem(at: folder)
         try Data().write(to: folder)
 
         let restarted = Accounts(credentials: credentials, roots: roots)
         await restarted.restore()
         let pending = try #require(restarted.pendingAgents.first)
-        if opens {
-            try FileManager.default.removeItem(at: folder)
-            try FileManager.default.moveItem(at: aside, to: folder)
-        }
+        #expect(restarted.signInWarning(for: pending) != nil)
         let returned = try #require(try await restarted.resumeAgent(pending.id))
         #expect(returned.user?.id == "@me:localhost")
-        #expect((returned.agentStoreID == folder.lastPathComponent) == opens)
         #expect(restarted.pendingAgents.isEmpty)
+        #expect(restarted.activeAlias(for: returned) == nil)
         for service in restarted.services { await service.stopForChecks() }
     }
 
@@ -187,8 +181,9 @@ import Testing
         let agent = try #require(created)
         accounts.select(agent)
         agent.expireSessionForChecks()
+        let expired = try #require(accounts.agent(for: agent))
         try await agent.logout()
-        accounts.signedOut(agent, signingInAgain: true)
+        accounts.signedOut(agent, signingInAgain: true, agent: expired)
         #expect(await eventually { accounts.current.user?.id == "@me:localhost" && accounts.pendingAgents.isEmpty })
         #expect(accounts.current === agent && !agent.sessionExpired)
         await agent.stopForChecks()
@@ -236,6 +231,7 @@ import Testing
             StoredSession(
                 accessToken: "other", userId: "@someone:localhost", deviceId: "OTHER", homeserverUrl: server.url,
                 storeID: UUID().uuidString, storeKey: SecureSessionStore.generateStoreKey()))
+        #expect(accounts.signInWarning(for: pending) == nil)
         let next = try await accounts.resumeAgent(pending.id)
         let returned = try #require(next)
         #expect(returned.user?.id == "@me:localhost")

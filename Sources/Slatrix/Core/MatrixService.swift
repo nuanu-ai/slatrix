@@ -258,6 +258,12 @@ struct SignOutWarning: Equatable {
     let message: String
     let action: String
 
+    static let unopenedSession = Self(
+        title: "Sign in again?",
+        message:
+            "This agent’s saved session didn’t open. Signing in again clears its unsent messages, and it won’t be able to read older encrypted messages.",
+        action: "Sign in again")
+
     static func forExpiredSession(queuedCount: Int, hasFailedSends: Bool, isSoftLogout: Bool) -> Self? {
         let hasUnsent = queuedCount > 0 || hasFailedSends
         guard hasUnsent || isSoftLogout else { return nil }
@@ -2053,7 +2059,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
 
     func restore() async {
-        guard user == nil, status == .signedOut || status == .error, canChangeAuthentication else { return }
+        guard status == .signedOut, canChangeAuthentication else { return }
         authOperation = .signingIn
         defer { authOperation = nil }
         let account = sessionGeneration
@@ -6440,14 +6446,15 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             return nil
         }
     }
-    @ObservationIgnored private var signingDevice = false
+    @ObservationIgnored private var signingSession: UUID?
     /// Signs this device with the account's own identity, replacing one whose keys are gone. Element exchanges
     /// encrypted messages only with signed devices. For an account that has no other device to vouch for this one.
     func signDevice(password: String) async throws {
-        guard !signingDevice, let id = user?.id else { return }
+        let session = sessionGeneration
+        guard signingSession != session, let id = user?.id else { return }
         let encryption = try requireClient().encryption()
-        signingDevice = true
-        defer { signingDevice = false }
+        signingSession = session
+        defer { if signingSession == session { signingSession = nil } }
         // Startup reads the saved device first; asking sooner would reset an identity that is already good.
         await encryption.waitForE2eeInitializationTasks()
         guard encryption.verificationState() == .unverified, let reset = try await encryption.resetIdentity()
