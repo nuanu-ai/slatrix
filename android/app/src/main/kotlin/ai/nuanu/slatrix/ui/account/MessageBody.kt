@@ -524,16 +524,18 @@ private fun MessagePieces(pieces: List<Piece>, colors: AppColors, color: Color, 
     }
 }
 
-/** The runs of a table's cell, formatted as a message's are. */
+/** A table cell's runs, styled and with their pills. */
 @Composable
-internal fun CellText(runs: List<MessageRun>, style: TextStyle, color: Color, me: String?, onMention: ((String) -> Unit)?, modifier: Modifier) {
+internal fun styledCell(runs: List<MessageRun>, style: TextStyle, me: String?, onMention: ((String) -> Unit)?): StyledMessageText {
     val colors = SlatrixTheme.colors
-    val styled = remember(runs, colors, style.fontSize, me, onMention) {
+    return remember(runs, colors, style.fontSize, me, onMention) {
         buildStyledText(lines(runs), colors, style.fontSize, style.fontSize * UiMetrics.CodeTextScale, emote = false, edited = false,
             style.fontSize, me, onMention)
     }
-    PillText(styled, modifier, style, color) {}
 }
+
+@Composable
+internal fun CellText(text: StyledMessageText, style: TextStyle, color: Color, modifier: Modifier) = PillText(text, modifier, style, color) {}
 
 @Composable
 private fun PillText(styled: StyledMessageText, modifier: Modifier, style: TextStyle, color: Color,

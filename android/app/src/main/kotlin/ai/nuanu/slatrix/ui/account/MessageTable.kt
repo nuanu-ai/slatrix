@@ -23,9 +23,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
+import kotlin.math.ceil
 
 /**
  * A table on a card of its own: columns as wide as what they hold, numbers against their end in figures of one width, a
@@ -40,6 +44,13 @@ internal fun TableCard(table: MessageTable, baseStyle: TextStyle, color: Color, 
     val figures = text.copy(fontFeatureSettings = "tnum")
     val title = baseStyle.copy(fontSize = baseStyle.fontSize * UiMetrics.TableHeaderScale,
         lineHeight = baseStyle.lineHeight * UiMetrics.TableHeaderScale, fontWeight = FontWeight.SemiBold)
+    val cells = table.header.orEmpty().map { styledCell(it, title, me, onMention) to title } + table.rows.flatMap { row ->
+        row.mapIndexed { column, runs ->
+            val style = if (table.numeric[column]) figures else text
+            styledCell(runs, style, me, onMention) to style
+        }
+    }
+    val measurer = rememberTextMeasurer()
     // Where each row ends, for the header's fill and the rules, which stay put while the cells scroll over them.
     var ends by remember { mutableStateOf(emptyList<Int>()) }
     // How wide the message lets the card be, which the scroll keeps from what it holds.
@@ -53,10 +64,7 @@ internal fun TableCard(table: MessageTable, baseStyle: TextStyle, color: Color, 
     }) {
         Layout({
             val cell = Modifier.padding(horizontal = UiMetrics.TableCellHorizontal, vertical = UiMetrics.TableCellVertical)
-            table.header?.forEach { CellText(it, title, colors.textSecondary, me, onMention, cell) }
-            for (row in table.rows) row.forEachIndexed { column, runs ->
-                CellText(runs, if (table.numeric[column]) figures else text, color, me, onMention, cell)
-            }
+            for ((words, style) in cells) CellText(words, style, if (style === title) colors.textSecondary else color, cell)
         }, Modifier.layout { measurable, constraints ->
             room = constraints.maxWidth
             measurable.measure(constraints).let { layout(it.width, it.height) { it.place(0, 0) } }
@@ -64,14 +72,19 @@ internal fun TableCard(table: MessageTable, baseStyle: TextStyle, color: Color, 
             val lines = measurables.chunked(table.numeric.size)
             val most = UiMetrics.TableColumnMax.roundToPx()
             val wide = table.numeric.indices.map { column -> lines.maxOf { it[column].maxIntrinsicWidth(Constraints.Infinity) }.coerceAtMost(most) }
-            // A number never wraps; text does down to its longest word, but not into a needlessly thin column.
-            val narrow = table.numeric.mapIndexed { column, numeric ->
-                lines.withIndex().maxOf { (row, line) ->
-                    if (numeric && (row > 0 || table.header == null)) line[column].maxIntrinsicWidth(Constraints.Infinity)
-                    else line[column].minIntrinsicWidth(Constraints.Infinity)
-                }.coerceAtLeast(if (numeric) 0 else UiMetrics.TableColumnMin.roundToPx()).coerceAtMost(wide[column])
+            val widths = if (wide.sum() <= room) wide else {
+                // A number never wraps, and text does between its words while they fit; past that the longest ones break.
+                val inset = (UiMetrics.TableCellHorizontal * 2).roundToPx()
+                val words = table.numeric.mapIndexed { column, numeric ->
+                    lines.indices.maxOf { row ->
+                        val (words, style) = cells[row * table.numeric.size + column]
+                        if (numeric && style !== title) lines[row][column].maxIntrinsicWidth(Constraints.Infinity)
+                        else measurer.longestWord(words.text, style) + inset
+                    }.coerceAtMost(wide[column])
+                }
+                val least = words.mapIndexed { column, word -> if (table.numeric[column]) word else minOf(word, UiMetrics.TableWordMax.roundToPx()) }
+                columnWidths(wide, columnWidths(words, least, room), room)
             }
-            val widths = columnWidths(wide, narrow, room)
             val rows = lines.map { line -> line.mapIndexed { column, cell -> cell.measure(Constraints(maxWidth = widths[column])) } }
             val heights = rows.map { row -> row.maxOf { it.height } }
             ends = heights.runningReduce(Int::plus)
@@ -100,4 +113,13 @@ private fun columnWidths(wide: List<Int>, narrow: List<Int>, room: Int): List<In
         if (upTo(limit).sum() <= room) low = limit else high = limit - 1
     }
     return upTo(low)
+}
+
+/** The widest of [text]'s words, set in [style]. Its smallest intrinsic width won't do: that also breaks at hyphens, where a line may not. */
+private fun TextMeasurer.longestWord(text: AnnotatedString, style: TextStyle): Int {
+    val line = measure(text, style, softWrap = false)
+    return Regex("[^ \\n\\u2009]+").findAll(text).maxOfOrNull { word ->
+        val boxes = word.range.map(line::getBoundingBox)
+        ceil(boxes.maxOf { it.right } - boxes.minOf { it.left }).toInt()
+    } ?: 0
 }

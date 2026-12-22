@@ -30,6 +30,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -41,11 +42,11 @@ class MessageTextTest {
     @get:Rule val compose = createComposeRule()
     private var quoted: ConversationMessage? = null
 
-    private fun show(body: String, html: String? = null) = compose.setContent {
+    private fun show(body: String, html: String? = null, own: Boolean = false) = compose.setContent {
         SlatrixTheme {
             LiveChannelScreen(RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0),
                 ConversationState(listOf(ConversationMessage("m", "\$m", "@mira:example.org", "Mira", body, html, 1_700_000_000_000L,
-                    MessageKind.Text, MessageSendState.Sent, false, "M", 0)), loading = false, hasMore = false, ownUserId = "@me:example.org"),
+                    MessageKind.Text, MessageSendState.Sent, own, "M", 0)), loading = false, hasMore = false, ownUserId = "@me:example.org"),
                 ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}, actions = MessageActions(onQuote = { quoted = it }))
         }
     }
@@ -78,17 +79,51 @@ class MessageTextTest {
         assertNotNull("At its start the table leaves the swipe to the row", quoted)
     }
 
+    private fun hidden() = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))
+        .fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].maxValue()
+
     // capability: message.tables
     @Test fun aTableWrapsItsTextToFitBeforeItScrolls() {
         show("words", "<table><tr><th>Question</th><th>Answer</th></tr><tr><td>When</td>" +
             "<td>On Monday after lunch, if the regression run is done by then and nobody finds a blocker</td></tr></table>")
-        val scroll = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange)).fetchSemanticsNode()
-        assertEquals("All of it fits", 0f, scroll.config[SemanticsProperties.HorizontalScrollAxisRange].maxValue())
+        assertEquals("All of it fits", 0f, hidden())
         val answer = layout("On Monday")
         for (line in 1 until answer.lineCount) {
             assertTrue("Between words", answer.layoutInput.text[answer.getLineEnd(line - 1) - 1].isWhitespace())
         }
         assertEquals("A short column keeps its line", 1, layout("Question").lineCount)
+    }
+
+    // On a small phone with larger text, as many people have it.
+    private fun assertFits(table: String, own: Boolean) {
+        RuntimeEnvironment.setFontScale(1.15f)
+        show("table", table, own)
+        assertEquals("All of it fits", 0f, hidden())
+    }
+
+    // capability: message.tables
+    @Test fun aTableOfWordsAndPillsFits() = assertFits("<table><tr><th>Вопрос</th><th>Решение</th></tr><tr><td>Когда <b>катим</b></td>" +
+        "<td>В понедельник после обеда, если к этому времени закончится регресс и никто не найдёт блокеров</td></tr>" +
+        "<tr><td>Кто дежурит</td><td><code>on-call</code> и <a href=\"https://matrix.to/#/@lena:example.org\">Лена М</a></td></tr></table>", own = true)
+
+    // capability: message.tables
+    @Test fun aWordTooLongForItsColumnBreaksRatherThanMakeTheTableScroll() = assertFits("<table><tr><th>Вопрос</th><th>Решение</th></tr>" +
+        "<tr><td>Кто дежурит</td><td><a href=\"https://matrix.to/#/@k:example.org\">Константин Константинопольский (Platform Infrastructure)</a></td></tr></table>",
+        own = false).also {
+            val name = layout("Константинопольский")
+            val text = name.layoutInput.text
+            val broken = (1 until name.lineCount).map { name.getLineEnd(it - 1) }.filterNot { text[it - 1].isWhitespace() }
+            val word = text.indexOf("Константинопольский").let { it..it + "Константинопольский".length }
+            assertTrue("Only the word that can't fit breaks: ${broken.map { text.substring(0, it) }}", broken.all { it in word })
+        }
+
+    // capability: message.tables
+    @Test fun aTableThatHasToScrollKeepsItsWordsWhole() {
+        RuntimeEnvironment.setFontScale(1.15f)
+        show("table", "<table><tr><th>Регион</th><th>Комментарий</th><th>Ошибки</th></tr>" +
+            "<tr><td>eu-west</td><td>Очередь подросла, но уже падает</td><td>0,02 %</td></tr></table>")
+        assertTrue("Three columns are too wide", hidden() > 0f)
+        assertEquals(1, layout("eu-west").lineCount)
     }
 
     // capability: message.rich-text
