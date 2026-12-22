@@ -258,10 +258,10 @@ struct SignOutWarning: Equatable {
     let message: String
     let action: String
 
-    static let unopenedSession = Self(
+    static let agentSession = Self(
         title: "Sign in again?",
         message:
-            "This agent’s saved session didn’t open. Signing in again clears its unsent messages, and it won’t be able to read older encrypted messages.",
+            "This starts a new session for the agent. Its unsent messages are cleared, and it won’t be able to read older encrypted messages.",
         action: "Sign in again")
 
     static func forExpiredSession(queuedCount: Int, hasFailedSends: Bool, isSoftLogout: Bool) -> Self? {
@@ -1113,12 +1113,6 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     private(set) var canRetryConnection = false
     private(set) var sessionExpired = false
     private(set) var sessionExpiredIsSoftLogout = false
-    var expiredSessionWarning: SignOutWarning? {
-        guard sessionExpired else { return nil }
-        return SignOutWarning.forExpiredSession(
-            queuedCount: queuedSendCount, hasFailedSends: !failedSendRoomIDs.isEmpty,
-            isSoftLogout: sessionExpiredIsSoftLogout)
-    }
     /// Increments each time sync transitions back to `.running`, so views can retry failed reads and gates.
     private(set) var reconnectCount = 0
     private var clientDelegateHandle: TaskHandle?

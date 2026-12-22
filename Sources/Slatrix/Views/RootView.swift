@@ -873,7 +873,7 @@ struct RootView: View {
                     onCancel: logoutRecovery.cancel)
             }
             .modal(isPresented: $logoutConfirmation) {
-                let expiredWarning = matrix.expiredSessionWarning
+                let expiredWarning = expiredWarning
                 ConfirmModal(
                     title: expiredWarning?.title ?? "Sign out of Slatrix?",
                     message: expiredWarning?.message
@@ -3123,12 +3123,19 @@ struct RootView: View {
     private var logoutOwner: LogoutOwner {
         LogoutOwner(sessionID: matrix.notificationSessionID, userID: matrix.user?.id, isPreview: matrix.isPreview)
     }
+    private var expiredWarning: SignOutWarning? {
+        guard matrix.sessionExpired else { return nil }
+        if accounts?.isAgent(matrix) == true { return .agentSession }
+        return SignOutWarning.forExpiredSession(
+            queuedCount: matrix.queuedSendCount, hasFailedSends: !matrix.failedSendRoomIDs.isEmpty,
+            isSoftLogout: matrix.sessionExpiredIsSoftLogout)
+    }
     /// Signing out asks first. The sample workspace has nothing to lose, so leaving it goes straight to sign-in.
     private func signOut() {
         if matrix.isPreview {
             leavePreview()
         } else if matrix.sessionExpired {
-            if matrix.expiredSessionWarning != nil {
+            if expiredWarning != nil {
                 logoutConfirmation = true
             } else {
                 beginLogout()

@@ -25,12 +25,19 @@ import Observation
     /// The open account's window has its own way to sign in again.
     private func needsSignIn(_ service: MatrixService) -> Bool { service.sessionExpired && service !== current }
 
-    /// What signing in again would clear from an agent's session that ended or didn't open.
-    func signInWarning(for agent: SavedAgent) -> SignOutWarning? {
-        guard let service = services.first(where: { $0.credentials.slot == agent.slot }), service.agentStoreID == nil,
-            let saved = try? service.credentials.load(), agent.accepts(saved.userId)
-        else { return nil }
-        return service.sessionExpired ? service.expiredSessionWarning : .unopenedSession
+    /// Whether signing an agent in would clear a session that ended or didn't open.
+    func replacesSession(_ agent: SavedAgent) -> Bool {
+        services.first { $0.credentials.slot == agent.slot }?.agentStoreID == nil
+            && (try? credentials.scoped(to: agent.slot).load()).map { agent.accepts($0.userId) } == true
+    }
+
+    /// The accounts the window can show. An agent whose session didn't open isn't one: the window would ask for its
+    /// password, and only Accounts & Agents has that.
+    var switchable: [MatrixService] {
+        services.filter { service in
+            service.user != nil || service === current
+                || !savedAgents.contains { $0.slot == service.credentials.slot }
+        }
     }
 
     func agent(for service: MatrixService) -> SavedAgent? {

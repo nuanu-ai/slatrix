@@ -122,9 +122,9 @@ struct AccountSettings<CurrentActions: View>: View {
                 }
             }
             .modal(item: $confirming) { agent in
-                let warning = accounts.signInWarning(for: agent)
+                let warning = SignOutWarning.agentSession
                 ConfirmModal(
-                    title: warning?.title ?? "", message: warning?.message ?? "", action: warning?.action ?? "",
+                    title: warning.title, message: warning.message, action: warning.action,
                     onConfirm: {
                         confirming = nil
                         resume(agent)
@@ -246,7 +246,7 @@ struct AccountSettings<CurrentActions: View>: View {
             Spacer()
             DelayedProgress(active: accounts.creatingAgent).frame(width: m.sp16)
             Button(resumeTitle(agent)) {
-                if accounts.signInWarning(for: agent) == nil { resume(agent) } else { confirming = agent }
+                if accounts.replacesSession(agent) { confirming = agent } else { resume(agent) }
             }.buttonStyle(.primary)
         }
     }

@@ -132,7 +132,8 @@ import Testing
         let restarted = Accounts(credentials: credentials, roots: roots)
         await restarted.restore()
         let pending = try #require(restarted.pendingAgents.first)
-        #expect(restarted.signInWarning(for: pending) != nil)
+        #expect(restarted.replacesSession(pending))
+        #expect(restarted.switchable.map(\.user?.id) == ["@owner:localhost"])
         let returned = try #require(try await restarted.resumeAgent(pending.id))
         #expect(returned.user?.id == "@me:localhost")
         #expect(restarted.pendingAgents.isEmpty)
@@ -154,7 +155,7 @@ import Testing
         let agent = try #require(created)
         agent.expireSessionForChecks(isSoftLogout: true)
         let pending = try #require(accounts.pendingAgents.first)
-        #expect(accounts.signInWarning(for: pending) != nil)
+        #expect(accounts.replacesSession(pending))
         #expect(
             accounts.settingsAccounts.contains {
                 if case .pending(let row) = $0.account { return row.id == pending.id }
@@ -231,7 +232,7 @@ import Testing
             StoredSession(
                 accessToken: "other", userId: "@someone:localhost", deviceId: "OTHER", homeserverUrl: server.url,
                 storeID: UUID().uuidString, storeKey: SecureSessionStore.generateStoreKey()))
-        #expect(accounts.signInWarning(for: pending) == nil)
+        #expect(!accounts.replacesSession(pending))
         let next = try await accounts.resumeAgent(pending.id)
         let returned = try #require(next)
         #expect(returned.user?.id == "@me:localhost")
