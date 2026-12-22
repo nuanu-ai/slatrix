@@ -35,6 +35,7 @@ struct ConversationKeysTests {
             message("$mine", from: "@me"),
             message("$deleted", from: "@me") { $0.isRedacted = true },
             message("$image", from: "@me") { $0.kind = "m.image" },
+            message("$spoiler", from: "@me") { $0.formattedBody = "<span data-mx-spoiler>who did it</span>" },
             message("$theirs", from: "@them"),
             message("~sending", from: "@me") { $0.sendState = "sending" },
         ]

@@ -4190,7 +4190,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
     func loadForwardMessage(_ target: MessageActionTarget) async throws -> ForwardMessageReview {
         let (source, mapped) = try actionTimeline(target)
-        if mapped.supportsCaptionEditing { _ = try actionMedia(target) }
+        if mapped.isMedia { _ = try actionMedia(target) }
         do {
             let event = try await source.getEventTimelineItemByEventId(eventId: target.message.eventID)
             _ = try actionTimeline(target)
