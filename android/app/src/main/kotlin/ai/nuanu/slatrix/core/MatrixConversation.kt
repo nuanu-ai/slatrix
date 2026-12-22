@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import android.net.Uri
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
@@ -56,6 +57,7 @@ import org.matrix.rustcomponents.sdk.ReceiptType
 import org.matrix.rustcomponents.sdk.UserReceipt
 import org.matrix.rustcomponents.sdk.RefusedChange
 import org.matrix.rustcomponents.sdk.RefusedChangeKind
+import org.matrix.rustcomponents.sdk.SendHandle
 import org.matrix.rustcomponents.sdk.SendTarget
 import org.matrix.rustcomponents.sdk.Room
 import org.matrix.rustcomponents.sdk.TaskHandle
@@ -220,7 +222,7 @@ fun groupsUnder(previous: ConversationMessage, message: ConversationMessage): Bo
     previous.senderId == message.senderId && abs(message.timestamp - previous.timestamp) < 5 * 60_000L
 
 private const val MAX_BLANK_PAGES = 5
-private const val MAX_TARGET_PAGES = 5
+private const val MAX_TARGET_PAGES = 10
 private const val MAX_INITIAL_THREAD_PAGES = 5
 private const val ROOT_KEY = "thread-root"
 /** Process-wide prefix counter so cached snapshot rows never collide with a newly opened timeline's row keys. */
@@ -291,6 +293,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** Cached snapshot rows from a prior visit, held while the live timeline emits its first batch. */
     cachedRows: List<ConversationRow> = emptyList(),
     private val written: WrittenThreads = WrittenThreads(),
+    private val outbox: Outbox? = null,
+    /** What the account's session sends, which goes on when only its screen closes. */
+    sends: Job? = null,
     private val work: CoroutineDispatcher = Dispatchers.Default) {
     @Volatile private var target = at
     /** The event an unread conversation opened at; it places the New line until the SDK's marker arrives, this visit only. */
@@ -309,20 +314,22 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private val lifetime = SupervisorJob(scope.coroutineContext[Job])
     private val serial = work.limitedParallelism(1)
     private val operations = CoroutineScope(serial + lifetime)
-    /** Picked files and thread replies' copies to the channel still going out: they outlast the conversation, and end with the session's [scope]. */
-    private val outgoing = SupervisorJob(scope.coroutineContext[Job])
+    /** Picked files and thread replies' copies to the channel still going out: they outlast the conversation, and end with the account's session. */
+    private val outgoing = SupervisorJob(sends ?: scope.coroutineContext[Job])
     private val sending = CoroutineScope(serial + outgoing)
     /** Takes picked files while the conversation's own timeline is still opening, or when it can't open. */
     private var fileTimeline: Timeline? = null
     private val fileLock = Mutex()
     private val ownUserId = room.ownUserId()
+    private val copies = outbox?.copies ?: ChannelCopies()
     private val mutableState = MutableStateFlow(
         opening(this.root, openedWith = openedWith, cachedRows = cachedRows, ownUserId = ownUserId, listedRoot = listedRoot)
             .copy(startsAtUnread = resume)
     )
     val state: StateFlow<ConversationState> = mutableState.asStateFlow()
     private val ready = CompletableDeferred<Unit>()
-    private val updates = Channel<Update>(Channel.UNLIMITED)
+    /** One that is never read, as the conversation ended, still answers whoever waits for it. */
+    private val updates = Channel<Update>(Channel.UNLIMITED) { (it as? Update.CaughtUp)?.done?.complete(Unit) }
     private val pageLock = Mutex()
     private val sendLock = Mutex()
     private val readLock = Mutex()
@@ -337,6 +344,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** A timeline that replaces [shown] once it holds [pendingAnchor], or with none at its first update. */
     @Volatile private var pending: Source? = null
     private var pendingAnchor: String? = null
+    /** The message [pending] was opened for by a jump, which lights up as it takes over. */
+    private var goingTo: String? = null
+    @Volatile private var finding: Job? = null
     /** Whether this conversation can stay warm in cache: live, healthy, and without an in-flight target jump. */
     internal val canKeep: Boolean
         get() = !mutableState.value.focused && !mutableState.value.seekingTarget &&
@@ -498,7 +508,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 val (source, batch) = update as Update.Batch
                 if (source !== shown && source !== pending) continue
                 // asEvent blocks on the SDK, so a batch is mapped off the main thread.
-                val (rows, unread) = withContext(Dispatchers.Default) {
+                val (rows, unread) = withContext(work) {
                     quietly { room.isDirect() }?.let { direct ->
                         if (direct != lastSdkDirect) {
                             lastSdkDirect = direct
@@ -508,6 +518,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     batch.forEach { source.apply(it) }
                     source.rows() to source.unread().takeIf { threadRoot == null }
                 }
+                // A jump given up meanwhile closed its timeline.
+                if (source !== shown && source !== pending) continue
                 var swapped = false
                 if (source === pending) {
                     if (pendingAnchor != null && !source.holdsAnchor(pendingAnchor)) continue
@@ -534,8 +546,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         pending = null
                     }
                 }
-                // The live rows wait while the timeline around the message loads, so they never flash.
-                if (pending?.focused == true) continue
+                // Opening at a message, the live rows wait while the timeline around it loads, so they never flash.
+                if (pending?.focused == true && goingTo == null) continue
+                val arrivedAt = goingTo.takeIf { swapped }
                 // A cleared or reset timeline starts over from the live end.
                 val reset = batch.any { it is TimelineDiff.Clear || it is TimelineDiff.Reset }
                 val first = rows.firstOrNull { it is ConversationMessage || it is SystemNotice }?.id
@@ -573,7 +586,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         rows = publishedRows, loading = stillSeeking && this@MatrixConversation.root == null,
                         preview = inPreview,
                         hasMore = it.hasMore || reset || swapped,
-                        focused = source.focused, highlight = foundHighlight, firstUnread = unread,
+                        focused = source.focused, highlight = arrivedAt ?: foundHighlight, firstUnread = unread,
+                        jump = if (arrivedAt == null) it.jump else it.jump + 1, landed = it.landed && arrivedAt == null,
+                        startsAtUnread = it.startsAtUnread && arrivedAt == null,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
                         seekingTarget = stillSeeking,
                         unreadThreadRoots = unreadThreadRoots,
@@ -605,7 +620,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         } finally {
             stopped = true
             ready.completeExceptionally(CancellationException())
-            updates.close()
+            updates.cancel()
         }
     }
 
@@ -679,7 +694,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         }
 
     fun loadOlder(): Job = operations.launch {
-            if (!pageLock.tryLock()) return@launch
+            if (!afterJump() || !pageLock.tryLock()) return@launch
             try {
                 caughtUp()
                 if (!mutableState.value.hasMore || blankPages >= MAX_BLANK_PAGES) return@launch
@@ -786,7 +801,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     fun loadNewer(anchor: String?) {
         operations.launch {
-            if (!pageLock.tryLock()) return@launch
+            if (!afterJump() || !pageLock.tryLock()) return@launch
             try {
                 val focused = shown?.takeIf { it.focused } ?: return@launch
                 if (pending != null) return@launch
@@ -820,6 +835,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** Takes a conversation opened at an older message to its newest, live, as Slack's jump to recent messages does. */
     fun showNewest() {
+        stay()
         operations.launch {
             pageLock.withLock {
                 try {
@@ -858,14 +874,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** Waits until every update already sent has been applied, so [pending] says whether the live timeline took over. */
     private suspend fun caughtUp() {
-        if (!updating.isActive) return
         val done = CompletableDeferred<Unit>()
-        val guard = updating.invokeOnCompletion { done.complete(Unit) }
-        try {
-            if (updates.trySend(Update.CaughtUp(done)).isSuccess) done.await()
-        } finally {
-            guard.dispose()
-        }
+        if (updates.trySend(Update.CaughtUp(done)).isSuccess) done.await()
     }
 
     /**
@@ -940,6 +950,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     suspend fun send(message: ComposerMessage): Boolean {
         if (!lifetime.isActive || message.body.isBlank()) return false
+        if (message.target !is ComposerTarget.Edit) stay()
         val task = operations.async {
             if (!sendLock.tryLock()) return@async false
             try {
@@ -950,15 +961,17 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 val echo = if (message.alsoToChannel && threadRoot != null && message.target !is ComposerTarget.Edit) {
                     SentEcho.watch(room)
                 } else null
+                var transaction: String? = null
+                fun follow(handle: SendHandle) { if (echo != null) echo.follow(handle.transactionId().also { transaction = it }) }
                 try {
                     content.use { raw ->
                         raw.withMentions(Mentions(message.mentions, message.mentionsRoom)).use { outgoing ->
                             when (val target = message.target) {
                                 is ComposerTarget.Reply ->
-                                    timeline.sendReply(outgoing, target.eventId).use { echo?.follow(it.transactionId()) }
+                                    timeline.sendReply(outgoing, target.eventId).use(::follow)
                                 is ComposerTarget.Edit ->
                                     timeline.edit(EventOrTransactionId.EventId(target.eventId), EditedContent.RoomMessage(outgoing))
-                                null -> timeline.send(outgoing).use { echo?.follow(it.transactionId()) }
+                                null -> timeline.send(outgoing).use(::follow)
                             }
                         }
                     }
@@ -966,7 +979,15 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     echo?.cancel()
                     throw failure
                 }
-                echo?.let { copyToChannel(message, it) }
+                transaction?.let { id ->
+                    val copy = OwedCopy(room.id(), id)
+                    quietly { copies.owe(ownUserId, copy) }
+                    sending.launch {
+                        if (!copies.send(ownUserId, copy, room, echo, message) && lifetime.isActive) operations.launch {
+                            announce("Your reply is in the thread, but it couldn’t also be sent to the conversation.")
+                        }
+                    }
+                }
                 currentCoroutineContext().ensureActive()
                 // Posting reads the conversation, as in Slack, even one marked unread on this visit; an edit isn't a post.
                 if (message.target !is ComposerTarget.Edit) {
@@ -1008,25 +1029,6 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     fun sendShown() = mutableState.update { it.copy(sendToShow = false) }
 
     fun landed() = mutableState.update { it.copy(landed = true) }
-
-    /**
-     * The channel's copy of a thread reply, sent once the reply has an event ID to quote. The send queue only takes
-     * replies that stay in the replied-to event's thread, so the copy goes out directly.
-     */
-    private fun copyToChannel(message: ComposerMessage, echo: SentEcho) {
-        sending.launch {
-            try {
-                val reply = echo.sent.await() ?: return@launch
-                room.sendRaw("m.room.message", ChannelCopy.content(message, reply))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (lifetime.isActive) operations.launch { announce("Your reply is in the thread, but it couldn’t also be sent to the conversation.") }
-            } finally {
-                echo.cancel()
-            }
-        }
-    }
 
     /** Resumes the original send rather than sending again, so a message never goes out twice. */
     fun retrySend(message: ConversationMessage) = unsent(message) { timeline, id ->
@@ -1075,41 +1077,44 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         }
     }
 
-    /** Prepares and sends each in turn, so they arrive in the order picked, even once the conversation has closed. */
-    fun sendAttachments(attachments: List<suspend () -> OutgoingAttachment>) {
+    /** Sends the files picked with the system's pickers; the outbox keeps them until the send queue has them. */
+    fun attach(uris: List<Uri>) {
+        val outbox = outbox ?: return
+        stay()
         sending.launch {
-            for (prepare in attachments) {
-                val sent = quietly {
-                    val attachment = prepare()
-                    try {
-                        val params = UploadParameters(UploadSource.File(attachment.path), null, null, null, null,
-                            threadRoot?.let(::threadRelation))
-                        val size = attachment.size.toULong()
-                        val kind = if (attachment.mimeType.startsWith("video/")) VideoUpload.kind(attachment)
-                        else if (attachment.mimeType.startsWith("audio/")) {
-                            AttachmentKind.Audio(
-                                AudioInfo(attachment.durationMillis?.let(java.time.Duration::ofMillis), size, attachment.mimeType)
-                            )
-                        }
-                        else if (attachment.width != null && attachment.height != null) {
-                            val thumb = attachment.poster
-                            val thumbInfo = thumb?.let {
-                                ThumbnailInfo(it.height.toULong(), it.width.toULong(), "image/jpeg", it.size.toULong())
-                            }
-                            AttachmentKind.Image(
-                                ImageInfo(attachment.height.toULong(), attachment.width.toULong(), attachment.mimeType, size,
-                                    thumbInfo, null, null, if (attachment.animated) true else null),
-                                thumb?.let { UploadSource.File(it.path) })
-                        }
-                        else AttachmentKind.File(FileInfo(attachment.mimeType, size, null, null))
-                        timelineForFiles().sendAttachment(params, kind).use { it.join() }
-                    } finally {
-                        java.io.File(attachment.path).parentFile?.deleteRecursively()
-                    }
+            val picks = quietly { outbox.pick(ownUserId, room.id(), threadRoot, uris) } ?: return@launch announce("Couldn’t send this file.")
+            queueInTurn(picks.map { pick -> {
+                try { outbox.prepare(pick) } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    // Said here and now, so it doesn't go later.
+                    pick.folder.deleteRecursively()
+                    throw failure
                 }
-                if (!lifetime.isActive) continue
-                if (sent == null) announce("Couldn’t send this file.") else showSend()
+            } })
+        }
+    }
+
+    /** Prepares and sends each in turn, so they arrive in the order picked, even once the conversation has closed. */
+    internal fun sendAttachments(attachments: List<suspend () -> OutgoingAttachment>) {
+        stay()
+        sending.launch { queueInTurn(attachments) }
+    }
+
+    private suspend fun queueInTurn(attachments: List<suspend () -> OutgoingAttachment>) =
+        if (outbox == null) queueFiles(attachments) else outbox.inTurn(room.id()) { queueFiles(attachments) }
+
+    private suspend fun queueFiles(attachments: List<suspend () -> OutgoingAttachment>) {
+        for (prepare in attachments) {
+            val sent = quietly {
+                val attachment = prepare()
+                val queued = runCatching { timelineForFiles().queue(attachment, threadRoot) }
+                // A session that ended first leaves the file for when it is back.
+                if (queued.exceptionOrNull() !is CancellationException) java.io.File(attachment.path).parentFile?.deleteRecursively()
+                queued.getOrThrow()
             }
+            if (!lifetime.isActive) continue
+            if (sent == null) announce("Couldn’t send this file.") else showSend()
         }
     }
 
@@ -1244,6 +1249,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     /** Clears per-visit jump/unread state when parking a conversation in cache so Frame 1 of reuse never flashes it. */
     internal fun clearVisit() {
+        stay()
         target = null
         forgetAnchor()
         visitCleared = true
@@ -1317,6 +1323,69 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             }
         }
         return matched
+    }
+
+    /**
+     * Takes the open conversation to [eventId], highlighted: where it is when the rows hold it, else once what is around
+     * it has loaded, and until then what is on screen stays. False when nothing is loaded yet to stay on.
+     */
+    fun goTo(eventId: String): Boolean {
+        stay()
+        if (show(eventId)) return true
+        val state = mutableState.value
+        if (stopped || view != ConversationView.Timeline || state.loading || state.preview || state.failed || state.seekingTarget) return false
+        finding = operations.launch {
+            val found = try {
+                pageLock.withLock { if (threadRoot == null) goAround(eventId) else findReply(eventId) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                false
+            }
+            // On its own, so the next jump doesn't leave the notice up.
+            if (!found) operations.launch { announce("Couldn’t open this message.") }
+        }
+        return true
+    }
+
+    /** Gives up a jump still loading: whatever the reader did last is where they go. */
+    fun stay() { finding?.cancel() }
+
+    /** Waits out a jump still loading. False when it went elsewhere, where a page asked for here isn't wanted. */
+    private suspend fun afterJump(): Boolean {
+        val here = shown
+        while (true) (finding?.takeUnless { it.isCompleted } ?: return shown === here).join()
+    }
+
+    /** Swaps in the timeline around [eventId] once it holds it. */
+    private suspend fun goAround(eventId: String): Boolean {
+        var next: Source? = null
+        try {
+            open(TimelineFocus.Event(eventId, 30u, TimelineEventFocusThreadMode.Automatic(true))) {
+                next = it
+                pending = it
+                pendingAnchor = eventId
+                goingTo = eventId
+            }
+            caughtUp()
+            return pending !== next
+        } finally {
+            goingTo = null
+            next?.takeIf { pending === it }?.let { pending = null; it.close() }
+        }
+    }
+
+    /** Loads a thread's older replies until [eventId] is among them. */
+    private suspend fun findReply(eventId: String): Boolean {
+        var pages = 0
+        while (shown?.holds(eventId) != true && mutableState.value.hasMore && pages++ < MAX_TARGET_PAGES) {
+            val endReached = timeline().paginateBackwards(50u)
+            currentCoroutineContext().ensureActive()
+            mutableState.update { it.copy(hasMore = !endReached).counted() }
+            caughtUp()
+        }
+        return show(eventId)
     }
 
     suspend fun markUnread(): Boolean {
@@ -1713,7 +1782,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** What the SDK holds for the reply once its request ended, read in the update loop, between batches. */
     private suspend fun Source.asked(replyId: String, attempt: Int) {
         asking.remove(replyId)
-        val details = withContext(Dispatchers.Default) {
+        val details = withContext(work) {
             quietly { timeline.getEventTimelineItemByEventId(replyId) }?.let { (it.content as? TimelineItemContent.MsgLike)?.content?.inReplyTo?.event() }
         }
         when {
@@ -1773,7 +1842,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             },
             replyTo = content.inReplyTo?.let { replyPreview(it, eventId) },
             repliedToThread = content.threadRoot == null && content.inReplyTo?.let { quotesOwnWords(event.sender, content.kind, it) } == true,
-        ).also { it.runs }
+        ).also { it.runs; it.attachment?.blur }
     }
 }
 
@@ -1817,7 +1886,8 @@ private fun shown(kind: MsgLikeKind): Shown = when (kind) {
             is MessageType.Image -> type.content.run { attached(caption ?: filename, html(formattedCaption), MessageAttachment(
                 MessageAttachment.Kind.Image, filename, info?.mimetype, info?.size?.long, info?.width?.int, info?.height?.int,
                 source, info?.thumbnailSource, info?.thumbnailInfo?.size?.long,
-                animated = info?.isAnimated == true || info?.mimetype?.equals("image/gif", ignoreCase = true) == true)) }
+                animated = info?.isAnimated == true || info?.mimetype?.equals("image/gif", ignoreCase = true) == true,
+                blurhash = info?.blurhash)) }
             is MessageType.Video -> type.content.run { attached(caption ?: filename, html(formattedCaption), MessageAttachment(
                 MessageAttachment.Kind.Video, filename, info?.mimetype, info?.size?.long, info?.width?.int, info?.height?.int,
                 source, info?.thumbnailSource, info?.thumbnailInfo?.size?.long, info?.duration?.toMillis())) }
@@ -1853,3 +1923,28 @@ private fun attached(text: String, html: String?, attachment: MessageAttachment)
 
 private val ULong.long get() = coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
 private val ULong.int get() = coerceAtMost(Int.MAX_VALUE.toULong()).toInt()
+
+/** Hands [attachment] to the room's send queue, which keeps a copy of its own. */
+internal suspend fun Timeline.queue(attachment: OutgoingAttachment, threadRoot: String?) {
+    val params = UploadParameters(UploadSource.File(attachment.path), null, null, null, null,
+        threadRoot?.let(::threadRelation))
+    val size = attachment.size.toULong()
+    val kind = if (attachment.mimeType.startsWith("video/")) VideoUpload.kind(attachment)
+    else if (attachment.mimeType.startsWith("audio/")) {
+        AttachmentKind.Audio(
+            AudioInfo(attachment.durationMillis?.let(java.time.Duration::ofMillis), size, attachment.mimeType)
+        )
+    }
+    else if (attachment.width != null && attachment.height != null) {
+        val thumb = attachment.poster
+        val thumbInfo = thumb?.let {
+            ThumbnailInfo(it.height.toULong(), it.width.toULong(), "image/jpeg", it.size.toULong())
+        }
+        AttachmentKind.Image(
+            ImageInfo(attachment.height.toULong(), attachment.width.toULong(), attachment.mimeType, size,
+                thumbInfo, null, null, if (attachment.animated) true else null),
+            thumb?.let { UploadSource.File(it.path) })
+    }
+    else AttachmentKind.File(FileInfo(attachment.mimeType, size, null, null))
+    sendAttachment(params, kind).use { it.join() }
+}

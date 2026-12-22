@@ -62,7 +62,8 @@ private const val SNAPSHOT_ROWS = 30
 private const val THREAD_ROOT_KEY = "thread-root"
 
 class MatrixWorkspace(private val scope: CoroutineScope, private val client: Client,
-    private val work: CoroutineDispatcher = Dispatchers.Default, val written: WrittenThreads = WrittenThreads()) {
+    private val work: CoroutineDispatcher = Dispatchers.Default, val written: WrittenThreads = WrittenThreads(),
+    private val drafts: CarriedDrafts? = null, private val outbox: Outbox? = null) {
     /** Read once a conversation needs it; the thread workspace shares the main one's. */
     val emojiHistory by lazy { EmojiHistory(scope, client, work) }
     private val mutableSelected = MutableStateFlow<OpenChannel?>(null)
@@ -70,6 +71,7 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
     private val requests = Channel<Pair<Long, OpenChannel?>>(Channel.CONFLATED)
     private val generation = AtomicLong()
     /** Conversations run here, so what they do after closing, such as a thread reply's copy, ends with the workspace. */
+    private val sends = outbox?.session(client)
     private val sessionJob = SupervisorJob(scope.coroutineContext[Job])
     private val session = CoroutineScope(scope.coroutineContext + sessionJob)
     private var conversationRoom: Room? = null
@@ -132,9 +134,9 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                     val timeline = kept?.first?.also { it.revisit(requested.root, requested.openedWith, requested.listedRoot) }
                         ?: MatrixConversation(session, checkNotNull(conversationRoom),
                             requested.threadRoot, requested.at, requested.root, requested.resume, openedWith = requested.openedWith,
-                            listedRoot = requested.listedRoot, cachedRows = seeded.cachedRows, written = written, work = work)
+                            listedRoot = requested.listedRoot, cachedRows = seeded.cachedRows, written = written, outbox = outbox, sends = sends, work = work)
                     conversation = timeline
-                    composer = MatrixComposer(scope, checkNotNull(composerRoom), requested.threadRoot, work, timeline::send)
+                    composer = MatrixComposer(scope, checkNotNull(composerRoom), requested.threadRoot, work, drafts, timeline::send)
                     if (generation.get() == token) {
                         current = requested.copy(conversation = timeline, composer = composer,
                             // Matrix typing is room-wide, so a thread keeps out of it, as on the Mac.
@@ -257,7 +259,7 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                     runCatching { room.close() }
                     continue
                 }
-                val timeline = MatrixConversation(session, room, written = written, work = work)
+                val timeline = MatrixConversation(session, room, written = written, outbox = outbox, sends = sends, work = work)
                 val entry = roomId to (timeline to room)
                 warming = entry
                 var promoted = false
@@ -297,12 +299,12 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
             warmJob = null
             warmTargets = emptyList()
         }
-        // A jump to a message the open channel shows stays in it, as on the Mac, once nothing else is on its way; the
+        // A jump within the open channel or thread stays in it, as on the Mac, once nothing else is on its way; the
         // worker runs on this thread too, so what it published can't change underneath.
         val here = current
         if (requested?.at != null && !requested.resume && here != null &&
             mutableSelected.value === here && here.threadRoot == requested.threadRoot && here.room.id == requested.room.id &&
-            here.conversation?.show(requested.at) == true) return
+            here.conversation?.goTo(requested.at) == true) return
         val token = generation.incrementAndGet()
         // Shown at once, with any kept timeline already attached so warm channels and threads never flash blank.
         mutableSelected.value = requested?.let(::attachKept)

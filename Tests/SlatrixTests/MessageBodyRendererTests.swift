@@ -369,18 +369,23 @@ struct MessageBodyRendererTests {
         #expect(runs.allSatisfy { $0.link == nil || $0.link?.host == "evil.example" })
     }
 
+    struct LargeEmojiSpec: Decodable {
+        struct Case: Decodable, CustomTestStringConvertible {
+            var name: String
+            var body: String
+            var html: String?
+            var large: Bool
+            var testDescription: String { name }
+        }
+        var cases: [Case]
+    }
+
+    // capability: message.large-emoji
     @Test(
-        "A message of only emoji, up to 23 of them, shows them large, as Slack does",
-        arguments: [
-            ("🎉", nil, true), ("👍🔥🚀", nil, true), (" 👍 🔥\n🚀 ", nil, true), ("❤️", nil, true),
-            ("👨‍👩‍👧", nil, true), ("🇷🇺", nil, true), ("👍🏽", nil, true), ("🎉", "<p>🎉</p>", true),
-            (String(repeating: "🔥", count: 23), nil, true), (String(repeating: "🔥", count: 24), nil, false),
-            ("ок", nil, false), ("🔥 nice", nil, false), ("1", nil, false), ("#", nil, false), ("", nil, false),
-            ("🎉", "<code>🎉</code>", false), ("🎉", "<a href=\"https://example.org\">🎉</a>", false),
-            ("🎉", "<h1>🎉</h1>", false), ("🎉", "<blockquote>🎉</blockquote>", false),
-        ] as [(String, String?, Bool)])
-    func jumbomoji(body: String, html: String?, large: Bool) {
-        #expect(render(html, body: body).isJumbomoji == large)
+        "A message of only emoji shows them large as spec/large-emoji.json says",
+        arguments: try SharedSpec.decode("spec/large-emoji.json", as: LargeEmojiSpec.self).cases)
+    func jumbomoji(spec: LargeEmojiSpec.Case) {
+        #expect(render(spec.html, body: spec.body).isJumbomoji == spec.large)
     }
 
     @Test("Fenced code blocks preserve sanitized Matrix HTML language classes and drop unsafe ones")

@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -76,16 +77,31 @@ fun SignInMethodsScreen(
     options: SignInOptions, connecting: Boolean, error: String?,
     onSignIn: (String, String) -> Unit, onBrowser: () -> Unit, onBack: () -> Unit,
 ) {
-    var username by rememberSaveable(options.homeserver) { mutableStateOf("") }
+    val returning = options.returning
+    var username by rememberSaveable(options.homeserver, returning?.userId) { mutableStateOf(returning?.userId.orEmpty()) }
+    // Asked before a sign-in that leaves the old device, and what waits on it, behind.
+    var confirming by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun confirmed(keepsDevice: Boolean, signIn: () -> Unit) {
+        if (returning != null && returning.unsent > 0 && (returning.deviceGone || !keepsDevice)) confirming = signIn else signIn()
+    }
     // Passwords must never enter the Activity's saved-state bundle.
     var password by remember(options.homeserver) { mutableStateOf("") }
     val focus = LocalFocusManager.current
     val complete = username.isNotBlank() && password.isNotEmpty()
-    val submit = { if (complete && !connecting) { focus.clearFocus(); onSignIn(username, password) } }
-    AccountLayout("Sign in", options.homeserver, error, onBack) {
+    val submit = { if (complete && !connecting) { focus.clearFocus(); confirmed(keepsDevice = true) { onSignIn(username, password) } } }
+    val browser = { confirmed(keepsDevice = options.oauth, onBrowser) }
+    confirming?.let { signIn ->
+        val messages = if (returning?.unsent == 1) "1 unsent message that hasn’t" else "${returning?.unsent} unsent messages that haven’t"
+        AlertDialog(onDismissRequest = { confirming = null },
+            title = { Text("Sign in again?") },
+            text = { Text("Signing in again clears $messages reached the server. Copy anything you want to keep first.") },
+            confirmButton = { TextButton(onClick = { confirming = null; signIn() }) { Text("Sign in again") } },
+            dismissButton = { TextButton(onClick = { confirming = null }) { Text("Cancel") } })
+    }
+    AccountLayout(if (returning != null) "Sign in again" else "Sign in", options.homeserver, error, onBack) {
         if (options.password && !options.oauth) {
             OutlinedTextField(username, { username = it }, label = { Text("Username") },
-                singleLine = true, enabled = !connecting,
+                singleLine = true, enabled = !connecting && returning == null,
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
                 keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Down) }),
                 modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Username })
@@ -95,10 +111,10 @@ fun SignInMethodsScreen(
                 keyboardActions = KeyboardActions(onDone = { submit() }),
                 modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Password })
             AccountAction("Sign in", complete && !connecting, submit)
-            if (options.sso) OutlinedButton(onClick = onBrowser, enabled = !connecting,
+            if (options.sso) OutlinedButton(onClick = browser, enabled = !connecting,
                 shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) { Text("Continue in browser") }
         } else if (options.oauth || options.sso) {
-            AccountAction("Continue in browser", !connecting, onBrowser)
+            AccountAction("Continue in browser", !connecting, browser)
         }
         ConnectionIndicator(connecting, onBack)
     }
@@ -112,10 +128,12 @@ fun BrowserSignInScreen(provider: String, error: String?, onOpen: () -> Unit, on
 }
 
 @Composable
-fun RestoreSessionScreen(connecting: Boolean, error: String?, onRetry: () -> Unit, onSignInAgain: () -> Unit) {
+fun RestoreSessionScreen(connecting: Boolean, error: String?, onRetry: () -> Unit, onSignOut: () -> Unit) {
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    if (confirming) SignOutQuestion(null, { confirming = false }, onSignOut)
     AccountLayout("Restore your session", error = error) {
         AccountAction("Try again", !connecting, onRetry)
-        TextButton(onClick = onSignInAgain, enabled = !connecting, shape = MaterialTheme.shapes.small) { Text("Sign in again") }
+        TextButton(onClick = { confirming = true }, enabled = !connecting, shape = MaterialTheme.shapes.small) { Text("Sign out") }
         ConnectionIndicator(connecting, null)
     }
 }

@@ -1,0 +1,146 @@
+{
+  "about": "Which messages show together as one grid of pictures: pictures without a caption or a quote, sent one after another by the same person, each less than five minutes before or after the one above, as in message-grouping.json. Anything the conversation shows between two of them parts them. What arrives later on a picture, such as a reaction, a reader or a thread reply, never does, so a grid doesn't come apart while someone looks at it. Each message gives its sender and the seconds since the first message. kind is picture when left out, or text, video, file, sticker or deleted; state is sent, or sending or failed; above is what shows over the message: day for a day divider, unread for the New line, notice for a membership change; caption, reply, reactions, readers and replies say what it carries. grids lists each grid's messages by their place in the list.",
+  "cases": [
+    {
+      "name": "Pictures sent one after another show as one grid",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5 }, { "sender": "@alice", "second": 9 }
+      ],
+      "grids": [[0, 1, 2]]
+    },
+    {
+      "name": "One picture is a picture, not a grid",
+      "messages": [{ "sender": "@alice", "second": 0 }],
+      "grids": []
+    },
+    {
+      "name": "Just under five minutes still joins",
+      "messages": [{ "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 299 }],
+      "grids": [[0, 1]]
+    },
+    {
+      "name": "Five minutes apart stands apart",
+      "messages": [{ "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 300 }],
+      "grids": []
+    },
+    {
+      "name": "The window runs from the picture above, not from the grid's first",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 240 },
+        { "sender": "@alice", "second": 480 }
+      ],
+      "grids": [[0, 1, 2]]
+    },
+    {
+      "name": "Stamped a little before the picture above still joins",
+      "messages": [{ "sender": "@alice", "second": 20 }, { "sender": "@alice", "second": 0 }],
+      "grids": [[0, 1]]
+    },
+    {
+      "name": "Another person's picture stands apart",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@bob", "second": 5 }, { "sender": "@bob", "second": 9 }
+      ],
+      "grids": [[1, 2]]
+    },
+    {
+      "name": "Text between two pictures parts them",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5 },
+        { "sender": "@alice", "second": 9, "kind": "text" }, { "sender": "@alice", "second": 12 },
+        { "sender": "@alice", "second": 15 }
+      ],
+      "grids": [[0, 1], [3, 4]]
+    },
+    {
+      "name": "A video, a file or a sticker is no picture",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5, "kind": "video" },
+        { "sender": "@alice", "second": 9 }, { "sender": "@alice", "second": 12, "kind": "file" },
+        { "sender": "@alice", "second": 15 }, { "sender": "@alice", "second": 18, "kind": "sticker" },
+        { "sender": "@alice", "second": 20 }
+      ],
+      "grids": []
+    },
+    {
+      "name": "A picture with a caption stands apart",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5, "caption": true },
+        { "sender": "@alice", "second": 9 }, { "sender": "@alice", "second": 12 }
+      ],
+      "grids": [[2, 3]]
+    },
+    {
+      "name": "A picture that replies to a message stands apart, and the next ones don't join it",
+      "messages": [
+        { "sender": "@alice", "second": 0, "reply": true }, { "sender": "@alice", "second": 5 },
+        { "sender": "@alice", "second": 9 }
+      ],
+      "grids": [[1, 2]]
+    },
+    {
+      "name": "A deleted picture leaves its grid",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5, "kind": "deleted" },
+        { "sender": "@alice", "second": 9 }, { "sender": "@alice", "second": 12 }
+      ],
+      "grids": [[2, 3]]
+    },
+    {
+      "name": "A picture that failed to send stands apart, where it can be retried",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5 },
+        { "sender": "@alice", "second": 9, "state": "failed" }
+      ],
+      "grids": [[0, 1]]
+    },
+    {
+      "name": "A picture still sending takes its place at once",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5, "state": "sending" },
+        { "sender": "@alice", "second": 9, "state": "sending" }
+      ],
+      "grids": [[0, 1, 2]]
+    },
+    {
+      "name": "Reactions, readers and thread replies on one picture leave the grid whole",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5, "reactions": 2, "readers": 3 },
+        { "sender": "@alice", "second": 9, "replies": 4 }, { "sender": "@alice", "second": 12 }
+      ],
+      "grids": [[0, 1, 2, 3]]
+    },
+    {
+      "name": "A new day starts a new grid",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5 },
+        { "sender": "@alice", "second": 9, "above": "day" }, { "sender": "@alice", "second": 12 }
+      ],
+      "grids": [[0, 1], [2, 3]]
+    },
+    {
+      "name": "The New line starts a new grid",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5 },
+        { "sender": "@alice", "second": 9, "above": "unread" }, { "sender": "@alice", "second": 12 }
+      ],
+      "grids": [[0, 1], [2, 3]]
+    },
+    {
+      "name": "A notice between two pictures parts them",
+      "messages": [{ "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5, "above": "notice" }],
+      "grids": []
+    },
+    {
+      "name": "A grid has no largest size",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 1 }, { "sender": "@alice", "second": 2 },
+        { "sender": "@alice", "second": 3 }, { "sender": "@alice", "second": 4 }, { "sender": "@alice", "second": 5 },
+        { "sender": "@alice", "second": 6 }, { "sender": "@alice", "second": 7 }, { "sender": "@alice", "second": 8 },
+        { "sender": "@alice", "second": 9 }, { "sender": "@alice", "second": 10 },
+        { "sender": "@alice", "second": 11 }
+      ],
+      "grids": [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]]
+    }
+  ]
+}

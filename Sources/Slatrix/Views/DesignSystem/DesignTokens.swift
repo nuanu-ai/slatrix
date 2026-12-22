@@ -68,10 +68,14 @@ struct Metrics: Equatable {
     /// Monospace font optically balanced with reading prose (~12.5 pt at 14 pt reading size).
     var codeFont: Font { .system(size: max(10, size(.reading) * 0.89), weight: .regular, design: .monospaced) }
     func lineHeight(_ role: TextRole) -> CGFloat { role.lineHeight * zoom }
+    /// A line of the role's text on its own, without the spacing that follows it in a paragraph.
+    func naturalLine(_ role: TextRole) -> CGFloat {
+        let font = nsFont(role)
+        return (font.ascender - font.descender + font.leading).rounded(.up)
+    }
     /// The gap SwiftUI adds between wrapped lines, so they sit at the role's line height.
     func lineSpacing(_ role: TextRole) -> CGFloat {
-        let font = nsFont(role)
-        return max(0, lineHeight(role) - (font.ascender - font.descender + font.leading).rounded(.up))
+        max(0, lineHeight(role) - naturalLine(role))
     }
 
     // 4-pt spacing scale (2 is the hairline half-step).

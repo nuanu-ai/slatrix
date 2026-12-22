@@ -1,7 +1,12 @@
 import Foundation
 
 struct AgentForm: Codable {
-    var homeserver, username, displayName, alias: String
+    var homeserver, username, displayName: String
+
+    var validUsername: Bool {
+        (username.first?.isLetter == true || username.first?.isNumber == true)
+            && username.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || "-._".contains($0)) }
+    }
 
     @MainActor func server() throws -> URL {
         let address = try MatrixService.validatedHomeserver(homeserver)
@@ -28,7 +33,7 @@ struct SavedAgent: Codable, Identifiable {
     }
 
     var approvalRequest: String {
-        "Please approve \(registrationAddress) and invite it to the workspace."
+        "Please approve \(registrationAddress)."
     }
 
     func accepts(_ id: String) -> Bool {

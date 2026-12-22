@@ -3,7 +3,9 @@ import AppKit
 /// A window far off every screen, so hosted tests never flash on the screen of whoever runs them. Borderless unless
 /// `styleMask` asks for the title bar and its window buttons. With `key`, it says it is the key window, as the app's
 /// front window would, though the test process never becomes the active app.
-func offscreenWindow(_ size: NSSize, styleMask: NSWindow.StyleMask = .borderless, key: Bool = false) -> NSWindow {
+func offscreenWindow(_ size: NSSize, styleMask: NSWindow.StyleMask = .borderless, key: Bool = false)
+    -> OffscreenWindow
+{
     let window = OffscreenWindow(
         contentRect: NSRect(origin: OffscreenWindow.origin, size: size), styleMask: styleMask, backing: .buffered,
         defer: false)
@@ -15,10 +17,13 @@ func offscreenWindow(_ size: NSSize, styleMask: NSWindow.StyleMask = .borderless
 }
 
 /// Borderless windows refuse key status by default, and focus and key events need it.
-private final class OffscreenWindow: NSWindow {
-    static let origin = NSPoint(x: -20_000, y: -20_000)
+final class OffscreenWindow: NSWindow {
+    fileprivate static let origin = NSPoint(x: -20_000, y: -20_000)
 
-    var isKey = false
+    fileprivate(set) var isKey = false
+    /// Where the pointer is for a view that asks instead of waiting for an event; the real one when nil.
+    var pointer: NSPoint?
+    override var mouseLocationOutsideOfEventStream: NSPoint { pointer ?? super.mouseLocationOutsideOfEventStream }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }

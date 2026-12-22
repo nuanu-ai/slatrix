@@ -3,6 +3,8 @@ import Observation
 
 @MainActor @Observable final class Accounts {
     private var grants: [String: AgentAccess] = [:]
+    /// Permissions being set, by the account's store and the channel. Bringing an agent into a channel takes a while.
+    private(set) var changing: [String: [String: AgentPermission]] = [:]
     private(set) var restored = false
     private let credentials: SecureSessionStore
     private let roots: [URL]
@@ -106,9 +108,7 @@ import Observation
     func createAgent(_ form: AgentForm) async throws -> MatrixService? {
         guard !creatingAgent, !current.isPreview, current.user != nil else { throw MatrixServiceError.signedOut }
         let server = try form.server()
-        guard form.username.first?.isLetter == true || form.username.first?.isNumber == true,
-            form.username.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || "-._".contains($0)) }),
-            !form.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard form.validUsername, !form.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw MatrixServiceError.request("Enter a display name and use a–z, 0–9, . _ or - in the username.") }
         guard let host = server.host else { throw MatrixServiceError.invalidHomeserver }
         let domain = host + (server.port.map { ":\($0)" } ?? "")
@@ -119,7 +119,6 @@ import Observation
         if savedAgents.contains(where: { $0.userID == userID }) || services.contains(where: { $0.user?.id == userID }) {
             throw MatrixServiceError.request("This account is already in Slatrix.")
         }
-        if let reason = identityError(form.alias, for: nil) { throw MatrixServiceError.request(reason) }
         creatingAgent = true
         defer { creatingAgent = false }
         let agent = SavedAgent(
@@ -213,7 +212,7 @@ import Observation
         }
         guard service.agentStoreID == storeID else { throw MatrixServiceError.signedOut }
         if grants[storeID] == nil {
-            try save(AgentAccess(alias: agent.form.alias, enabled: true), for: service)
+            try save(AgentAccess(enabled: true), for: service)
         }
         agent.phase = .configured
         try updateAgent(agent)
@@ -225,19 +224,15 @@ import Observation
         Task { try? await service.signDevice(password: agent.password) }
     }
 
-    var senderName: String? {
-        guard services.count > 1, let user = current.user else { return nil }
-        return activeAlias(for: current) ?? user.id
-    }
+    var senderName: String? { services.count > 1 ? current.user?.id : nil }
 
-    func activeAlias(for service: MatrixService) -> String? {
-        let value = access(for: service)
-        guard value.enabled, value.validAlias,
-            !services.contains(where: {
-                $0 !== service && access(for: $0).enabled && access(for: $0).alias == value.alias
-            })
-        else { return nil }
-        return value.alias
+    /// Whom `--as` may mean: a full ID, or a username when only one account has it. An old prompt's name stays with
+    /// the account it was made for, even without access or with its session closed, so it never reaches another.
+    private func agents(named name: String) -> [MatrixService] {
+        if let exact = services.first(where: { $0.user?.id == name }) { return [exact] }
+        let owners = Set(grants.filter { $0.value.alias == name }.keys)
+        if !owners.isEmpty { return services.filter { $0.agentStoreID.map(owners.contains) == true } }
+        return services.filter { $0.user.map { MatrixID.localpart($0.id) } == name }
     }
 
     init(credentials: SecureSessionStore = .shared, roots: [URL] = SessionStores.roots) {
@@ -338,26 +333,9 @@ import Observation
         service.agentStoreID.flatMap { grants[$0] } ?? AgentAccess()
     }
 
-    func identityError(_ alias: String, for service: MatrixService?) -> String? {
-        guard AgentAccess(alias: alias).validAlias else {
-            return "Start with a–z or 0–9. Use up to 32 characters including . _ -"
-        }
-        if services.contains(where: { $0 !== service && access(for: $0).enabled && access(for: $0).alias == alias })
-            || savedAgents.contains(where: {
-                $0.phase != .configured && $0.form.alias == alias && $0.slot != service?.credentials.slot
-            })
-        {
-            return "Another account uses this identity."
-        }
-        return nil
-    }
-
     func save(_ access: AgentAccess, for service: MatrixService) throws {
         guard let id = service.agentStoreID, services.contains(where: { $0 === service }) else {
             throw MatrixServiceError.signedOut
-        }
-        if access.enabled, let reason = identityError(access.alias, for: service) {
-            throw MatrixServiceError.request(reason)
         }
         let url = Self.accessURL(id, root: roots[0])
         try JSONEncoder().encode(access).write(to: url, options: .atomic)
@@ -369,11 +347,10 @@ import Observation
         func json(_ value: some Encodable) throws -> String {
             String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
         }
-        let enabled = services.filter { activeAlias(for: $0) != nil }
         let denied = MatrixServiceError.request("Identity or channel unavailable. Check slatrix identities and rooms.")
-        func account(_ alias: String) throws -> MatrixService {
-            let matches = enabled.filter { access(for: $0).alias == alias }
-            guard matches.count == 1, let service = matches.first else { throw denied }
+        func account(_ name: String) throws -> MatrixService {
+            let matches = agents(named: name)
+            guard matches.count == 1, let service = matches.first, access(for: service).enabled else { throw denied }
             return service
         }
         func destination(_ service: MatrixService, _ target: String, write: Bool) throws -> ChatRoom {
@@ -394,11 +371,12 @@ import Observation
         switch command {
         case .identities:
             return try json(
-                enabled.compactMap { service in
-                    service.user.map { ["id": access(for: service).alias, "userID": $0.id, "name": $0.name] }
+                services.compactMap { service -> [String: String]? in
+                    guard access(for: service).enabled, let user = service.user else { return nil }
+                    return ["id": user.id, "name": user.name]
                 })
-        case .rooms(let alias):
-            let service = try account(alias)
+        case .rooms(let name):
+            let service = try account(name)
             let access = access(for: service)
             return try json(
                 service.rooms.compactMap { room -> [String: String]? in
@@ -406,19 +384,22 @@ import Observation
                     guard permission != .off else { return nil }
                     return ["id": room.id, "name": room.name, "access": permission.rawValue]
                 })
-        case .read(let alias, let target, let limit):
-            let service = try account(alias)
+        case .read(let name, let target, let thread, let limit):
+            let service = try account(name)
             let session = service.notificationSessionID
             let id = try destination(service, target, write: false).id
-            let messages = try await AgentRoom.read(service.agentRoom(id), limit: limit)
-            guard service.notificationSessionID == session, access(for: service).alias == alias,
-                try destination(service, id, write: false).id == id
+            let messages = try await AgentRoom.read(service.agentRoom(id), thread: thread, limit: limit)
+            guard service.notificationSessionID == session, try destination(service, id, write: false).id == id
             else { throw denied }
             return try json(messages)
-        case .send(let alias, let target, let body):
-            let service = try account(alias)
+        case .send(let name, let target, let thread, let body):
+            let service = try account(name)
+            let session = service.notificationSessionID
             let id = try destination(service, target, write: true).id
-            let event = try await AgentRoom.send(body, to: service.agentRoom(id))
+            let event = try await AgentRoom.send(body, thread: thread, to: service.agentRoom(id)) {
+                guard service.notificationSessionID == session else { throw denied }
+                _ = try destination(service, id, write: true)
+            }
             return try json(["eventID": event])
         }
     }
@@ -427,29 +408,65 @@ import Observation
 extension Accounts {
     struct ChannelAgent: Identifiable {
         let id: String
+        let service: MatrixService
         let user: ChatUser
-        let alias: String
         let permission: AgentPermission
         let canPost: Bool
+        let busy: Bool
+    }
+
+    /// The open account's channels that this account isn't in and can join or be invited to.
+    func channelsToAdd(for service: MatrixService) -> [ChatRoom] {
+        guard service !== current else { return [] }
+        let known = Dictionary(service.rooms.map { ($0.id, $0.membership) }) { first, _ in first }
+        return current.rooms.compactMap { room in
+            let membership = known[room.id]
+            guard AgentAccess.isEligibleChannel(room), membership != "join",
+                !room.isPrivate || room.canInvite != false || membership == "invite"
+            else { return nil }
+            var room = room
+            // The open account's posting rights say nothing about this one's.
+            room.canPostMessages = nil
+            return room
+        }
     }
 
     func channelAgents(in roomID: String) -> [ChannelAgent] {
         guard current.rooms.contains(where: { $0.id == roomID && AgentAccess.isEligibleChannel($0) }) else { return [] }
         return services.compactMap { service in
-            guard let id = service.agentStoreID, let user = service.user, let alias = activeAlias(for: service),
-                let room = service.rooms.first(where: { $0.id == roomID }), AgentAccess.isEligibleChannel(room)
-            else { return nil }
+            let access = access(for: service)
+            guard access.enabled, let id = service.agentStoreID, let user = service.user else { return nil }
+            let room = service.rooms.first { $0.id == roomID && AgentAccess.isEligibleChannel($0) }
+            guard room != nil || channelsToAdd(for: service).contains(where: { $0.id == roomID }) else { return nil }
+            let pending = changing[id]?[roomID]
             return ChannelAgent(
-                id: id, user: user, alias: alias, permission: access(for: service).permissions[roomID] ?? .off,
-                canPost: room.canPostMessages != false)
+                id: id, service: service, user: user, permission: pending ?? access.permissions[roomID] ?? .off,
+                canPost: room?.canPostMessages != false, busy: pending != nil)
         }
     }
 
-    func setPermission(_ permission: AgentPermission, for agent: ChannelAgent, in roomID: String) throws {
-        // Membership, the identity and posting rights can change while the menu is open.
-        guard let latest = channelAgents(in: roomID).first(where: { $0.id == agent.id && $0.alias == agent.alias }),
-            permission != .write || latest.canPost, let service = services.first(where: { $0.agentStoreID == agent.id })
-        else { throw MatrixServiceError.request("Channel access changed. Check the account and try again.") }
+    /// Brings the agent into a channel it isn't in yet, on the open account's invitation.
+    func setPermission(_ permission: AgentPermission, for service: MatrixService, in roomID: String) async throws {
+        let changed = MatrixServiceError.request("Channel access changed. Check the account and try again.")
+        guard let store = service.agentStoreID, changing[store]?[roomID] == nil else { throw changed }
+        changing[store, default: [:]][roomID] = permission
+        defer { changing[store]?[roomID] = nil }
+        let room = service.rooms.first { $0.id == roomID && AgentAccess.isEligibleChannel($0) }
+        if permission != .off, room == nil {
+            guard let user = service.user?.id,
+                let channel = channelsToAdd(for: service).first(where: { $0.id == roomID })
+            else { throw changed }
+            // Without the right to invite, the agent can still join an open channel by itself.
+            if channel.canInvite ?? channel.isPrivate {
+                try await current.invite(userID: user, roomID: roomID)
+                guard service.agentStoreID == store else { throw changed }
+            }
+            _ = try await service.joinRoom(roomID)
+        }
+        // The account and its posting rights can change while the menu is open or the server answers.
+        guard service.agentStoreID == store, permission != .write || room?.canPostMessages != false else {
+            throw changed
+        }
         var value = access(for: service)
         value.permissions[roomID] = permission == .off ? nil : permission
         try save(value, for: service)

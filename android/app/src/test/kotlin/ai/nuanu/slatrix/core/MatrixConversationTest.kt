@@ -1,18 +1,22 @@
 package ai.nuanu.slatrix.core
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.CoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -25,12 +29,15 @@ import org.matrix.rustcomponents.sdk.*
 import uniffi.matrix_sdk_ui.TimelineEventFocusThreadMode
 
 class MatrixConversationTest {
+    /** The test's own clock, so no wait depends on how busy the machine is. */
+    private val TestScope.work get() = StandardTestDispatcher(testScheduler)
+
     // capability: conversation.history
     // capability: people.names
     @Test fun everyoneInTheRoomIsNamedAsTheDeviceKnowsThemThenAsTheServersMemberListHasThem() = runTest {
         val timeline = ConversationTimeline(emptyList()).apply { memberFetch = CompletableDeferred() }
         val room = ConversationRoom(timeline).apply { members = listOf(member("@sam:example.org", "Sam Okafor")) }
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.state.first { it.names == mapOf("@sam:example.org" to "Sam Okafor") }
 
         room.members = room.members + member("@mira.chen:example.org", null) + member("@lena:example.org", "Lena")
@@ -46,14 +53,14 @@ class MatrixConversationTest {
         val room = ConversationRoom(ConversationTimeline(emptyList())).apply {
             members = listOf(member("@sam:example.org", "Sam").copy(avatarUrl = "mxc://example.org/sam"), member("@lena:example.org", "Lena"))
         }
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.state.first { it.avatars == mapOf("@sam:example.org" to "mxc://example.org/sam") }
         conversation.close()
     }
 
     @Test fun cachedMessagesAppearWhileOlderHistoryIsStillLoading() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val message = conversation.state.first { !it.loading }.rows.messages.single()
         assertEquals("stable-1", message.id)
         assertEquals("\$one", message.eventId)
@@ -66,7 +73,7 @@ class MatrixConversationTest {
 
     @Test fun aResetOrClearedTimelineLoadsOlderHistoryAgain() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.isNotEmpty() }
         conversation.loadOlder()
         timeline.page.complete(true)
@@ -84,7 +91,7 @@ class MatrixConversationTest {
     @Test fun aReadReceiptTheNetworkLostGoesOutLaterByItself() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.state.first { it.rows.messages.isNotEmpty() }
         timeline.receiptFailure = IllegalStateException("Offline")
 
@@ -101,7 +108,7 @@ class MatrixConversationTest {
     @Test fun leavingTheConversationDoesNotCallBackItsReadReceipt() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.state.first { it.rows.messages.isNotEmpty() }
         val sending = CompletableDeferred<Unit>().also { timeline.receiptSending = it }
 
@@ -118,7 +125,7 @@ class MatrixConversationTest {
     @Test fun markingUnreadDropsAReadThatStillWaitsForTheNetwork() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.state.first { it.rows.messages.isNotEmpty() }
         timeline.receiptFailure = IllegalStateException("Offline")
         launch { conversation.markRead("\$one") }
@@ -137,7 +144,7 @@ class MatrixConversationTest {
     @Test fun aReadThatWaitsForTheNetworkLeavesWhatCameAfterItUnread() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.state.first { it.rows.messages.isNotEmpty() }
         timeline.receiptFailure = IllegalStateException("Offline")
         val read = async { conversation.markRead("\$one") }
@@ -157,9 +164,9 @@ class MatrixConversationTest {
     // capability: conversation.read
     @Test fun markingTheChannelUnreadLeavesItsThreadsReadsAlone() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("root", "\$root", "Plan?"), conversationItem("reply", "\$reply", "Friday")))
-        val thread = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = StandardTestDispatcher(testScheduler))
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = work)
         val channel = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(emptyList())),
-            work = StandardTestDispatcher(testScheduler))
+            work = work)
         thread.state.first { state -> state.rows.messages.any { it.eventId == "\$reply" } }
         timeline.receiptFailure = IllegalStateException("Offline")
         val read = async { thread.markRead("\$reply") }
@@ -178,7 +185,7 @@ class MatrixConversationTest {
             conversationItem("mine", "\$mine", "Shipped", sender = "@me:example.org")))
         // Someone reacted to it: an event after it that the conversation shows inside its row, so the server counts it unread.
         timeline.unshownLatest = "\$reaction"
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.messages.size == 2 }
 
         assertTrue(conversation.markRead("\$mine"))
@@ -193,7 +200,7 @@ class MatrixConversationTest {
             conversationItem("a", "\$a", "First"),
             conversationItem("b", "\$b", "Second", sender = "@me:example.org", editable = true),
         ))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.messages.size == 2 }
         assertTrue(conversation.markRead("\$b"))
         assertEquals(ReceiptType.READ to "\$b", timeline.receipts.receive())
@@ -245,7 +252,7 @@ class MatrixConversationTest {
     // capability: conversation.read
     @Test fun revisitingAWarmConversationClearsLastReadSoMarkReadSendsAgain() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "First")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.messages.size == 1 }
         assertTrue(conversation.markRead("\$a"))
         assertEquals(ReceiptType.READ to "\$a", timeline.receipts.receive())
@@ -263,7 +270,7 @@ class MatrixConversationTest {
     // capability: conversation.read
     @Test fun warmReuseReadingBeforeRevisitDoesNotSendADuplicateReceipt() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "First")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.messages.size == 1 }
         assertTrue(conversation.markRead("\$a"))
         assertEquals(ReceiptType.READ to "\$a", timeline.receipts.receive())
@@ -287,7 +294,7 @@ class MatrixConversationTest {
         val undecrypted = TimelineItemContent.MsgLike(MsgLikeContent(
             MsgLikeKind.UnableToDecrypt(EncryptedMessage.Unknown), null, null, null))
         val timeline = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.messages.size == 1 }
 
         // A newly arrived undecrypted message is queued in the SDK listener before Compose observes it.
@@ -303,7 +310,7 @@ class MatrixConversationTest {
         val undecrypted = TimelineItemContent.MsgLike(MsgLikeContent(
             MsgLikeKind.UnableToDecrypt(EncryptedMessage.Unknown), null, null, null))
         val timeline = ConversationTimeline(listOf(conversationItem("enc", "\$enc", "Waiting", content = undecrypted)))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.messages.singleOrNull()?.kind == MessageKind.Encrypted }
 
         assertFalse(conversation.markRead("\$enc"))
@@ -329,10 +336,8 @@ class MatrixConversationTest {
             }
             timeline.emit(listOf(TimelineDiff.PushFront(item)))
         }
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$oldReply")
-        val found = withContext(Dispatchers.Default) {
-            withTimeout(2_000) { conversation.state.first { it.highlight == "\$oldReply" && !it.loadingHistory && !it.seekingTarget } }
-        }
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$oldReply", work = work)
+        val found = conversation.state.first { it.highlight == "\$oldReply" && !it.loadingHistory && !it.seekingTarget }
         assertEquals("\$oldReply", found.highlight)
         assertFalse(found.seekingTarget)
         assertEquals("Stops immediately once the target reply lands", 3, timeline.pages)
@@ -342,15 +347,13 @@ class MatrixConversationTest {
     // capability: conversation.jump-to-message
     @Test fun seekingTargetStaysTrueWhileThreadJumpPaginatesAndClearsOnceFound() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("r5", "\$r5", "Reply 5")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$oldReply")
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$oldReply", work = work)
         timeline.pageStarted.await()
         assertTrue("Auto-read must be held back while seeking an older thread reply", conversation.state.value.seekingTarget)
 
         timeline.emit(listOf(TimelineDiff.PushFront(conversationItem("old", "\$oldReply", "Found me"))))
         timeline.page.complete(false)
-        val found = withContext(Dispatchers.Default) {
-            withTimeout(2_000) { conversation.state.first { it.highlight == "\$oldReply" && !it.seekingTarget } }
-        }
+        val found = conversation.state.first { it.highlight == "\$oldReply" && !it.seekingTarget }
         assertEquals("\$oldReply", found.highlight)
         assertFalse(found.seekingTarget)
         conversation.close()
@@ -363,20 +366,18 @@ class MatrixConversationTest {
         timeline.onPage = { page ->
             timeline.emit(listOf(TimelineDiff.PushFront(conversationItem("p$page", "\$p$page", "Page $page"))))
         }
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$missing")
-        val settled = withContext(Dispatchers.Default) {
-            withTimeout(2_000) { conversation.state.first { it.rows.messages.size >= 6 && !it.loadingHistory && !it.seekingTarget } }
-        }
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$missing", work = work)
+        val settled = conversation.state.first { it.rows.messages.size >= 11 && !it.loadingHistory && !it.seekingTarget }
         assertNull(settled.highlight)
         assertFalse(settled.seekingTarget)
-        assertEquals("Bounded backward pagination stops after 5 pages", 5, timeline.pages)
+        assertEquals("As far back as the Mac looks", 10, timeline.pages)
         conversation.close()
     }
 
     @Test fun retryLoadsFailedHistoryAgainWithoutLosingMessages() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         timeline.pageFailure = IllegalStateException("Offline")
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = StandardTestDispatcher(testScheduler))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { !it.loading }
         repeat(20) { conversation.loadOlder(); runCurrent() }
         assertNotNull(conversation.state.first { !it.loadingHistory && it.error != null }.error)
@@ -395,7 +396,7 @@ class MatrixConversationTest {
     @Test fun retryLeavesATimelineThatNeverOpenedToBeReopened() = runTest {
         val room = ConversationRoom(ConversationTimeline(emptyList()))
         room.openFailure = IllegalStateException("Store unavailable")
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.state.first { it.error != null }
         assertFalse(conversation.retry())
         conversation.close()
@@ -403,7 +404,7 @@ class MatrixConversationTest {
 
     @Test fun retryLeavesATimelineThatStoppedUpdatingToBeReopened() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { !it.loading }
         timeline.emit(listOf(TimelineDiff.Remove(9u)))
         conversation.state.first { it.error != null }
@@ -433,7 +434,7 @@ class MatrixConversationTest {
             dateDivider("day-2", start + 8u * minute),
             conversationItem("e", "\$e", "Fifth", sender = "@sam:example.org", timestamp = start + 8u * minute),
         ))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val rows = conversation.state.first { it.rows.isNotEmpty() }.rows
         assertEquals(listOf("day", "First", "+Second", "Third", "Fourth", "day", "Fifth"), rows.map {
             when (it) {
@@ -457,7 +458,7 @@ class MatrixConversationTest {
             conversationItem("b", "\$b", "Reply", readBy = listOf("@mira:example.org")),
             conversationItem("c", "\$c", "Second", sender = "@me:example.org", editable = true, readBy = listOf("@me:example.org")),
         ))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val rows = conversation.state.first { it.rows.isNotEmpty() }.rows.messages
         assertEquals(listOf("First" to true, "Reply" to false, "Second" to false), rows.map { it.body to it.seen })
         conversation.close()
@@ -471,7 +472,7 @@ class MatrixConversationTest {
             ProfileDetails.Ready("Sam Okafor", false, "mxc://example.org/sam", null, null), false, null)
         room.threads = listOf(ThreadListItem(ThreadListItemEvent("\$root", 1_700_000_000_000u, "@mira:example.org",
             ProfileDetails.Unavailable, false, null), reply, 2u))
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         val rows = conversation.state.first { state -> state.rows.messages.any { it.shownThread != null } }.rows.messages
         assertEquals(
             MessageThread(2, "Sam Okafor", 1_700_000_100_000L, "mxc://example.org/sam", "@sam:example.org", "\$reply"),
@@ -491,7 +492,7 @@ class MatrixConversationTest {
             conversationItem("a", "\$a", "First", timestamp = start + day),
             dateDivider("topic-only", start + 2u * day),
         ))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         assertEquals(listOf("with-message", "a"), conversation.state.first { it.rows.isNotEmpty() }.rows.map { it.id })
         conversation.close()
     }
@@ -501,12 +502,10 @@ class MatrixConversationTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         timeline.page.complete(false)
         timeline.onPage = { if (it == 3) timeline.emit(listOf(TimelineDiff.PushFront(conversationItem("stable-0", "\$zero", "Earlier")))) }
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.isNotEmpty() }
         conversation.loadOlder()
-        val loaded = withContext(Dispatchers.Default) {
-            withTimeout(2_000) { conversation.state.first { it.rows.messages.size == 2 && !it.loadingHistory } }
-        }
+        val loaded = conversation.state.first { it.rows.messages.size == 2 && !it.loadingHistory }
         assertEquals("Earlier", loaded.rows.messages.first().body)
         assertEquals("It stops at the message", 3, timeline.pages)
         conversation.close()
@@ -515,7 +514,7 @@ class MatrixConversationTest {
     @Test fun historyStopsAfterPagesOfHiddenEventsUntilAnOlderMessageShows() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         timeline.page.complete(false)
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = StandardTestDispatcher(testScheduler))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.isNotEmpty() }
         repeat(20) { conversation.loadOlder(); runCurrent() }
         val stopped = timeline.pages
@@ -540,7 +539,7 @@ class MatrixConversationTest {
             conversationItem("c", "txn-c", "Expired", local = true, sendState = expired),
         ))
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         val (a, b, c) = conversation.state.first { it.rows.size == 3 }.rows.messages
         assertEquals(listOf(MessageSendState.Failed, MessageSendState.Failed, MessageSendState.Failed), listOf(a, b, c).map { it.sendState })
         assertEquals(listOf(true, true, false), listOf(a, b, c).map { it.canRetry })
@@ -557,7 +556,7 @@ class MatrixConversationTest {
     // capability: composer.send
     @Test fun sendPreservesComposerFieldsAndAcceptsOnlyTheSdkQueueResult() = runTest {
         val timeline = ConversationTimeline(emptyList())
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = StandardTestDispatcher(testScheduler))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         runCurrent()
         val message = ComposerMessage(
             body = "Hello Mira", html = "Hello <strong>Mira</strong>",
@@ -592,7 +591,7 @@ class MatrixConversationTest {
             Reaction("👍", listOf(sent("@mira:example.org"), sent("@me:example.org"))),
             Reaction("🎉", listOf(sent("@sam:example.org"))),
         ))))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val state = conversation.state.first { it.rows.isNotEmpty() }
         assertEquals(listOf(
             MessageReaction("👍", 2, true, listOf("@mira:example.org", "@me:example.org"), 1_700_000_000_000L),
@@ -616,7 +615,7 @@ class MatrixConversationTest {
         // A bot posts a review and then edits it; the edit keeps its thread.
         val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "Plan?", content = root("Plan?", false)),
             conversationItem("b", "\$b", "Solo"), conversationItem("c", "\$c", "Review", content = root("Review", true))))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val messages = conversation.state.first { it.rows.isNotEmpty() }.rows.messages
         val thread = MessageThread(3, "Sam Okafor", 1_700_000_600_000L, "mxc://example.org/sam", "@sam:example.org", "\$r")
         assertEquals(listOf(thread, null, thread), messages.map { it.thread?.copy(unread = false) })
@@ -641,7 +640,7 @@ class MatrixConversationTest {
             conversationItem("b", "\$b", "Yes", content = reply("\$old", EmbeddedEventDetails.Unavailable)),
             conversationItem("c", "\$c", "Yes", content = reply("\$old", EmbeddedEventDetails.Unavailable)),
         ))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val messages = conversation.state.first { it.rows.isNotEmpty() }.rows.messages
         assertEquals(listOf(
             ReplyPreview("\$p", ReplyPreview.State.Ready, "Sam Okafor", "Ship it?"),
@@ -652,10 +651,8 @@ class MatrixConversationTest {
         assertEquals(setOf("\$b", "\$c"), setOf(timeline.fetched.receive(), timeline.fetched.receive()))
         // This SDK never answers, so asking stops and both quotes say so.
         val settled = listOf(ReplyPreview.State.Ready, ReplyPreview.State.Unavailable, ReplyPreview.State.Unavailable)
-        suspend fun settles(seenBy: List<String>) = withContext(Dispatchers.Default) {
-            withTimeout(2_000) {
-                conversation.state.first { state -> state.rows.messages.map { it.replyTo?.state } == settled && state.rows.messages[1].readBy == seenBy }
-            }
+        suspend fun settles(seenBy: List<String>) = conversation.state.first { state ->
+            state.rows.messages.map { it.replyTo?.state } == settled && state.rows.messages[1].readBy == seenBy
         }
         settles(emptyList())
         // The reply changes, here by being read, with its parent still missing: the quote keeps saying so, never blank again.
@@ -677,10 +674,9 @@ class MatrixConversationTest {
             val answer = if (++asks == 1) EmbeddedEventDetails.Error("offline") else quotedParent
             timeline.emit(listOf(TimelineDiff.Set(0u, quoting(answer))))
         }
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
-        suspend fun quote(state: ReplyPreview.State) = withContext(Dispatchers.Default) {
-            withTimeout(2_000) { conversation.state.first { it.rows.messages.singleOrNull()?.replyTo?.state == state } }
-        }.rows.messages.single().replyTo
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        suspend fun quote(state: ReplyPreview.State) =
+            conversation.state.first { it.rows.messages.singleOrNull()?.replyTo?.state == state }.rows.messages.single().replyTo
         quote(ReplyPreview.State.Unavailable)
         // A reset or a late decryption builds the reply again, and the SDK then holds no parent for it.
         timeline.emit(listOf(TimelineDiff.Reset(listOf(waiting))))
@@ -697,10 +693,8 @@ class MatrixConversationTest {
         timeline.onFetch = {
             timeline.emit(listOf(if (++asks == 1) TimelineDiff.Reset(listOf(waiting)) else TimelineDiff.Set(0u, quoting(quotedParent))))
         }
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
-        withContext(Dispatchers.Default) {
-            withTimeout(2_000) { conversation.state.first { it.rows.messages.singleOrNull()?.replyTo?.state == ReplyPreview.State.Ready } }
-        }
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        conversation.state.first { it.rows.messages.singleOrNull()?.replyTo?.state == ReplyPreview.State.Ready }
         conversation.close()
     }
 
@@ -714,10 +708,8 @@ class MatrixConversationTest {
             givesUp.await()
             throw IllegalStateException("unsupported event")
         }
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
-        suspend fun quote(state: ReplyPreview.State) = withContext(Dispatchers.Default) {
-            withTimeout(2_000) { conversation.state.first { it.rows.messages.singleOrNull()?.replyTo?.state == state } }
-        }
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        suspend fun quote(state: ReplyPreview.State) = conversation.state.first { it.rows.messages.singleOrNull()?.replyTo?.state == state }
         assertEquals("\$b", timeline.fetched.receive())
         quote(ReplyPreview.State.Loading)
         givesUp.complete(Unit)
@@ -732,12 +724,8 @@ class MatrixConversationTest {
         around.onFetch = { around.emit(listOf(TimelineDiff.Set(1u, quoting(quotedParent)))) }
         // Only the timeline around the message holds this copy of the reply; a request anywhere else answers nothing.
         live.onFetch = { kotlinx.coroutines.awaitCancellation() }
-        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old")
-        val shown = withContext(Dispatchers.Default) {
-            withTimeout(2_000) {
-                conversation.state.first { it.focused && it.rows.messages.lastOrNull()?.replyTo?.state == ReplyPreview.State.Ready }
-            }
-        }
+        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old", work = work)
+        val shown = conversation.state.first { it.focused && it.rows.messages.lastOrNull()?.replyTo?.state == ReplyPreview.State.Ready }
         assertEquals(listOf("Earlier", "Yes"), shown.rows.messages.map { it.body })
         conversation.close()
     }
@@ -760,7 +748,7 @@ class MatrixConversationTest {
             val copy = TimelineItemContent.MsgLike(MsgLikeContent(text(body), quoted,
                 "\$root".takeIf { case["inThread"].asBoolean }, null))
             val timeline = ConversationTimeline(listOf(conversationItem("copy", "\$copy", body, content = copy, sender = case["sender"].asString)))
-            val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+            val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
             val message = conversation.state.first { !it.loading }.rows.messages.single()
             assertEquals(case["name"].asString, case["repliedToThread"].asBoolean, message.repliedToThread)
             conversation.close()
@@ -781,7 +769,7 @@ class MatrixConversationTest {
         for (sentAtOnce in listOf(false, true)) {
             val timeline = ConversationTimeline(emptyList())
             val room = ConversationRoom(timeline)
-            val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root")
+            val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root", work = work)
             runCurrent()
             val sending = async { conversation.send(ComposerMessage("On it", null, emptyList(), false, alsoToChannel = true)) }
             assertEquals("On it", (timeline.submissions.receive().type as MessageType.Text).content.body)
@@ -803,7 +791,7 @@ class MatrixConversationTest {
     @Test fun theCopyQuotesTheReplyItsOwnSendQueuedNotTheSameWordsSentJustBefore() = runTest {
         val timeline = ConversationTimeline(emptyList())
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root")
+        val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root", work = work)
         runCurrent()
         for ((transaction, toChannel) in listOf("txn-first" to false, "txn-second" to true)) {
             val sending = async { conversation.send(ComposerMessage("On it", null, emptyList(), false, alsoToChannel = toChannel)) }
@@ -821,7 +809,7 @@ class MatrixConversationTest {
     @Test fun aReplyWhoseSendIsCancelledIsNotCopiedAndItsClosedThreadLetsGoOfTheRoom() = runTest {
         val timeline = ConversationTimeline(emptyList())
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root", work = StandardTestDispatcher(testScheduler))
+        val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root", work = work)
         runCurrent()
         val sending = async { conversation.send(ComposerMessage("On it", null, emptyList(), false, alsoToChannel = true)) }
         timeline.submissions.receive()
@@ -840,7 +828,7 @@ class MatrixConversationTest {
     @Test fun aDeletionSaysItFailedOnlyOnceTheQueueCancelsItNotForAnExpiredTokenTheQueueStillSends() = runTest {
         fun failed(error: QueueWedgeError) = EventSendState.SendingFailed(error, false)
         val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "Plan", editable = true)))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.isNotEmpty() }
         // The SDK shows the message deleted while its deletion waits for the refreshed token.
         timeline.emit(listOf(TimelineDiff.Set(0u, conversationItem("a", "\$a", "", editable = true,
@@ -860,7 +848,7 @@ class MatrixConversationTest {
         val live = ConversationTimeline(listOf(conversationItem("root", "\$root", "Can we ship Friday?")))
         val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("older", "\$older", "Plan\nfirst"))),
             threadRoots = mapOf("\$reply" to "\$root", "\$late" to "\$older"))
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.state.first { !it.loading }
 
         assertEquals(ThreadOrigin("\$root", "Can we ship Friday?"), conversation.threadOrigin("\$reply"))
@@ -884,7 +872,7 @@ class MatrixConversationTest {
             item("b", "Q3 report.pdf", MessageType.File(FileMessageContent("Q3 report.pdf", null, null, source,
                 FileInfo("application/pdf", 250_000u, null, null)))),
         ))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val (image, file) = conversation.state.first { it.rows.isNotEmpty() }.rows.messages
         assertEquals(MessageAttachment(MessageAttachment.Kind.Image, "office.jpg", "image/jpeg", 2_000_000, 1600, 900, source, thumbnail),
             image.attachment)
@@ -899,7 +887,7 @@ class MatrixConversationTest {
         fun item(id: String, own: Boolean) = conversationItem(id, "\$$id", "office.jpg", editable = own, content = TimelineItemContent.MsgLike(
             MsgLikeContent(MsgLikeKind.Message(MessageContent(MessageType.Image(ImageMessageContent("office.jpg", null, null, source,
                 ImageInfo(900u, 1600u, "image/jpeg", 2_000_000u, null, null, null, false))), "office.jpg", false, null)), null, null, null)))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(listOf(item("a", true), item("b", false)))))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(listOf(item("a", true), item("b", false)))), work = work)
         assertEquals(listOf(true, false), conversation.state.first { it.rows.isNotEmpty() }.rows.messages.map { it.attachment?.own })
         conversation.close()
     }
@@ -911,7 +899,7 @@ class MatrixConversationTest {
             null, null, null,
         ))
         val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "Fixed", content = edited), conversationItem("b", "\$b", "Plain")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         assertEquals(listOf(true, false), conversation.state.first { it.rows.isNotEmpty() }.rows.messages.map { it.edited })
         conversation.close()
     }
@@ -919,7 +907,7 @@ class MatrixConversationTest {
     // capability: message.react.quick
     @Test fun reactingTogglesTheReactionOnTheMessageAndSaysWhenItAddedOne() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val message = conversation.state.first { it.rows.isNotEmpty() }.rows.messages.single()
         val added = CompletableDeferred<Unit>()
         conversation.react(message, "👍") { added.complete(Unit) }
@@ -931,7 +919,7 @@ class MatrixConversationTest {
     // capability: message.delete
     @Test fun deletingASentMessageRedactsIt() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val message = conversation.state.first { it.rows.isNotEmpty() }.rows.messages.single()
         conversation.delete(message)
         assertEquals(EventOrTransactionId.EventId("\$one"), timeline.redacted.receive())
@@ -944,7 +932,7 @@ class MatrixConversationTest {
             MessageType.Emote(EmoteMessageContent("waves", null)), "waves", false, null)), null, null, null))
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello", editable = true),
             conversationItem("stable-2", "\$two", "", editable = true, content = emote)))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val (text, waving) = conversation.state.first { it.rows.isNotEmpty() }.rows.messages
         assertTrue(text.editable)
         assertFalse("An edit goes out as text, so a /me stays as it is", waving.editable)
@@ -966,7 +954,7 @@ class MatrixConversationTest {
     @Test fun attachmentsGoOutInOrderAsImagesAndVideosWithTheirSizeOrAsFilesAndShowTheirUpload() = runTest {
         val uploading = EventSendState.NotSentYet(MediaUploadProgress(0u, AbstractProgress(25u, 100u)))
         val timeline = ConversationTimeline(listOf(conversationItem("a", "txn-a", "photo.png", local = true, sendState = uploading)))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         assertEquals(0.25f, conversation.state.first { it.rows.isNotEmpty() }.rows.messages.single().uploadProgress)
 
         conversation.sendAttachments(listOf(
@@ -1003,12 +991,10 @@ class MatrixConversationTest {
         for (send in sends) {
             val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
             val around = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))
-            val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old")
+            val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old", work = work)
             assertTrue(conversation.state.first { !it.loading }.focused)
             send(conversation, around)
-            val shown = withContext(Dispatchers.Default) {
-                withTimeout(5_000) { conversation.state.first { !it.focused && it.sendToShow } }
-            }
+            val shown = conversation.state.first { !it.focused && it.sendToShow }
             assertEquals(listOf("Latest"), shown.rows.messages.map { it.body })
             conversation.close()
         }
@@ -1016,7 +1002,7 @@ class MatrixConversationTest {
 
     @Test fun anAttachmentInAThreadGoesToTheThread() = runTest {
         val timeline = ConversationTimeline(emptyList())
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root")
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = work)
         conversation.sendAttachments(listOf({ OutgoingAttachment("/cache/a.txt", "a.txt", "text/plain", 1, null, null) }))
         val relation = com.google.gson.JsonParser.parseString(timeline.attachments.receive().first.extraContentJson).asJsonObject["m.relates_to"].asJsonObject
         assertEquals("m.thread", relation["rel_type"].asString)
@@ -1025,7 +1011,7 @@ class MatrixConversationTest {
     }
 
     @Test fun anAttachmentThatCantBeReadSaysSo() = runTest {
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(emptyList())))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(emptyList())), work = work)
         conversation.sendAttachments(listOf({ throw java.io.FileNotFoundException("gone") }))
         assertEquals("Couldn’t send this file.", conversation.state.first { it.notice != null }.notice)
         conversation.close()
@@ -1034,7 +1020,7 @@ class MatrixConversationTest {
     // capability: message.pin
     @Test fun pinningPinsOrUnpinsTheMessageAndAFailureSaysSo() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val message = conversation.state.first { it.rows.isNotEmpty() }.rows.messages.single()
         conversation.pin(message, true)
         assertEquals("\$one" to true, timeline.pins.receive())
@@ -1050,7 +1036,7 @@ class MatrixConversationTest {
     // capability: conversation.pins
     @Test fun pinnedMessagesComeFromTheRoomsPinnedTimeline() = runTest {
         val room = ConversationRoom(ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Ship it"))))
-        val pinned = MatrixConversation(backgroundScope, room, view = ConversationView.Pins)
+        val pinned = MatrixConversation(backgroundScope, room, view = ConversationView.Pins, work = work)
         assertEquals(listOf("Ship it"), pinned.state.first { it.rows.isNotEmpty() }.rows.messages.map { it.body })
         assertTrue(room.configuration?.focus is TimelineFocus.PinnedEvents)
         pinned.close()
@@ -1059,7 +1045,7 @@ class MatrixConversationTest {
     // capability: conversation.files
     @Test fun sharedFilesReadTheWholeConversationThreadsIncluded() = runTest {
         val room = ConversationRoom(ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "spec.pdf"))))
-        val files = MatrixConversation(backgroundScope, room, view = ConversationView.Files)
+        val files = MatrixConversation(backgroundScope, room, view = ConversationView.Files, work = work)
         files.state.first { it.rows.isNotEmpty() }
         assertEquals(TimelineFocus.Live(hideThreadedEvents = false), room.configuration?.focus)
         files.close()
@@ -1068,7 +1054,7 @@ class MatrixConversationTest {
     // capability: message.edit-caption
     @Test fun aCaptionChangesOrGoesByEditingTheMediaEvent() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Our new office")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val message = conversation.state.first { it.rows.isNotEmpty() }.rows.messages.single()
         conversation.editCaption(message, "Our new office, 3rd floor")
         assertEquals(EventOrTransactionId.EventId("\$one") to EditedContent.MediaCaption("Our new office, 3rd floor", null,
@@ -1090,7 +1076,7 @@ class MatrixConversationTest {
             MsgLikeContent(MsgLikeKind.Message(MessageContent(MessageType.Video(VideoMessageContent("clip.mp4", null, null, source,
                 VideoInfo(java.time.Duration.ofSeconds(83), 720u, 1280u, "video/mp4", 5_000_000u, ThumbnailInfo(720u, 1280u, "image/jpeg", 40_000u),
                     poster, null))), "clip.mp4", false, null)), null, null, null)))))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val video = conversation.state.first { it.rows.isNotEmpty() }.rows.messages.single()
         assertEquals(MessageAttachment(MessageAttachment.Kind.Video, "clip.mp4", "video/mp4", 5_000_000, 1280, 720, source, poster, 40_000,
             durationMillis = 83_000), video.attachment)
@@ -1100,7 +1086,7 @@ class MatrixConversationTest {
     @Test fun aFailedDeleteSaysSoForAMoment() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         timeline.redactFailure = IllegalStateException("Offline")
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val message = conversation.state.first { it.rows.isNotEmpty() }.rows.messages.single()
         conversation.delete(message)
         assertEquals("Couldn’t delete this message.", conversation.state.first { it.notice != null }.notice)
@@ -1112,7 +1098,7 @@ class MatrixConversationTest {
     // capability: message.edit
     @Test fun aRefusedChangeSaysSoOnlyForAMessageShownHereAndNotForAReaction() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "Edited")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.isNotEmpty() }
         conversation.refused(listOf(RefusedChange("!other:example.org", "\$a", RefusedChangeKind.EDIT),
             RefusedChange("!design:example.org", "\$elsewhere", RefusedChangeKind.EDIT),
@@ -1140,7 +1126,7 @@ class MatrixConversationTest {
             conversationItem("e", "\$deleting", "Being deleted", deleting = true),
             conversationItem("f", "\$audio", "memo.m4a", content = media(audio)),
         ))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val rows = conversation.state.first { it.rows.messages.size == 6 }.rows.messages
 
         assertEquals(MessageType.Text(TextMessageContent("Ship it", null)), conversation.forwardable(rows[0]))
@@ -1179,7 +1165,7 @@ class MatrixConversationTest {
             )
         )
         val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "Quick note", content = content)))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val msg = conversation.state.first { it.rows.messages.isNotEmpty() }.rows.messages.single()
         val att = checkNotNull(msg.attachment)
         assertEquals(MessageAttachment.Kind.Audio, att.kind)
@@ -1190,6 +1176,20 @@ class MatrixConversationTest {
         conversation.close()
     }
 
+    // capability: message.image
+    @Test fun anImageKeepsTheBlurredColorsItsEventGives() = runTest {
+        fun image(blurhash: String?) = TimelineItemContent.MsgLike(MsgLikeContent(MsgLikeKind.Message(MessageContent(
+            MessageType.Image(ImageMessageContent("photo.jpg", null, null, TestMediaSource("mxc://example.org/photo"),
+                ImageInfo(600u, 800u, "image/jpeg", 8_192u, null, null, blurhash, false))), "photo.jpg", false, null)), null, null, null))
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "photo.jpg", content = image("00TI:j")),
+            conversationItem("b", "\$b", "photo.jpg", content = image("<script>"))))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val messages = conversation.state.first { it.rows.messages.size == 2 }.rows.messages
+        assertEquals(listOf(BlurHash.decode("00TI:j"), null), messages.map { it.attachment?.blur })
+        assertNotNull(messages.first().attachment?.blur)
+        conversation.close()
+    }
+
     @Test fun stickerMessageMapsToInlineImageAttachment() = runTest {
         val source = TestMediaSource("mxc://example.org/sticker")
         val info = ImageInfo(128u, 128u, "image/webp", 8_192u, null, null, null, false)
@@ -1197,7 +1197,7 @@ class MatrixConversationTest {
             MsgLikeContent(MsgLikeKind.Sticker("Party parrot", info, source), null, null, null)
         )
         val timeline = ConversationTimeline(listOf(conversationItem("s", "\$s", "Party parrot", content = content)))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val msg = conversation.state.first { it.rows.messages.isNotEmpty() }.rows.messages.single()
         val att = checkNotNull(msg.attachment)
         assertEquals(MessageAttachment.Kind.Image, att.kind)
@@ -1210,7 +1210,7 @@ class MatrixConversationTest {
 
     @Test fun aMessageLinksToItsEventInTheRoom() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         val message = conversation.state.first { it.rows.isNotEmpty() }.rows.messages.single()
         assertEquals("https://matrix.to/#/!design:example.org/\$one", conversation.link(message))
         conversation.close()
@@ -1220,7 +1220,7 @@ class MatrixConversationTest {
     @Test fun aConversationMarkedUnreadFromAMessageStaysUnreadWhileItIsOpen() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         val room = ConversationRoom(timeline).apply { markedUnread = false }
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.state.first { it.rows.isNotEmpty() }
 
         assertTrue(conversation.markUnread())
@@ -1233,7 +1233,7 @@ class MatrixConversationTest {
     @Test fun postingInAConversationMarkedUnreadReadsItAgainAsInSlack() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.state.first { it.rows.isNotEmpty() }
         assertTrue(conversation.markUnread())
 
@@ -1246,7 +1246,7 @@ class MatrixConversationTest {
 
     @Test fun comingBackToAKeptConversationLeavesLastVisitsJumpUnreadStartAndHoldBehind() = runTest {
         val live = ConversationTimeline(listOf(conversationItem("a", "\$a", "Hello"), conversationItem("b", "\$b", "World")))
-        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, ConversationTimeline(emptyList())), at = "\$a")
+        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, ConversationTimeline(emptyList())), at = "\$a", work = work)
         assertEquals("\$a", conversation.state.first { !it.loading }.highlight)
         conversation.markUnread()
 
@@ -1269,7 +1269,7 @@ class MatrixConversationTest {
             conversationItem("stable-new", "transaction", "Queued", local = true),
         ))
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.loadOlder()
         timeline.pageStarted.await()
         assertEquals(MessageSendState.Sending, conversation.state.first { it.rows.messages.size == 2 }.rows.messages.last().sendState)
@@ -1313,7 +1313,7 @@ class MatrixConversationTest {
     @Test fun aThreadSendsOnlyItsOwnReadReceiptAndLeavesTheChannelUnread() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("root", "\$root", "Plan?"), conversationItem("reply", "\$reply", "Yes")))
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root")
+        val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root", work = work)
         conversation.state.first { it.rows.isNotEmpty() }
 
         assertTrue(conversation.markRead("\$reply"))
@@ -1327,7 +1327,7 @@ class MatrixConversationTest {
     @Test fun aThreadWithoutReadableRepliesFromOthersNeverCallsMarkAsRead() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("root", "\$root", "Plan?")))
         val room = ConversationRoom(timeline)
-        val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root")
+        val conversation = MatrixConversation(backgroundScope, room, threadRoot = "\$root", work = work)
         try {
             conversation.state.first { it.rows.messages.size == 1 }
             assertFalse("Root-only thread must not send threaded markAsRead", conversation.markRead("\$root"))
@@ -1363,7 +1363,7 @@ class MatrixConversationTest {
     @Test fun aMessageTheLiveTimelineHoldsOpensLiveAndHighlighted() = runTest {
         val live = ConversationTimeline(listOf(conversationItem("a", "\$a", "Hello"), conversationItem("b", "\$b", "World")))
         val room = JumpRoom(live, ConversationTimeline(emptyList()))
-        val conversation = MatrixConversation(backgroundScope, room, at = "\$b")
+        val conversation = MatrixConversation(backgroundScope, room, at = "\$b", work = work)
 
         val opened = conversation.state.first { !it.loading }
         assertEquals("\$b", opened.highlight)
@@ -1378,7 +1378,7 @@ class MatrixConversationTest {
         val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
         val around = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))
         val room = JumpRoom(live, around)
-        val conversation = MatrixConversation(backgroundScope, room, at = "\$old")
+        val conversation = MatrixConversation(backgroundScope, room, at = "\$old", work = work)
 
         val opened = conversation.state.first { !it.loading }
         assertEquals("The live rows that don't reach it never show", listOf("Earlier"), opened.rows.messages.map { it.body })
@@ -1410,7 +1410,7 @@ class MatrixConversationTest {
         // Existing receipt is on `$earlier` (same millisecond 2000, earlier in timeline order) -> `$old` MUST advance receipt!
         jumpRoom.receipts[ReceiptType.READ to ReceiptThread.Main] = UserReceipt("\$earlier", Receipt(2_000u))
         jumpRoom.eventTimestamps["\$earlier"] = 2_000u
-        val focused = MatrixConversation(backgroundScope, jumpRoom, at = "\$old")
+        val focused = MatrixConversation(backgroundScope, jumpRoom, at = "\$old", work = work)
         try {
             focused.state.first { !it.loading && it.focused }
             assertFalse("Edit-mention must not send a targeted receipt", focused.acknowledgeSeen("\$old", 2_000L, isEditMention = true))
@@ -1444,7 +1444,7 @@ class MatrixConversationTest {
             conversationItem("other", "\$other", "Earlier", timestamp = 1_000u),
             conversationItem("mine", "\$mine", "My message", sender = "@me:example.org", editable = true, timestamp = 2_000u),
         ))
-        val ownConv = MatrixConversation(backgroundScope, ConversationRoom(ownTimeline))
+        val ownConv = MatrixConversation(backgroundScope, ConversationRoom(ownTimeline), work = work)
         try {
             ownConv.state.first { it.rows.messages.size == 2 }
             assertFalse("Own message must not trigger SDK-redirected targeted receipt", ownConv.acknowledgeSeen("\$mine", 2_000L))
@@ -1462,7 +1462,7 @@ class MatrixConversationTest {
             conversationItem("m2", "\$m2", "Newest", timestamp = 4_000u),
         ))
         val midRoom = ConversationRoom(midTimeline)
-        val mid = MatrixConversation(backgroundScope, midRoom)
+        val mid = MatrixConversation(backgroundScope, midRoom, work = work)
         try {
             mid.state.first { it.rows.messages.size == 2 }
             assertFalse("Undecrypted message must not send targeted receipt", mid.acknowledgeSeen("\$m1", 1_000L))
@@ -1489,7 +1489,7 @@ class MatrixConversationTest {
             conversationItem("r2", "\$r2", "Reply 2", timestamp = 3_000u),
         ))
         val threadRoom = ConversationRoom(threadTimeline)
-        val thread = MatrixConversation(backgroundScope, threadRoom, threadRoot = "\$root")
+        val thread = MatrixConversation(backgroundScope, threadRoom, threadRoot = "\$root", work = work)
         try {
             thread.state.first { it.rows.messages.size == 3 }
             assertFalse("Thread root must never receive targeted receipt", thread.acknowledgeSeen("\$root", 1_000L))
@@ -1512,13 +1512,11 @@ class MatrixConversationTest {
             false
         }
         val live = ConversationTimeline(listOf(conversationItem("latest", "\$latest", "Latest")))
-        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old")
+        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old", work = work)
         try {
             conversation.state.first { !it.loading && it.focused }
             conversation.loadNewer("\$old")
-            val advanced = withContext(Dispatchers.Default) {
-                withTimeout(2_000) { conversation.state.first { it.rows.messages.any { row -> row.eventId == "\$next" } } }
-            }
+            val advanced = conversation.state.first { it.rows.messages.any { row -> row.eventId == "\$next" } }
             assertTrue("The reader is still in history, before the live end", advanced.focused)
             assertEquals("Next visible message", advanced.rows.messages.last().body)
         } finally { conversation.close() }
@@ -1533,16 +1531,14 @@ class MatrixConversationTest {
             false
         }
         val live = ConversationTimeline(listOf(conversationItem("latest", "\$latest", "Latest")))
-        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old")
+        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old", work = work)
         try {
             conversation.state.first { !it.loading && it.focused }
             conversation.loadNewer("\$old")
-            withContext(Dispatchers.Default) { withTimeout(2_000) { conversation.state.first { it.error != null } } }
+            conversation.state.first { it.error != null }
             available = true
             assertTrue(conversation.retry())
-            val advanced = withContext(Dispatchers.Default) {
-                withTimeout(2_000) { conversation.state.first { it.rows.messages.last().eventId == "\$next" } }
-            }
+            val advanced = conversation.state.first { it.rows.messages.last().eventId == "\$next" }
             assertNull("Retry clears the error", advanced.error)
         } finally { conversation.close() }
     }
@@ -1551,7 +1547,7 @@ class MatrixConversationTest {
     @Test fun showingTheNewestTurnsAConversationOpenedAtAnOlderMessageLive() = runTest {
         val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
         val around = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))
-        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old")
+        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old", work = work)
         assertTrue(conversation.state.first { !it.loading }.focused)
 
         conversation.showNewest()
@@ -1560,10 +1556,178 @@ class MatrixConversationTest {
     }
 
     // capability: conversation.jump-to-message
+    @Test fun aJumpToAMessageNotLoadedKeepsWhatIsOnScreenUntilItsSurroundingsAreThere() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))).apply { aroundReady = CompletableDeferred() }
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
+        val before = conversation.state.first { !it.loading }
+        val seen = mutableListOf<ConversationState>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { conversation.state.collect { seen += it } }
+
+        assertTrue(conversation.goTo("\$old"))
+        runCurrent()
+        assertEquals(before.rows, conversation.state.value.rows)
+        live.emit(listOf(TimelineDiff.PushBack(conversationItem("newer", "\$newer", "Just came"))))
+        conversation.state.first { it.rows.messages.last().body == "Just came" }
+        checkNotNull(room.aroundReady).complete(Unit)
+        val there = conversation.state.first { it.focused }
+        assertEquals(listOf("Earlier"), there.rows.messages.map { it.body })
+        assertEquals("The rows and what to light up come together", "\$old" to before.jump + 1, there.highlight to there.jump)
+        assertTrue("Never empty or loading: $seen", seen.all { it.rows.isNotEmpty() && !it.loading && !it.preview })
+
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aJumpThatCantLoadLeavesTheConversationAsItIsAndSaysSo() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        for (room in listOf(JumpRoom(live, ConversationTimeline(emptyList())).apply { aroundFailure = IllegalStateException("Offline") },
+            JumpRoom(live, ConversationTimeline(listOf(conversationItem("other", "\$other", "Not it")))))) {
+            val conversation = MatrixConversation(backgroundScope, room, work = work)
+            val before = conversation.state.first { !it.loading }
+            conversation.goTo("\$old")
+            val said = conversation.state.first { it.notice != null }
+            assertEquals("Couldn’t open this message.", said.notice)
+            assertEquals(before, said.copy(notice = null))
+            live.emit(listOf(TimelineDiff.PushBack(conversationItem("newer", "\$newer", "Just came"))))
+            assertEquals("It is still live", "Just came", conversation.state.first { it.rows.size > before.rows.size }.rows.messages.last().body)
+            conversation.close()
+        }
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aJumpToALoadedMessageLeavesTheOneStillLoading() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))).apply { aroundReady = CompletableDeferred() }
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
+        conversation.state.first { !it.loading }
+        conversation.goTo("\$old")
+        runCurrent()
+        conversation.goTo("\$new")
+        checkNotNull(room.aroundReady).complete(Unit)
+        advanceUntilIdle()
+        assertEquals("\$new" to false, conversation.state.value.let { it.highlight to it.focused })
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun goingToTheNewestOrSendingGivesUpAJumpStillLoading() = runTest {
+        val message = ComposerMessage("On it", null, emptyList(), false)
+        val file: suspend () -> OutgoingAttachment = { OutgoingAttachment("/cache/a.txt", "a.txt", "text/plain", 1, null, null) }
+        for ((what, act) in listOf<Pair<String, suspend (MatrixConversation) -> Unit>>("The newest" to { it.showNewest() },
+            "A message" to { it.send(message) }, "A file" to { it.sendAttachments(listOf(file)) })) {
+            val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+            live.sendResults.send(Result.success(object : SendHandle(NoHandle) {}))
+            val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))).apply { aroundReady = CompletableDeferred() }
+            val conversation = MatrixConversation(backgroundScope, room, work = work)
+            conversation.state.first { !it.loading }
+            val seen = mutableListOf<ConversationState>()
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { conversation.state.collect { seen += it } }
+            conversation.goTo("\$old")
+            runCurrent()
+            act(conversation)
+            runCurrent()
+            checkNotNull(room.aroundReady).complete(Unit)
+            advanceUntilIdle()
+            assertTrue("$what is the reader's last word", seen.none { it.focused })
+            conversation.close()
+        }
+    }
+
+    // capability: conversation.history
+    @Test fun aPageAskedForDuringAJumpLoadsOnceTheJumpFails() = runTest {
+        for (fails in listOf(true, false)) {
+            val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest"))).apply { page.complete(true) }
+            val around = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"))).apply { page.complete(true) }
+            val room = JumpRoom(live, around).apply {
+                aroundReady = CompletableDeferred()
+                if (fails) aroundFailure = IllegalStateException("Offline")
+            }
+            val conversation = MatrixConversation(backgroundScope, room, work = work)
+            conversation.state.first { !it.loading }
+            conversation.goTo("\$old")
+            runCurrent()
+            repeat(3) { conversation.loadOlder() }
+            runCurrent()
+            assertEquals("The jump goes first", 0, live.pages)
+            checkNotNull(room.aroundReady).complete(Unit)
+            conversation.state.first { if (fails) !it.hasMore else it.focused }
+            advanceUntilIdle()
+            assertEquals("Once, and only where it was asked", if (fails) 1 to 0 else 0 to 0, live.pages to around.pages)
+            conversation.close()
+        }
+    }
+
+    // capability: conversation.jump-to-newest
+    @Test fun reachingTheNewestDuringAJumpTurnsLiveOnceTheJumpFails() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"))))
+        val conversation = MatrixConversation(backgroundScope, room, at = "\$old", work = work)
+        conversation.state.first { it.focused && !it.loading }
+        live.emit(listOf(TimelineDiff.PushFront(conversationItem("old-live", "\$old", "Earlier"))))
+        room.aroundReady = CompletableDeferred()
+        room.aroundFailure = IllegalStateException("Offline")
+        conversation.goTo("\$older")
+        runCurrent()
+        conversation.loadNewer("\$old")
+        runCurrent()
+        checkNotNull(room.aroundReady).complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("Earlier", "Latest"), conversation.state.value.rows.messages.map { it.body })
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun theNoticeOfAFailedJumpGoesEvenWhenAnotherJumpFollows() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        val room = JumpRoom(live, ConversationTimeline(emptyList())).apply { aroundFailure = IllegalStateException("Offline") }
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
+        conversation.state.first { !it.loading }
+        conversation.goTo("\$old")
+        conversation.state.first { it.notice != null }
+        conversation.goTo("\$new")
+        advanceUntilIdle()
+        assertNull(conversation.state.value.notice)
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aJumpInAThreadLoadsRepliesUntilItsOwnIsThere() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val timeline = object : Timeline(NoHandle) {
+            private var listener: TimelineListener? = null
+            private var page = 0
+            override suspend fun addListener(listener: TimelineListener): TaskHandle {
+                this.listener = listener
+                listener.onUpdate(listOf(TimelineDiff.Reset(listOf(conversationItem("root", "\$root", "Root"), conversationItem("r9", "\$r9", "Reply 9")))))
+                return object : TaskHandle(NoHandle) { override fun cancel() = Unit }
+            }
+            override suspend fun paginateBackwards(numEvents: UShort): Boolean {
+                gate.await()
+                page++
+                listener?.onUpdate(listOf(TimelineDiff.Insert(1u, conversationItem("r${9 - page}", "\$r${9 - page}", "Reply ${9 - page}"))))
+                return page == 4
+            }
+        }
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = work)
+        val before = conversation.state.first { !it.loading && !it.preview && it.rows.messages.size == 2 }
+        val seen = mutableListOf<ConversationState>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { conversation.state.collect { seen += it } }
+        assertTrue(conversation.goTo("\$r7"))
+        gate.complete(Unit)
+        val there = conversation.state.first { it.highlight == "\$r7" }
+        assertEquals(before.jump + 1, there.jump)
+        assertTrue("The replies on screen stay: $seen", seen.all { state -> !state.preview && state.rows.messages.any { it.eventId == "\$r9" } })
+        conversation.goTo("\$gone")
+        assertEquals("Couldn’t open this message.", conversation.state.first { it.notice != null }.notice)
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
     @Test fun aMessageWhoseSurroundingsCantLoadStillOpensTheConversationLive() = runTest {
         val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
         val room = JumpRoom(live, ConversationTimeline(emptyList())).apply { aroundFailure = IllegalStateException("Offline") }
-        val conversation = MatrixConversation(backgroundScope, room, at = "\$old")
+        val conversation = MatrixConversation(backgroundScope, room, at = "\$old", work = work)
 
         val opened = conversation.state.first { !it.loading }
         assertEquals(listOf("Latest"), opened.rows.messages.map { it.body })
@@ -1576,14 +1740,14 @@ class MatrixConversationTest {
     @Test fun theNewLineGoesAboveTheFirstMessageAfterTheReadMarkerAndNeverInAThread() = runTest {
         val items = listOf(conversationItem("a", "\$a", "Read"), readMarker(), conversationItem("b", "\$b", "Unread"))
         val timeline = ConversationTimeline(items)
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         assertEquals("\$b", conversation.state.first { !it.loading }.firstUnread)
         // Reading moves the marker after the newest message.
         timeline.emit(listOf(TimelineDiff.Remove(1u), TimelineDiff.PushBack(readMarker())))
         conversation.state.first { it.firstUnread == null }
         conversation.close()
 
-        val thread = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)), threadRoot = "\$a")
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)), threadRoot = "\$a", work = work)
         assertNull(thread.state.first { !it.loading }.firstUnread)
         thread.close()
     }
@@ -1594,7 +1758,7 @@ class MatrixConversationTest {
         val around = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"), readMarker(),
             conversationItem("next", "\$next", "Unread")))
         val room = JumpRoom(live, around)
-        val conversation = MatrixConversation(backgroundScope, room, at = "\$old", resume = true)
+        val conversation = MatrixConversation(backgroundScope, room, at = "\$old", resume = true, work = work)
 
         val opened = conversation.state.first { !it.loading }
         assertEquals(listOf("Earlier", "Unread"), opened.rows.messages.map { it.body })
@@ -1608,7 +1772,7 @@ class MatrixConversationTest {
     // capability: conversation.unread-line
     @Test fun anUnreadConversationWithoutItsReadMarkerYetHasItsNewLineForThatVisitOnly() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"), conversationItem("next", "\$next", "Unread")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), at = "\$old", resume = true)
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), at = "\$old", resume = true, work = work)
         assertEquals("\$next", conversation.state.first { !it.loading }.firstUnread)
 
         conversation.clearVisit()
@@ -1621,7 +1785,7 @@ class MatrixConversationTest {
     // capability: conversation.jump-to-message
     @Test fun aSecondJumpToTheSameMessageLandsAgain() = runTest {
         val conversation = MatrixConversation(backgroundScope,
-            ConversationRoom(ConversationTimeline(listOf(conversationItem("one", "\$one", "Hello")))), at = "\$one")
+            ConversationRoom(ConversationTimeline(listOf(conversationItem("one", "\$one", "Hello")))), at = "\$one", work = work)
         assertFalse(conversation.state.first { it.highlight == "\$one" }.landed)
         conversation.landed()
         assertTrue(conversation.state.value.landed)
@@ -1635,7 +1799,7 @@ class MatrixConversationTest {
         val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
         val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("reply", "\$reply", "In a thread"))),
             threadRoots = mapOf("\$reply" to "\$root"))
-        val conversation = MatrixConversation(backgroundScope, room, at = "\$reply", resume = true)
+        val conversation = MatrixConversation(backgroundScope, room, at = "\$reply", resume = true, work = work)
 
         assertEquals(listOf("Latest"), conversation.state.first { !it.loading }.rows.messages.map { it.body })
         assertEquals(listOf<TimelineFocus>(TimelineFocus.Live(true)), room.focuses)
@@ -1647,7 +1811,7 @@ class MatrixConversationTest {
         val root = ConversationMessage("channel-row", "\$root", "@mira:example.org", "Mira Chen", "Plan?", null,
             1_700_000_000_000L, MessageKind.Text, MessageSendState.Sent, false, "MC", 0, grouped = true)
         val timeline = ConversationTimeline(emptyList())
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = root)
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = root, work = work)
 
         val first = conversation.state.value
         assertFalse("The root needs no wait", first.loading)
@@ -1670,7 +1834,7 @@ class MatrixConversationTest {
         val channel = MutableStateFlow(ConversationState(rows = listOf(channelCopy("Plan for Friday"))))
         val timeline = ConversationTimeline(emptyList())
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root",
-            root = channelCopy("Plan for Friday"))
+            root = channelCopy("Plan for Friday"), work = work)
         backgroundScope.launch { conversation.followRoot(channel) }
         runCurrent()
         timeline.emit(listOf(TimelineDiff.Reset(listOf(conversationItem("thread-root", "\$root", "Plan?"),
@@ -1700,7 +1864,7 @@ class MatrixConversationTest {
             1_700_000_000_000L, MessageKind.Attachment, MessageSendState.Sent, false, "MC", 0, attachment = file)
         val channel = MutableStateFlow(ConversationState(rows = listOf(channelRow)))
         val timeline = ConversationTimeline(emptyList())
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = channelRow)
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = channelRow, work = work)
         backgroundScope.launch { conversation.followRoot(channel) }
         runCurrent()
         // The channel lets the row go from its loaded history; then the thread hears it was deleted.
@@ -1717,7 +1881,7 @@ class MatrixConversationTest {
     @Test fun aThreadOpenedWithACountSaysItUntilItLoadsToItsRootThenCountsWhatItLoaded() = runTest {
         // Opened from Threads: no channel holds the root, and the thread's newest page has one reply.
         val timeline = ConversationTimeline(listOf(conversationItem("reply-3", "\$reply3", "Third")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", openedWith = 5)
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", openedWith = 5, work = work)
         assertEquals(5, conversation.state.value.replies)
         assertEquals(5, conversation.state.first { it.rows.messages.any { row -> row.body == "Third" } }.replies)
         // A change to a reply rebuilds the rows; the count stays the one it was opened with.
@@ -1740,7 +1904,7 @@ class MatrixConversationTest {
         val channel = MutableStateFlow(ConversationState(rows = listOf(channelRow(replies(3)))))
         val timeline = ConversationTimeline(listOf(conversationItem("reply", "\$reply", "Yes")))
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root",
-            root = channelRow(replies(3)), openedWith = 3)
+            root = channelRow(replies(3)), openedWith = 3, work = work)
         backgroundScope.launch { conversation.followRoot(channel) }
         timeline.pageStarted.await()
         assertEquals(3, conversation.state.value.replies)
@@ -1762,7 +1926,7 @@ class MatrixConversationTest {
         val channel = MutableStateFlow(ConversationState(rows = listOf(channelRow)))
         val timeline = ConversationTimeline(listOf(conversationItem("one", "\$one", "Yes")))
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root",
-            root = channelRow, openedWith = 1)
+            root = channelRow, openedWith = 1, work = work)
         backgroundScope.launch { conversation.followRoot(channel) }
         timeline.pageStarted.await()
         // The page ends before its rows arrive: the count waits for them rather than counting what came before.
@@ -1794,7 +1958,7 @@ class MatrixConversationTest {
             conversationItem("other", "\$other", "Hello")))
         val room = ConversationRoom(timeline)
         room.threads = listOf(listed("\$root", 5u), listed("\$other", 2u))
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         val rows = conversation.state.first { state -> state.rows.messages.any { it.body == "Hello" && it.shownThread != null } }.rows.messages
         assertEquals(5, rows.single { it.body == "PR 417" }.shownThread?.replies)
         conversation.close()
@@ -1805,7 +1969,7 @@ class MatrixConversationTest {
             conversationItem("other", "\$other", "Hello")))
         val room = ConversationRoom(timeline)
         room.threads = listOf(listed("\$root", 5u), listed("\$other", 2u))
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         val rows = conversation.state.first { state -> state.rows.messages.any { it.body == "Hello" && it.shownThread != null } }.rows.messages
         assertEquals(5, rows.single { it.body == "PR 417" }.shownThread?.replies)
         conversation.close()
@@ -1816,7 +1980,7 @@ class MatrixConversationTest {
             conversationItem("other", "\$other", "Hello")))
         val room = ConversationRoom(timeline)
         room.threads = listOf(listed("\$root", 5u), listed("\$other", 2u))
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         val rows = conversation.state.first { state -> state.rows.messages.any { it.body == "Hello" && it.shownThread != null } }.rows.messages
         val root = rows.single { it.body == "PR 417" }
         assertEquals(7, root.shownThread?.replies)
@@ -1844,7 +2008,7 @@ class MatrixConversationTest {
     // capability: message.thread-summary
     @Test fun aThreadYouWroteInHasItsAnswerUnread() = runTest {
         val timeline = ConversationTimeline(listOf(threadRoot("t1", "Lunch?", "\$mine", "@me:example.org", 2_000u)))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.isNotEmpty() }
         timeline.emit(listOf(TimelineDiff.Set(0u, threadRoot("t1", "Lunch?", "\$answer", "@sam:example.org", 3_000u))))
         assertEquals(setOf("\$t1"), conversation.state.first { it.unreadThreadRoots.isNotEmpty() }.unreadThreadRoots)
@@ -1856,13 +2020,13 @@ class MatrixConversationTest {
         var kept: String? = null
         val thread = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(listOf(
             conversationItem("t1", "\$t1", "Lunch?"), conversationItem("mine", "\$mine", "Yes", editable = true, sender = "@me:example.org")))),
-            threadRoot = "\$t1", written = WrittenThreads { kept = it })
+            threadRoot = "\$t1", written = WrittenThreads { kept = it }, work = work)
         thread.state.first { state -> state.rows.messages.any { it.eventId == "\$mine" } }
         thread.close()
 
         val channel = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(listOf(
             threadRoot("t1", "Lunch?", "\$answer", "@sam:example.org", 3_000u),
-            threadRoot("t2", "Someone else's thread", "\$other", "@sam:example.org", 3_000u)))), written = WrittenThreads(kept))
+            threadRoot("t2", "Someone else's thread", "\$other", "@sam:example.org", 3_000u)))), written = WrittenThreads(kept), work = work)
         assertEquals(setOf("\$t1"), channel.state.first { it.unreadThreadRoots.isNotEmpty() }.unreadThreadRoots)
         channel.close()
     }
@@ -1890,11 +2054,9 @@ class MatrixConversationTest {
         room.eventTimestamps["\$r3"] = 2_000u
         room.eventTimestamps["\$r4-old"] = 2_000u
 
-        val conversation = MatrixConversation(backgroundScope, room)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
         try {
-            val loaded = withContext(Dispatchers.Default) {
-                withTimeout(2_000) { conversation.state.first { it.unreadThreadRoots == setOf("\$t1", "\$t4", "\$t6") } }
-            }
+            val loaded = conversation.state.first { it.unreadThreadRoots == setOf("\$t1", "\$t4", "\$t6") }
             val byId = loaded.rows.messages.associateBy { it.eventId }
             assertEquals(true, byId.getValue("\$t1").shownThread?.unread)
             assertEquals(false, byId.getValue("\$t2").shownThread?.unread)
@@ -1902,38 +2064,46 @@ class MatrixConversationTest {
             assertEquals(true, byId.getValue("\$t4").shownThread?.unread)
 
             conversation.markLocalThreadRead("\$t1", "\$r1")
-            val afterOne = withContext(Dispatchers.Default) {
-                withTimeout(2_000) { conversation.state.first { "\$t1" !in it.unreadThreadRoots } }
-            }
+            val afterOne = conversation.state.first { "\$t1" !in it.unreadThreadRoots }
             assertEquals(false, afterOne.rows.messages.single { it.eventId == "\$t1" }.shownThread?.unread)
             assertEquals(setOf("\$t4", "\$t6"), afterOne.unreadThreadRoots)
 
             val snapshot = conversation.snapshotThreads()
             // A newer reply arriving on `$t4` after the snapshot must keep its unread dot when the snapshot applies.
             timeline.emit(listOf(TimelineDiff.Set(3u, threadRoot("t4", "Same-ms unread", "\$r4-after", "@sam:example.org", 3_000u))))
-            withContext(Dispatchers.Default) {
-                withTimeout(2_000) {
-                    conversation.state.first {
-                        it.rows.messages.single { m -> m.eventId == "\$t4" }.shownThread?.lastReplyEventId == "\$r4-after"
-                    }
-                }
+            conversation.state.first {
+                it.rows.messages.single { m -> m.eventId == "\$t4" }.shownThread?.lastReplyEventId == "\$r4-after"
             }
             conversation.markAllLocalThreadsRead(snapshot)
             conversation.markLocalThreadRead("\$t4", "\$r4-old", 2_000L)
-            val afterSnapshot = withContext(Dispatchers.Default) {
-                withTimeout(2_000) { conversation.state.first { "\$t6" !in it.unreadThreadRoots } }
-            }
+            val afterSnapshot = conversation.state.first { "\$t6" !in it.unreadThreadRoots }
             assertEquals("Newer reply after snapshot stays unread", setOf("\$t4"), afterSnapshot.unreadThreadRoots)
 
             val freshSnapshot = conversation.snapshotThreads()
             conversation.markAllLocalThreadsRead(freshSnapshot)
-            val afterAll = withContext(Dispatchers.Default) {
-                withTimeout(2_000) { conversation.state.first { it.unreadThreadRoots.isEmpty() } }
-            }
+            val afterAll = conversation.state.first { it.unreadThreadRoots.isEmpty() }
             assertEquals(false, afterAll.rows.messages.single { it.eventId == "\$t4" }.shownThread?.unread)
         } finally {
             conversation.close()
         }
+    }
+
+    // capability: thread.open
+    @Test fun aThreadThatStartsLoadingBeforeItsOpenerGoesOnStillLoads() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("reply", "\$reply", "Yes")))
+        val opening = java.util.concurrent.atomic.AtomicBoolean(true)
+        // The phone can pause whoever opens the thread for longer than the thread takes to ask for its first page.
+        val work = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                val first = opening.getAndSet(false)
+                Dispatchers.Default.dispatch(context, block)
+                if (first) runBlocking { withTimeoutOrNull(5_000) { timeline.pageStarted.await() } }
+            }
+        }
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = work)
+        assertTrue(timeline.pageStarted.isCompleted)
+        assertNull(conversation.state.value.error)
+        conversation.close()
     }
 
     @Test fun aThreadOpenedOnARootThatCountsRepliesSaysSoFromItsFirstFrame() = runTest {
@@ -1941,7 +2111,7 @@ class MatrixConversationTest {
             MessageKind.Text, MessageSendState.Sent, false, "MC", 0, thread = MessageThread(4, null, null))
         // Opened from Reply in thread, which shows no count.
         val timeline = ConversationTimeline(listOf(conversationItem("reply", "\$reply", "Yes")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = root)
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = root, work = work)
         assertEquals(4, conversation.state.value.replies)
         assertEquals(4, opening(root).replies)
         timeline.pageStarted.await()
@@ -1953,7 +2123,7 @@ class MatrixConversationTest {
         val thread = listOf(conversationItem("root", "\$root", "Plan?"), conversationItem("one", "\$one", "Yes"),
             conversationItem("two", "\$two", "Agreed"))
         val timeline = ConversationTimeline(thread)
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root")
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = work)
         conversation.state.first { it.rows.messages.any { row -> row.body == "Agreed" } }
         timeline.page.complete(true)
         conversation.loadOlder()
@@ -1969,12 +2139,12 @@ class MatrixConversationTest {
             conversationItem("other", "\$other", "Hello")))
         val channelRoom = ConversationRoom(channelTimeline)
         channelRoom.threads = listOf(listed("\$root", 5u), listed("\$other", 2u))
-        val channel = MatrixConversation(backgroundScope, channelRoom)
+        val channel = MatrixConversation(backgroundScope, channelRoom, work = work)
         val root = channel.state.first { state -> state.rows.messages.any { it.body == "Hello" && it.shownThread != null } }
             .rows.messages.first()
         // Opened from Activity, which showed no count, with the thread's older replies still to load.
         val threadTimeline = ConversationTimeline(listOf(conversationItem("reply", "\$reply", "Yes")))
-        val thread = MatrixConversation(backgroundScope, ConversationRoom(threadTimeline), threadRoot = "\$root", root = root)
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(threadTimeline), threadRoot = "\$root", root = root, work = work)
         backgroundScope.launch { thread.followRoot(channel.state) }
         threadTimeline.pageStarted.await()
         assertNull(thread.state.value.replies)
@@ -1990,13 +2160,13 @@ class MatrixConversationTest {
             conversationItem("other", "\$other", "Hello")))
         val channelRoom = ConversationRoom(channelTimeline)
         channelRoom.threads = listOf(listed("\$root", 5u), listed("\$other", 2u))
-        val channel = MatrixConversation(backgroundScope, channelRoom)
+        val channel = MatrixConversation(backgroundScope, channelRoom, work = work)
         val root = channel.state.first { state -> state.rows.messages.any { it.body == "Hello" && it.shownThread != null } }
             .rows.messages.first()
         assertEquals(5, root.shownThread?.replies)
         // Opened from the bar, with its five and the thread's older replies still to load.
         val thread = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(
-            listOf(conversationItem("reply", "\$reply", "Yes")))), threadRoot = "\$root", root = root, openedWith = 5)
+            listOf(conversationItem("reply", "\$reply", "Yes")))), threadRoot = "\$root", root = root, openedWith = 5, work = work)
         backgroundScope.launch { thread.followRoot(channel.state) }
         // Once the channel's copy of the root, still counting zero, has reached the thread, the line says five.
         channelTimeline.emit(listOf(TimelineDiff.Set(0u, conversationItem("root", "\$root", "PR 417, edited",
@@ -2018,7 +2188,7 @@ class MatrixConversationTest {
             ))
         }
         timeline.page.complete(true)
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = root)
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = root, work = work)
         val loaded = conversation.state.first { it.rows.messages.size == 2 && !it.hasMore }
         assertEquals(listOf("Plan?", "First reply"), loaded.rows.messages.map { it.body })
         conversation.close()
@@ -2027,7 +2197,7 @@ class MatrixConversationTest {
     @Test fun resetAfterBlankPagesAllowsPagingOlderHistoryAgain() = runTest {
         val timeline = ConversationTimeline(emptyList())
         timeline.page.complete(false)
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root")
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = work)
         conversation.state.first { !it.loading && !it.loadingHistory && timeline.pages == 5 }
         // A timeline Reset starts over from the live end, so blankPages must reset and allow loadOlder again.
         timeline.emit(listOf(TimelineDiff.Reset(emptyList())))
@@ -2065,7 +2235,7 @@ class MatrixConversationTest {
             conversationItem("m2", "\$m2", "After", sender = "@mira:example.org", timestamp = 1_700_000_010_000u),
         )
 
-        val channel = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)))
+        val channel = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)), work = work)
         val channelState = channel.state.first { !it.loading }
         assertEquals(listOf("day-1", "m1", "sys-1", "sys-2", "m2"), channelState.rows.map { it.id })
         val notice = channelState.rows[2] as SystemNotice
@@ -2076,7 +2246,7 @@ class MatrixConversationTest {
         channel.close()
 
         val dmRoom = ConversationRoom(ConversationTimeline(items)).apply { direct = true }
-        val dm = MatrixConversation(backgroundScope, dmRoom)
+        val dm = MatrixConversation(backgroundScope, dmRoom, work = work)
         val dmState = dm.state.first { !it.loading }
         assertEquals(listOf("day-1", "m1", "m2"), dmState.rows.map { it.id })
         // Flipping room classification live reconciles notices without reopening the timeline.
@@ -2094,12 +2264,12 @@ class MatrixConversationTest {
         )
         dm.close()
 
-        val thread = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)), threadRoot = "\$m1")
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)), threadRoot = "\$m1", work = work)
         val threadState = thread.state.first { !it.loading }
         assertTrue(threadState.rows.none { it is SystemNotice })
         thread.close()
 
-        val pins = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)), view = ConversationView.Pins)
+        val pins = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)), view = ConversationView.Pins, work = work)
         val pinsState = pins.state.first { !it.loading }
         assertTrue(pinsState.rows.none { it is SystemNotice })
         pins.close()
@@ -2116,7 +2286,7 @@ class MatrixConversationTest {
             dateDivider("day-2", 1_700_100_000_000u),
             conversationItem("m1", "\$m1", "Hello", sender = "@mira:example.org", timestamp = 1_700_100_001_000u),
         )
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)), work = work)
         val state = conversation.state.first { !it.loading }
         assertEquals(listOf("day-1", "sys-1", "day-2", "m1"), state.rows.map { it.id })
         conversation.close()
@@ -2141,13 +2311,11 @@ class MatrixConversationTest {
             false
         }
         val live = ConversationTimeline(listOf(conversationItem("latest", "\$latest", "Latest")))
-        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old")
+        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old", work = work)
         try {
             conversation.state.first { !it.loading && it.focused }
             conversation.loadNewer("\$old")
-            val advanced = withContext(Dispatchers.Default) {
-                withTimeout(2_000) { conversation.state.first { it.rows.any { row -> row is SystemNotice && row.eventId == "\$sys-1" } } }
-            }
+            val advanced = conversation.state.first { it.rows.any { row -> row is SystemNotice && row.eventId == "\$sys-1" } }
             assertEquals("A forward page with a visible system notice finishes without error", null, advanced.error)
             assertEquals("Only one forward page is needed once a notice appears", 1, page)
         } finally {
@@ -2161,7 +2329,7 @@ class MatrixConversationTest {
             1_700_000_000_000L, MessageKind.Text, MessageSendState.Sent, false, "S", 0)
         val tail = (51..80).map { conversationItem("r$it", "\$r$it", "Reply $it", timestamp = 1_700_000_000_000uL + it.toULong() * 1_000uL) }
         val timeline = ConversationTimeline(tail)
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = rootRow, openedWith = 80)
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = rootRow, openedWith = 80, work = work)
         try {
             timeline.pageStarted.await()
             val held = conversation.state.value
@@ -2187,7 +2355,7 @@ class MatrixConversationTest {
     @Test fun jumpingToOlderThreadReplyKeepsPreviewUntilTargetArrives() = runTest {
         val tail = (51..80).map { conversationItem("r$it", "\$r$it", "Reply $it", timestamp = 1_700_000_000_000uL + it.toULong() * 1_000uL) }
         val timeline = ConversationTimeline(tail)
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$r10")
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$r10", work = work)
         try {
             timeline.pageStarted.await()
             val seeking = conversation.state.value
@@ -2223,18 +2391,18 @@ class MatrixConversationTest {
             override suspend fun paginateBackwards(numEvents: UShort): Boolean {
                 pages++
                 val id = 100 - pages
-                val eventId = if (pages == 6) "\$very-old" else "\$r$id"
+                val eventId = if (pages == 11) "\$very-old" else "\$r$id"
                 listener?.onUpdate(listOf(TimelineDiff.PushFront(
                     conversationItem("r$id", eventId, "Reply $id", timestamp = 1_700_000_000_000uL + id.toULong() * 1_000uL),
                 )))
-                return pages >= 6
+                return pages >= 11
             }
         }
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$very-old")
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", at = "\$very-old", work = work)
         try {
             val afterSearch = conversation.state.first { !it.loading && !it.preview && !it.seekingTarget }
-            assertNull("Target beyond 5-page search cap is not highlighted", afterSearch.highlight)
-            assertEquals(5, pages)
+            assertNull("Target beyond the search cap is not highlighted", afterSearch.highlight)
+            assertEquals(10, pages)
             conversation.loadOlder().join()
             val afterManualPage = conversation.state.first { !it.hasMore }
             assertNull("Expired target must stay cleared so later pages never hijack scroll/highlight", afterManualPage.highlight)
@@ -2255,7 +2423,7 @@ class MatrixConversationTest {
         ProfileDetails.Unavailable, false, null), null, replies)
 }
 
-private class JumpRoom(private val live: Timeline, private val around: Timeline,
+internal class JumpRoom(private val live: Timeline, private val around: Timeline,
     private val threadRoots: Map<String, String> = emptyMap()) : Room(NoHandle) {
     val focuses = mutableListOf<TimelineFocus>()
     val receipts = mutableMapOf<Pair<ReceiptType, ReceiptThread>, UserReceipt>()
@@ -2276,12 +2444,14 @@ private class JumpRoom(private val live: Timeline, private val around: Timeline,
         }
     }
     var aroundFailure: Exception? = null
+    /** Holds the timeline around a message back until it completes, as a slow server does. */
+    var aroundReady: CompletableDeferred<Unit>? = null
     override suspend fun isDirect(): Boolean = false
     override suspend fun setUnreadFlag(newValue: Boolean) = Unit
     override fun ownUserId(): String = "@me:example.org"
     override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline {
         focuses += configuration.focus
-        if (configuration.focus is TimelineFocus.Event) aroundFailure?.let { throw it }
+        if (configuration.focus is TimelineFocus.Event) { aroundReady?.await(); aroundFailure?.let { throw it } }
         return if (configuration.focus is TimelineFocus.Event) around else live
     }
 }
@@ -2334,6 +2504,7 @@ internal class ConversationRoom(private val value: Timeline) : Room(NoHandle) {
     fun queue(update: RoomSendQueueUpdate) = queueListeners.forEach { it.onUpdate(update) }
     /** Events sent straight to the room, past its send queue, as their type and JSON content. */
     val raw = Channel<Pair<String, String>>(Channel.UNLIMITED)
+    override fun membership() = org.matrix.rustcomponents.sdk.Membership.JOINED
     override suspend fun sendRaw(eventType: String, content: String): String {
         // As the bindings refuse a call on a closed room.
         check(!uniffiIsDestroyed) { "Room object has already been destroyed" }
@@ -2474,16 +2645,16 @@ internal class ConversationContent(val type: MessageType) : RoomMessageEventCont
 }
 
 /** The parent a quote shows once the SDK has it. */
-private val quotedParent = EmbeddedEventDetails.Ready(
+internal val quotedParent = EmbeddedEventDetails.Ready(
     TimelineItemContent.MsgLike(MsgLikeContent(
         MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Ship it?", null)), "Ship it?", false, null)), null, null, null)),
     "@sam:example.org", ProfileDetails.Ready("Sam Okafor", false, null, null, null), 1_700_000_000_000u, EventOrTransactionId.EventId("\$p"))
 
-/** The reply `$b`, "Yes", with what the SDK holds of its parent `$p`. */
-private fun quoting(parent: EmbeddedEventDetails) = conversationItem("b", "\$b", "Yes", content = TimelineItemContent.MsgLike(MsgLikeContent(
+/** A reply, "Yes", with what the SDK holds of its parent. */
+internal fun quoting(parent: EmbeddedEventDetails, id: String = "b", parentId: String = "\$p") = conversationItem(id, "\$$id", "Yes", content = TimelineItemContent.MsgLike(MsgLikeContent(
     MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Yes", null)), "Yes", false, null)),
     object : InReplyToDetails(NoHandle) {
-        override fun eventId(): String = "\$p"
+        override fun eventId(): String = parentId
         override fun event(): EmbeddedEventDetails = parent
     }, null, null)))
 

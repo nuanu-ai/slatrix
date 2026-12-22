@@ -61,6 +61,16 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 
+/** Asks before signing out of [userId], or of a saved session that can't be opened. */
+@Composable
+internal fun SignOutQuestion(userId: String?, onDismiss: () -> Unit, onSignOut: () -> Unit) = AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Sign out?") },
+    text = userId?.let { { Text(it) } },
+    confirmButton = { TextButton(onClick = { onDismiss(); onSignOut() }) { Text("Sign out") } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+)
+
 /**
  * You, pushed from Home's avatar as Slack does: who is signed in, Preferences, and signing out. Without a profile
  * [name], the ID's localpart stands in.
@@ -71,15 +81,7 @@ fun LiveYouScreen(userId: String, name: String?, onPreferences: () -> Unit, onSi
     val colors = SlatrixTheme.colors
     val localpart = DisplayNames.localpart(userId)
     var confirming by rememberSaveable { mutableStateOf(false) }
-    if (confirming) {
-        AlertDialog(
-            onDismissRequest = { confirming = false },
-            title = { Text("Sign out?") },
-            text = { Text(userId) },
-            confirmButton = { TextButton(onClick = { confirming = false; onSignOut() }) { Text("Sign out") } },
-            dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
-        )
-    }
+    if (confirming) SignOutQuestion(userId, { confirming = false }, onSignOut)
     PushedPage("You", onBack) {
         item {
             Row(Modifier.fillMaxWidth().padding(UiMetrics.GapLarge),

@@ -1,0 +1,179 @@
+{
+  "about": "Which <table> in a message's html shows as a table. shown is what the message shows from top to bottom: text, its line breaks included, or a table with its header (null without one), its rows and whether each column is numeric, which sets it against its end. A cell is its text or, when formatted, its runs as in message-format.json. A table needs two columns, a row under its header, something in one of its cells, plain lines of text in its cells, none merged and no text outside them, and sits in no quote, list or other table; any other is a line of text per row, its cells set apart by \" · \". A column is numeric when its cells under the header are numbers, each with a sign, a currency and a unit of up to three letters at most; blanks and dashes don't count, but one of them must be a number. A message's plain body is \"plain body\". limits: how much of a table a message holds before one turns into lines of text. A message is as many tables as tables says, or one, each of that many columns and rows and each cell holding 1; short rows hold one cell but the first. table is whether the last one shows as a table.",
+  "cases": [
+    {
+      "name": "A header row and body rows",
+      "html": "<table><thead><tr><th>Service</th><th>p95</th></tr></thead><tbody><tr><td>billing</td><td>180 ms</td></tr><tr><td>web</td><td>95 ms</td></tr></tbody></table>",
+      "shown": [{"header": ["Service", "p95"], "rows": [["billing", "180 ms"], ["web", "95 ms"]], "numeric": [false, true]}]
+    },
+    {
+      "name": "A first row of th cells is a header without a thead",
+      "html": "<table><tr><th>Name</th><th>Role</th></tr><tr><td>Anna</td><td>Lead</td></tr></table>",
+      "shown": [{"header": ["Name", "Role"], "rows": [["Anna", "Lead"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "A first row of td cells in a thead is a header too",
+      "html": "<table><thead><tr><td>Name</td><td>Role</td></tr></thead><tbody><tr><td>Anna</td><td>Lead</td></tr></tbody></table>",
+      "shown": [{"header": ["Name", "Role"], "rows": [["Anna", "Lead"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "A table can have no header",
+      "html": "<table><tr><td>Anna</td><td>Lead</td></tr><tr><td>Sam</td><td>Design</td></tr></table>",
+      "shown": [{"header": null, "rows": [["Anna", "Lead"], ["Sam", "Design"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "One row is enough",
+      "html": "<table><tr><td>Anna</td><td>Lead</td></tr></table>",
+      "shown": [{"header": null, "rows": [["Anna", "Lead"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "A th that starts a body row is bold, not a header",
+      "html": "<table><tr><th>Anna</th><td>Lead</td></tr></table>",
+      "shown": [{"header": null, "rows": [[[{"text": "Anna", "style": ["bold"]}], "Lead"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "Text before and after a table stays around it",
+      "html": "Status:<table><tr><td>a</td><td>b</td></tr></table><p>Then we go</p>",
+      "shown": [{"text": "Status:"}, {"header": null, "rows": [["a", "b"]], "numeric": [false, false]}, {"text": "Then we go"}]
+    },
+    {
+      "name": "Two tables in a row stay two",
+      "html": "<table><tr><td>a</td><td>b</td></tr></table><table><tr><td>c</td><td>d</td></tr></table>",
+      "shown": [{"header": null, "rows": [["a", "b"]], "numeric": [false, false]}, {"header": null, "rows": [["c", "d"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "Short rows get empty cells, and the widest row sets the columns",
+      "html": "<table><tr><th>Name</th><th>Role</th></tr><tr><td>Anna</td></tr><tr><td>Sam</td><td>Design</td><td>Berlin</td></tr></table>",
+      "shown": [{"header": ["Name", "Role", ""], "rows": [["Anna", "", ""], ["Sam", "Design", "Berlin"]], "numeric": [false, false, false]}]
+    },
+    {
+      "name": "Empty cells and rows keep their place",
+      "html": "<table><tr><td></td><td>b</td></tr><tr><td>c</td><td></td></tr><tr><td></td></tr></table>",
+      "shown": [{"header": null, "rows": [["", "b"], ["c", ""], ["", ""]], "numeric": [false, false]}]
+    },
+    {
+      "name": "A table with nothing in any cell is no table",
+      "html": "<table><thead><tr><th></th><th> </th></tr></thead><tbody><tr><td>&nbsp;</td><td><p></p></td></tr></tbody></table>",
+      "shown": [{"text": "plain body"}]
+    },
+    {
+      "name": "Spaces around a cell's text go, and its paragraphs and line breaks are lines",
+      "html": "<table><tr><td> <p>one</p><p>two</p> </td><td>\n three<br>four </td></tr></table>",
+      "shown": [{"header": null, "rows": [["one\ntwo", "three\nfour"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "Cells keep their formatting, links and mentions",
+      "html": "<table><tr><td><b>Ship</b> it</td><td><a href=\"https://matrix.to/#/@anna:example.org\">Anna</a> <code>x</code></td></tr></table>",
+      "shown": [{"header": null, "rows": [[[{"text": "Ship", "style": ["bold"]}, {"text": " it"}], [{"text": "@Anna", "link": "https://matrix.to/#/@anna:example.org", "mention": "@anna:example.org"}, {"text": " "}, {"text": "x", "style": ["code"]}]]], "numeric": [false, false]}]
+    },
+    {
+      "name": "Signs, grouping, decimals, currency, percent and short units are numbers",
+      "html": "<table><tr><td>−1 240</td><td>$4.50</td><td>0,02 %</td><td>12:30</td><td>2.4 MB</td><td>+3</td></tr></table>",
+      "shown": [{"header": null, "rows": [["−1 240", "$4.50", "0,02 %", "12:30", "2.4 MB", "+3"]], "numeric": [true, true, true, true, true, true]}]
+    },
+    {
+      "name": "Dates, versions with letters, longer words and codes are text",
+      "html": "<table><tr><td>2026-12-01</td><td>4.2.0-rc1</td><td>5 people</td><td>b7f6a3f</td><td>v2</td></tr></table>",
+      "shown": [{"header": null, "rows": [["2026-12-01", "4.2.0-rc1", "5 people", "b7f6a3f", "v2"]], "numeric": [false, false, false, false, false]}]
+    },
+    {
+      "name": "One word makes the whole column text",
+      "html": "<table><tr><td>a</td><td>1</td></tr><tr><td>b</td><td>many</td></tr></table>",
+      "shown": [{"header": null, "rows": [["a", "1"], ["b", "many"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "Blanks and dashes leave a column of numbers one, and alone make none",
+      "html": "<table><tr><td>1</td><td>—</td></tr><tr><td></td><td>-</td></tr><tr><td>–</td><td></td></tr></table>",
+      "shown": [{"header": null, "rows": [["1", "—"], ["", "-"], ["–", ""]], "numeric": [true, false]}]
+    },
+    {
+      "name": "The header doesn't decide",
+      "html": "<table><tr><th>2025</th><th>p95</th></tr><tr><td>plan</td><td>180</td></tr></table>",
+      "shown": [{"header": ["2025", "p95"], "rows": [["plan", "180"]], "numeric": [false, true]}]
+    },
+    {
+      "name": "One column is lines of text",
+      "html": "<table><tr><td>one</td></tr><tr><td>two</td></tr></table>",
+      "shown": [{"text": "one\ntwo"}]
+    },
+    {
+      "name": "A header with nothing under it is a line of text",
+      "html": "<table><tr><th>Name</th><th>Role</th></tr></table>",
+      "shown": [{"text": "Name · Role"}]
+    },
+    {
+      "name": "Merged cells make lines of text",
+      "html": "<table><tr><td colspan=\"2\">both</td></tr><tr><td>a</td><td>b</td></tr></table>",
+      "shown": [{"text": "both\na · b"}]
+    },
+    {
+      "name": "A list, quote, heading, rule or code block in a cell makes lines of text",
+      "html": "<table><tr><td>a</td><td><ul><li>b</li></ul></td></tr></table>",
+      "shown": [{"text": "a ·\n• b"}]
+    },
+    {
+      "name": "A table around another is lines of text, and the one inside still shows",
+      "html": "<table><tr><td>Side</td><td><table><tr><td>a</td><td>b</td></tr></table></td></tr></table>",
+      "shown": [{"text": "Side ·"}, {"header": null, "rows": [["a", "b"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "A table in a quote is lines of the quote",
+      "html": "<blockquote><table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table></blockquote>",
+      "shown": [{"text": "a · b\nc · d"}]
+    },
+    {
+      "name": "A table in a list is lines of its item",
+      "html": "<ul><li><table><tr><td>a</td><td>b</td></tr></table></li></ul>",
+      "shown": [{"text": "• a · b"}]
+    },
+    {
+      "name": "A spoiler in a cell stays hidden",
+      "html": "<table><tr><td>a</td><td data-mx-spoiler>secret</td></tr></table>",
+      "shown": [{"header": null, "rows": [["a", "[Spoiler hidden]"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "A row that is a spoiler stays hidden whole",
+      "html": "<table><tr><td>a</td><td>b</td></tr><tr data-mx-spoiler><td>secret</td><td>too</td></tr></table>",
+      "shown": [{"text": "a · b\n[Spoiler hidden]"}]
+    },
+    {
+      "name": "Text between a table's cells is never lost: the table is lines of text",
+      "html": "<table><tr><td>Pay</td> NOT <td>approved</td></tr></table>",
+      "shown": [{"text": "Pay NOT · approved"}]
+    },
+    {
+      "name": "So is text between its rows",
+      "html": "<table><tr><td>a</td><td>b</td></tr>and then<tr><td>c</td><td>d</td></tr></table>",
+      "shown": [{"text": "a · b\nand then\nc · d"}]
+    },
+    {
+      "name": "A spoiler keeps its place in a line of text too",
+      "html": "<table><tr><td colspan=\"2\">both</td></tr><tr><td>a</td><td data-mx-spoiler>secret</td></tr></table>",
+      "shown": [{"text": "both\na · [Spoiler hidden]"}]
+    },
+    {
+      "name": "A row without cells is no row",
+      "html": "<table><tr><td>a</td><td>b</td></tr><tr></tr><tr><td>c</td><td>d</td></tr><tr></tr></table>",
+      "shown": [{"header": null, "rows": [["a", "b"], ["c", "d"]], "numeric": [false, false]}]
+    },
+    {
+      "name": "So a header with only such a row under it is a line of text",
+      "html": "<table><tr><th>Name</th><th>Role</th></tr><tr></tr></table>",
+      "shown": [{"text": "Name · Role"}]
+    },
+    {
+      "name": "A table without cells shows the plain body",
+      "html": "<table><tr></tr></table>",
+      "shown": [{"text": "plain body"}]
+    }
+  ],
+  "limits": [
+    { "name": "Twenty columns", "columns": 20, "rows": 2, "table": true },
+    { "name": "Twenty-one columns", "columns": 21, "rows": 2, "table": false },
+    { "name": "Three hundred cells", "columns": 3, "rows": 100, "table": true },
+    { "name": "More than three hundred cells", "columns": 3, "rows": 101, "table": false },
+    { "name": "Short rows count with the empty cells they get", "columns": 20, "rows": 16, "short": true, "table": false },
+    { "name": "Three hundred cells in two tables", "columns": 3, "rows": 50, "tables": 2, "table": true },
+    { "name": "A table that takes its message past three hundred cells", "columns": 3, "rows": 51, "tables": 2, "table": false }
+  ]
+}

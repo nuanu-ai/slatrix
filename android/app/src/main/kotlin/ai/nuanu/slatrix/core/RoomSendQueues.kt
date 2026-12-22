@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -25,10 +26,33 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.Client
+import org.matrix.rustcomponents.sdk.DateDividerMode
+import org.matrix.rustcomponents.sdk.EventSendState
+import org.matrix.rustcomponents.sdk.EventTimelineItem
+import org.matrix.rustcomponents.sdk.QueueWedgeError
 import org.matrix.rustcomponents.sdk.RefusedChange
 import org.matrix.rustcomponents.sdk.RoomSendQueueUpdate
 import org.matrix.rustcomponents.sdk.SendQueueRoomUpdateListener
+import org.matrix.rustcomponents.sdk.SendTarget
 import org.matrix.rustcomponents.sdk.TaskHandle
+import org.matrix.rustcomponents.sdk.TimelineConfiguration
+import org.matrix.rustcomponents.sdk.TimelineDiff
+import org.matrix.rustcomponents.sdk.TimelineFilter
+import org.matrix.rustcomponents.sdk.TimelineFocus
+import org.matrix.rustcomponents.sdk.TimelineListener
+import uniffi.matrix_sdk_ui.TimelineReadReceiptTracking
+
+/** How many messages wait in [client]'s send queues, which the SDK tells each new listener before it returns. */
+internal suspend fun unsentCount(client: Client): Int = withContext(Dispatchers.Default) {
+    val waiting = AtomicInteger()
+    client.subscribeToSendQueueUpdates(object : SendQueueRoomUpdateListener {
+        override fun onUpdate(roomId: String, update: RoomSendQueueUpdate) {
+            if (update is RoomSendQueueUpdate.NewLocalEvent) waiting.incrementAndGet()
+            update.destroy()
+        }
+    }).use { it.cancel() }
+    waiting.get()
+}
 
 internal class RoomSendQueues(private val client: Client, private val connection: StateFlow<ConnectionState>,
     private val foreground: StateFlow<Boolean>, private val quietMillis: Long,
@@ -118,7 +142,45 @@ internal class RoomSendQueues(private val client: Client, private val connection
         if (online) runCatching { client.getRoom(room)?.use { if (!it.isSendQueueEnabled()) it.enableSendQueue(true) } }
     }
 
+    /**
+     * Sends again what the server turned down only because the session had expired. The SDK does so when it refreshes a
+     * token, but someone who signed in again has a new one, and until then such a message holds up its whole room. False
+     * when a room couldn't be read.
+     */
+    private suspend fun retryRejected(): Boolean = withContext(Dispatchers.Default) {
+        waiting.value.keys.mapTo(LinkedHashSet()) { it.room }.map { roomId -> quietly {
+            checkNotNull(client.getRoom(roomId)).use { room ->
+                room.timelineWithConfiguration(TimelineConfiguration(TimelineFocus.Live(hideThreadedEvents = false), TimelineFilter.All, null,
+                    DateDividerMode.DAILY, TimelineReadReceiptTracking.DISABLED, false)).use { timeline ->
+                    val loaded = CompletableDeferred<List<EventTimelineItem>>()
+                    val handle = timeline.addListener(object : TimelineListener {
+                        override fun onUpdate(diff: List<TimelineDiff>) {
+                            if (loaded.isActive) loaded.complete(buildList<EventTimelineItem?> {
+                                diff.forEach { change -> applyDiff(change) { it.asEvent() } }
+                            }.filterNotNull())
+                        }
+                    })
+                    try {
+                        for (event in loaded.await()) for (target in event.rejected()) timeline.retrySend(event.eventOrTransactionId, target)
+                    } finally {
+                        runCatching { handle.cancel() }
+                        handle.close()
+                    }
+                }
+            }
+        } != null }.all { it }
+    }
+
+    private fun EventTimelineItem.rejected(): List<SendTarget> {
+        fun EventSendState?.expired() = (this as? EventSendState.SendingFailed)?.error is QueueWedgeError.ExpiredAccessToken
+        return listOfNotNull(SendTarget.Event.takeIf { localSendState.expired() }, SendTarget.Edit.takeIf { editSendState.expired() },
+            SendTarget.Redaction.takeIf { redactionSendState.expired() }) +
+            reactions.filter { reaction -> reaction.senders.any { it.sendState.expired() } }.map { SendTarget.Reaction(it.key) }
+    }
+
     suspend fun run() = coroutineScope {
+        var retried = false
+        var retrying: Job? = null
         data class Retry(val failures: Int, val job: Job)
         val pending = mutableMapOf<Message, Retry>()
         var handle: TaskHandle? = null
@@ -172,6 +234,10 @@ internal class RoomSendQueues(private val client: Client, private val connection
                             withContext(Dispatchers.Default) { runCatching { client.enableAllSendQueues(true) } }
                             // One refused while the queues were held is heard only now.
                             abortRefused()
+                            if (!retried && listening.isCompleted) {
+                                retrying?.cancel()
+                                retrying = launch { retried = retryRejected() }
+                            }
                         }
                     }
                     is Change.Refused -> {
