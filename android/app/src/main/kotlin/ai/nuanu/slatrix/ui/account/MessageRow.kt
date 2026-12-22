@@ -421,7 +421,7 @@ private fun MessageTime(message: ConversationMessage, pinned: Boolean, saved: Bo
     Row(if (failed) Modifier.unseen() else Modifier, verticalAlignment = Alignment.CenterVertically) {
         if (pinned) Icon(rememberVectorPainter(Icons.Outlined.PushPin), ink, "Pinned", mark)
         if (saved) Icon(rememberVectorPainter(SlackIcons.BookmarkFilled), ink, "Saved for later", mark)
-        BasicText(remember(message.timestamp) { timeLabel(message.timestamp) }, style = style, maxLines = 1, color = ink)
+        BasicText(remember(message.timestamp, LocalDay.current?.second) { timeLabel(message.timestamp) }, style = style, maxLines = 1, color = ink)
         if (message.own) ReadTicks(message.sendState == MessageSendState.Sending, message.seen, ink)
     }
     if (message.own) BasicText("Not sent", if (failed) Modifier else Modifier.unseen(), style = style, maxLines = 1, color = ink)

@@ -73,6 +73,15 @@ object Motion {
     fun <T> gentle(visibilityThreshold: T? = null): SpringSpec<T> =
         spring(dampingRatio = GentleDamping, stiffness = GentleStiffness, visibilityThreshold = visibilityThreshold)
 
+    /** The conversation's list as rows arrive, grow and leave: quick, and never past where it rests. */
+    fun <T> list(visibilityThreshold: T? = null): SpringSpec<T> = spring(1f, 900f, visibilityThreshold)
+
+    /** The last of the way to a message far off. */
+    fun <T> land(): TweenSpec<T> = tween(200, easing = CubicBezierEasing(0f, 0f, 0.2f, 1f))
+
+    /** A message that just came, or its place when it doesn't ride in. */
+    fun <T> appear(): TweenSpec<T> = tween(80)
+
     /** The end of a long press, over which a bubble gives. */
     const val HoldMillis = 200
 

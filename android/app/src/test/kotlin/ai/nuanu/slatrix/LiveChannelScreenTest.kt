@@ -27,6 +27,13 @@ import androidx.compose.ui.text.TextLayoutResult
 import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.os.Looper
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import ai.nuanu.slatrix.ui.account.timeLabel
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.performClick
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +72,8 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.swipeRight
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.SimpleTimeZone
+import java.util.TimeZone
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
@@ -83,6 +92,7 @@ import kotlin.math.abs
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -1281,6 +1291,55 @@ class LiveChannelScreenTest {
         assertTrue("Existing message must stay near its prior position on first live arrival ($midLive vs $beforeLive)",
             midLive.top <= beforeLive.top && beforeLive.top - midLive.top < 120.dp)
         compose.mainClock.advanceTimeBy(1_000)
+    }
+
+    // capability: conversation.day-dividers
+    @Test fun dayLabelsTurnOverAtMidnight() = daysTurnOver { announce(Intent.ACTION_DATE_CHANGED) }
+
+    @Test fun daysAndTimesFollowTheTimeZone() = daysTurnOver { announce(Intent.ACTION_TIMEZONE_CHANGED) }
+
+    @Test fun dayLabelsTurnOverWhenTheConversationComesBack() = daysTurnOver { life ->
+        life.currentState = Lifecycle.State.STARTED
+        compose.waitForIdle()
+        life.currentState = Lifecycle.State.RESUMED
+    }
+
+    private fun announce(action: String) {
+        ApplicationProvider.getApplicationContext<Application>().sendBroadcast(Intent(action))
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    /** A message from twenty minutes ago is from today at noon and from yesterday just after midnight, so the zone moves the clock there. */
+    private fun daysTurnOver(notice: (LifecycleRegistry) -> Unit) {
+        val zone = TimeZone.getDefault()
+        val now = System.currentTimeMillis()
+        fun clock(minutes: Int) {
+            val offset = Math.floorMod(minutes - (now / 60_000 % 1_440).toInt() + 720, 1_440) - 720
+            TimeZone.setDefault(SimpleTimeZone(offset * 60_000, "GMT%+03d:%02d".format(offset / 60, abs(offset % 60))))
+        }
+        try {
+            clock(12 * 60)
+            val owner = object : LifecycleOwner {
+                val registry = LifecycleRegistry(this)
+                override val lifecycle get() = registry
+            }
+            compose.runOnUiThread { owner.registry.currentState = Lifecycle.State.RESUMED }
+            val at = now - 20 * 60_000
+            val state = ConversationState(listOf(DayDivider("day", at), message("Just now", minutes = 0).copy(timestamp = at)), loading = false)
+            compose.setContent {
+                CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                    SlatrixTheme { LiveChannelScreen(room, state, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}) }
+                }
+            }
+            compose.onNodeWithText("Today").assertExists()
+            clock(10)
+            compose.runOnUiThread { notice(owner.registry) }
+            compose.waitForIdle()
+            compose.onNodeWithText("Yesterday").assertExists()
+            compose.onNode(hasText(timeLabel(at), substring = true), useUnmergedTree = true).assertExists()
+        } finally {
+            TimeZone.setDefault(zone)
+        }
     }
 
     private fun message(body: String, minutes: Int, sender: String = "Mira", state: MessageSendState = MessageSendState.Sent) =

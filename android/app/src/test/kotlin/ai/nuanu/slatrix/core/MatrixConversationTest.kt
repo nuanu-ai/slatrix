@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.CoroutineContext
@@ -1541,6 +1542,174 @@ class MatrixConversationTest {
     }
 
     // capability: conversation.jump-to-message
+    @Test fun aJumpToAMessageNotLoadedKeepsWhatIsOnScreenUntilItsSurroundingsAreThere() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))).apply { aroundReady = CompletableDeferred() }
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
+        val before = conversation.state.first { !it.loading }
+        val seen = mutableListOf<ConversationState>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { conversation.state.collect { seen += it } }
+
+        assertTrue(conversation.goTo("\$old"))
+        runCurrent()
+        assertEquals(before.rows, conversation.state.value.rows)
+        live.emit(listOf(TimelineDiff.PushBack(conversationItem("newer", "\$newer", "Just came"))))
+        conversation.state.first { it.rows.messages.last().body == "Just came" }
+        checkNotNull(room.aroundReady).complete(Unit)
+        val there = conversation.state.first { it.focused }
+        assertEquals(listOf("Earlier"), there.rows.messages.map { it.body })
+        assertEquals("The rows and what to light up come together", "\$old" to before.jump + 1, there.highlight to there.jump)
+        assertTrue("Never empty or loading: $seen", seen.all { it.rows.isNotEmpty() && !it.loading && !it.preview })
+
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aJumpThatCantLoadLeavesTheConversationAsItIsAndSaysSo() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        for (room in listOf(JumpRoom(live, ConversationTimeline(emptyList())).apply { aroundFailure = IllegalStateException("Offline") },
+            JumpRoom(live, ConversationTimeline(listOf(conversationItem("other", "\$other", "Not it")))))) {
+            val conversation = MatrixConversation(backgroundScope, room, work = work)
+            val before = conversation.state.first { !it.loading }
+            conversation.goTo("\$old")
+            val said = conversation.state.first { it.notice != null }
+            assertEquals("Couldn’t open this message.", said.notice)
+            assertEquals(before, said.copy(notice = null))
+            live.emit(listOf(TimelineDiff.PushBack(conversationItem("newer", "\$newer", "Just came"))))
+            assertEquals("It is still live", "Just came", conversation.state.first { it.rows.size > before.rows.size }.rows.messages.last().body)
+            conversation.close()
+        }
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aJumpToALoadedMessageLeavesTheOneStillLoading() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))).apply { aroundReady = CompletableDeferred() }
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
+        conversation.state.first { !it.loading }
+        conversation.goTo("\$old")
+        runCurrent()
+        conversation.goTo("\$new")
+        checkNotNull(room.aroundReady).complete(Unit)
+        advanceUntilIdle()
+        assertEquals("\$new" to false, conversation.state.value.let { it.highlight to it.focused })
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun goingToTheNewestOrSendingGivesUpAJumpStillLoading() = runTest {
+        val message = ComposerMessage("On it", null, emptyList(), false)
+        val file: suspend () -> OutgoingAttachment = { OutgoingAttachment("/cache/a.txt", "a.txt", "text/plain", 1, null, null) }
+        for ((what, act) in listOf<Pair<String, suspend (MatrixConversation) -> Unit>>("The newest" to { it.showNewest() },
+            "A message" to { it.send(message) }, "A file" to { it.sendAttachments(listOf(file)) })) {
+            val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+            live.sendResults.send(Result.success(object : SendHandle(NoHandle) {}))
+            val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))).apply { aroundReady = CompletableDeferred() }
+            val conversation = MatrixConversation(backgroundScope, room, work = work)
+            conversation.state.first { !it.loading }
+            val seen = mutableListOf<ConversationState>()
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { conversation.state.collect { seen += it } }
+            conversation.goTo("\$old")
+            runCurrent()
+            act(conversation)
+            runCurrent()
+            checkNotNull(room.aroundReady).complete(Unit)
+            advanceUntilIdle()
+            assertTrue("$what is the reader's last word", seen.none { it.focused })
+            conversation.close()
+        }
+    }
+
+    // capability: conversation.history
+    @Test fun aPageAskedForDuringAJumpLoadsOnceTheJumpFails() = runTest {
+        for (fails in listOf(true, false)) {
+            val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest"))).apply { page.complete(true) }
+            val around = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"))).apply { page.complete(true) }
+            val room = JumpRoom(live, around).apply {
+                aroundReady = CompletableDeferred()
+                if (fails) aroundFailure = IllegalStateException("Offline")
+            }
+            val conversation = MatrixConversation(backgroundScope, room, work = work)
+            conversation.state.first { !it.loading }
+            conversation.goTo("\$old")
+            runCurrent()
+            repeat(3) { conversation.loadOlder() }
+            runCurrent()
+            assertEquals("The jump goes first", 0, live.pages)
+            checkNotNull(room.aroundReady).complete(Unit)
+            conversation.state.first { if (fails) !it.hasMore else it.focused }
+            advanceUntilIdle()
+            assertEquals("Once, and only where it was asked", if (fails) 1 to 0 else 0 to 0, live.pages to around.pages)
+            conversation.close()
+        }
+    }
+
+    // capability: conversation.jump-to-newest
+    @Test fun reachingTheNewestDuringAJumpTurnsLiveOnceTheJumpFails() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        val room = JumpRoom(live, ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"))))
+        val conversation = MatrixConversation(backgroundScope, room, at = "\$old", work = work)
+        conversation.state.first { it.focused && !it.loading }
+        live.emit(listOf(TimelineDiff.PushFront(conversationItem("old-live", "\$old", "Earlier"))))
+        room.aroundReady = CompletableDeferred()
+        room.aroundFailure = IllegalStateException("Offline")
+        conversation.goTo("\$older")
+        runCurrent()
+        conversation.loadNewer("\$old")
+        runCurrent()
+        checkNotNull(room.aroundReady).complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("Earlier", "Latest"), conversation.state.value.rows.messages.map { it.body })
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun theNoticeOfAFailedJumpGoesEvenWhenAnotherJumpFollows() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
+        val room = JumpRoom(live, ConversationTimeline(emptyList())).apply { aroundFailure = IllegalStateException("Offline") }
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
+        conversation.state.first { !it.loading }
+        conversation.goTo("\$old")
+        conversation.state.first { it.notice != null }
+        conversation.goTo("\$new")
+        advanceUntilIdle()
+        assertNull(conversation.state.value.notice)
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aJumpInAThreadLoadsRepliesUntilItsOwnIsThere() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val timeline = object : Timeline(NoHandle) {
+            private var listener: TimelineListener? = null
+            private var page = 0
+            override suspend fun addListener(listener: TimelineListener): TaskHandle {
+                this.listener = listener
+                listener.onUpdate(listOf(TimelineDiff.Reset(listOf(conversationItem("root", "\$root", "Root"), conversationItem("r9", "\$r9", "Reply 9")))))
+                return object : TaskHandle(NoHandle) { override fun cancel() = Unit }
+            }
+            override suspend fun paginateBackwards(numEvents: UShort): Boolean {
+                gate.await()
+                page++
+                listener?.onUpdate(listOf(TimelineDiff.Insert(1u, conversationItem("r${9 - page}", "\$r${9 - page}", "Reply ${9 - page}"))))
+                return page == 4
+            }
+        }
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = work)
+        val before = conversation.state.first { !it.loading && !it.preview && it.rows.messages.size == 2 }
+        val seen = mutableListOf<ConversationState>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { conversation.state.collect { seen += it } }
+        assertTrue(conversation.goTo("\$r7"))
+        gate.complete(Unit)
+        val there = conversation.state.first { it.highlight == "\$r7" }
+        assertEquals(before.jump + 1, there.jump)
+        assertTrue("The replies on screen stay: $seen", seen.all { state -> !state.preview && state.rows.messages.any { it.eventId == "\$r9" } })
+        conversation.goTo("\$gone")
+        assertEquals("Couldn’t open this message.", conversation.state.first { it.notice != null }.notice)
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
     @Test fun aMessageWhoseSurroundingsCantLoadStillOpensTheConversationLive() = runTest {
         val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
         val room = JumpRoom(live, ConversationTimeline(emptyList())).apply { aroundFailure = IllegalStateException("Offline") }
@@ -2261,12 +2430,14 @@ private class JumpRoom(private val live: Timeline, private val around: Timeline,
         }
     }
     var aroundFailure: Exception? = null
+    /** Holds the timeline around a message back until it completes, as a slow server does. */
+    var aroundReady: CompletableDeferred<Unit>? = null
     override suspend fun isDirect(): Boolean = false
     override suspend fun setUnreadFlag(newValue: Boolean) = Unit
     override fun ownUserId(): String = "@me:example.org"
     override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline {
         focuses += configuration.focus
-        if (configuration.focus is TimelineFocus.Event) aroundFailure?.let { throw it }
+        if (configuration.focus is TimelineFocus.Event) { aroundReady?.await(); aroundFailure?.let { throw it } }
         return if (configuration.focus is TimelineFocus.Event) around else live
     }
 }
@@ -2459,16 +2630,16 @@ internal class ConversationContent(val type: MessageType) : RoomMessageEventCont
 }
 
 /** The parent a quote shows once the SDK has it. */
-private val quotedParent = EmbeddedEventDetails.Ready(
+internal val quotedParent = EmbeddedEventDetails.Ready(
     TimelineItemContent.MsgLike(MsgLikeContent(
         MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Ship it?", null)), "Ship it?", false, null)), null, null, null)),
     "@sam:example.org", ProfileDetails.Ready("Sam Okafor", false, null, null, null), 1_700_000_000_000u, EventOrTransactionId.EventId("\$p"))
 
-/** The reply `$b`, "Yes", with what the SDK holds of its parent `$p`. */
-private fun quoting(parent: EmbeddedEventDetails) = conversationItem("b", "\$b", "Yes", content = TimelineItemContent.MsgLike(MsgLikeContent(
+/** A reply, "Yes", with what the SDK holds of its parent. */
+internal fun quoting(parent: EmbeddedEventDetails, id: String = "b", parentId: String = "\$p") = conversationItem(id, "\$$id", "Yes", content = TimelineItemContent.MsgLike(MsgLikeContent(
     MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Yes", null)), "Yes", false, null)),
     object : InReplyToDetails(NoHandle) {
-        override fun eventId(): String = "\$p"
+        override fun eventId(): String = parentId
         override fun event(): EmbeddedEventDetails = parent
     }, null, null)))
 
