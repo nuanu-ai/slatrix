@@ -130,6 +130,15 @@ final class FakeClient: Client, @unchecked Sendable {
     }
     override func getRoom(roomId: String) throws -> Room? { roomList.first { $0.id() == roomId } }
     override func userId() throws -> String { "@me:example.org" }
+    /// The rooms the server lets this account into, by ID.
+    var joinable: [String: Room] = [:]
+    private let joins = Recorder<String>()
+    var joined: [String] { joins.all }
+    override func joinRoomByIdOrAlias(roomIdOrAlias: String, serverNames: [String]) async throws -> Room {
+        guard let room = joinable[roomIdOrAlias] else { throw ClientError.Generic(msg: "not invited", details: nil) }
+        joins.append(roomIdOrAlias)
+        return room
+    }
     override func spaceService() async -> SpaceService { spaces }
     override func addRecentEmoji(emoji: String) async throws {}
     /// Coming back to the app asks for your profile; the server doesn't answer.

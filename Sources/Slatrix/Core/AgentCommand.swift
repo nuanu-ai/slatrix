@@ -14,14 +14,15 @@ enum AgentCommand: Equatable {
         slatrix read --as NAME CHANNEL [--limit 1…100]
         slatrix send --as NAME CHANNEL TEXT
 
-        Use the identity from Agent Access. Quote the channel name ('#dev') or room ID ('!id:server').
+        NAME is an id from identities. Quote the channel name ('#dev') or room ID ('!id:server').
         """
 
-    static func prompt(alias: String, executable: String) -> String {
-        let path = executable.replacingOccurrences(of: "'", with: #"'\''"#)
+    static func prompt(name: String, executable: String) -> String {
+        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
+        let (path, name) = (quoted(executable), quoted(name))
         return """
-            Use Slatrix as \(alias). Run '\(path)' --cli rooms --as \(alias) to see your channels.
-            Run '\(path)' --cli --help for syntax. Use --as \(alias) for every read and send.
+            Use Slatrix as \(name). Run \(path) --cli rooms --as \(name) to see your channels.
+            Run \(path) --cli --help for syntax. Use --as \(name) for every read and send.
             """
     }
 

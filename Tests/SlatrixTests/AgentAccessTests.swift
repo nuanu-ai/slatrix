@@ -14,8 +14,7 @@ struct AgentAccessTests {
             ChatRoom(id: "!d:test", name: "Alex", isDirect: true),
         ]
         var access = AgentAccess(
-            alias: "bot", enabled: true,
-            permissions: Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, .write) }))
+            enabled: true, permissions: Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, .write) }))
         let counts = access.channelCounts(in: rooms)
         #expect(counts.allowed == 2)
         #expect(counts.writable == 1)
@@ -24,49 +23,8 @@ struct AgentAccessTests {
     }
 
     // capability: agents.access
-    @Test("validAlias accepts short lowercase ASCII slugs and rejects invalid characters, prefixes, or lengths")
-    func aliasValidation() {
-        let valid = [
-            "a",
-            "0",
-            "work",
-            "team_ops",
-            "corp-eu.2",
-            "a1._-z9",
-            String(repeating: "a", count: 32),
-        ]
-        for alias in valid {
-            #expect(AgentAccess(alias: alias).validAlias, "expected valid alias: \(alias)")
-        }
-
-        let invalid = [
-            "",
-            "Work",
-            "WORK",
-            "my work",
-            " work",
-            "work ",
-            "work\n",
-            "work/sub",
-            "work:1",
-            "@alice:example.org",
-            "café",
-            "абв",
-            ".",
-            "..",
-            ".hidden",
-            "-flag",
-            "_lead",
-            String(repeating: "a", count: 33),
-        ]
-        for alias in invalid {
-            #expect(!AgentAccess(alias: alias).validAlias, "expected invalid alias: \(alias)")
-        }
-    }
-
-    // capability: agents.access
     @Test(
-        "permission(for:) grants read/write on joined channels and rejects disabled, invalid alias, non-joined, spaces, and DMs"
+        "permission(for:) grants read/write on joined channels and rejects disabled, non-joined, spaces, and DMs"
     )
     func permissionPolicy() {
         let publicRead = ChatRoom(id: "!pub-r:example.org", name: "general")
@@ -93,7 +51,7 @@ struct AgentAccessTests {
             knocked.id: .write,
         ]
 
-        let active = AgentAccess(alias: "work", enabled: true, permissions: permissions)
+        let active = AgentAccess(enabled: true, permissions: permissions)
         #expect(active.permission(for: publicRead) == .read)
         #expect(active.permission(for: privateWrite) == .write)
         #expect(active.permission(for: explicitOff) == .off)
@@ -105,14 +63,8 @@ struct AgentAccessTests {
         #expect(active.permission(for: banned) == .off)
         #expect(active.permission(for: knocked) == .off)
 
-        let disabled = AgentAccess(alias: "work", enabled: false, permissions: permissions)
+        let disabled = AgentAccess(enabled: false, permissions: permissions)
         #expect(disabled.permission(for: publicRead) == .off)
         #expect(disabled.permission(for: privateWrite) == .off)
-
-        for badAlias in ["", "Bad", "a/b", ".."] {
-            let invalid = AgentAccess(alias: badAlias, enabled: true, permissions: permissions)
-            #expect(invalid.permission(for: publicRead) == .off)
-            #expect(invalid.permission(for: privateWrite) == .off)
-        }
     }
 }

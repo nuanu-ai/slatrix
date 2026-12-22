@@ -14,10 +14,10 @@ struct AgentAccessHostedTests {
         VoiceOver.listen()
         defer { VoiceOver.done() }
         let rooms = ["!one:example.org", "!two:example.org"].map { ChatRoom(id: $0, name: "general") }
-        let access = AgentAccess(alias: "bot", enabled: true, permissions: [rooms[0].id: .read])
+        let access = AgentAccess(enabled: true, permissions: [rooms[0].id: .read])
         let view = AgentAccessView(
-            accountID: "@bot:example.org", rooms: rooms, access: access, identityError: { _ in nil },
-            error: .constant(nil), save: { _ in })
+            name: "bot", rooms: rooms, access: access, error: .constant(nil), setEnabled: { _ in },
+            setPermission: { _, _ in })
         let hosting = NSHostingView(
             rootView: view.environmentObject(AppearanceStore()).environment(\.metrics, Metrics(zoom: 1.5)))
         let window = offscreenWindow(NSSize(width: 850, height: 920))

@@ -15,7 +15,7 @@ import Testing
         let owner = accounts.current
         owner.user = ChatUser(id: "@owner:example.org", name: "Owner")
         let form = AgentForm(
-            homeserver: server.url, username: "waiting", displayName: "Owner · Claude", alias: "claude-agent")
+            homeserver: server.url, username: "waiting", displayName: "Owner · Claude")
         let result = try await accounts.createAgent(form)
         #expect(result == nil)
         #expect(accounts.current === owner)
@@ -23,7 +23,6 @@ import Testing
         await restarted.restore()
         let pending = try #require(restarted.pendingAgents.first)
         #expect(pending.phase == .approval)
-        #expect(pending.form.alias == "claude-agent")
         #expect(try await restarted.execute(["identities"]) == "[]")
         await #expect(throws: (any Error).self) { try await restarted.createAgent(form) }
         #expect(restarted.pendingAgents.map(\.id) == [pending.id])
@@ -48,7 +47,7 @@ import Testing
         accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
         var form = AgentForm(
             homeserver: username == "unreachable" ? "http://127.0.0.1:1" : server.url, username: username,
-            displayName: "Owner · Claude", alias: "claude-agent")
+            displayName: "Owner · Claude")
         await #expect(throws: (any Error).self) { try await accounts.createAgent(form) }
         #expect(accounts.pendingAgents.isEmpty)
         #expect(try credentials.agents().isEmpty)
@@ -68,7 +67,7 @@ import Testing
         let accounts = Accounts(credentials: credentials, roots: [root.path("data"), root.path("cache")])
         accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
         let form = AgentForm(
-            homeserver: server.url, username: username, displayName: "Owner · Claude", alias: "claude-agent")
+            homeserver: server.url, username: username, displayName: "Owner · Claude")
         await #expect(throws: (any Error).self) { try await accounts.createAgent(form) }
         let pending = try #require(accounts.pendingAgents.first)
         #expect(pending.phase == .unconfirmed)
@@ -93,7 +92,7 @@ import Testing
         let accounts = Accounts(credentials: credentials, roots: [root.path("data"), root.path("cache")])
         accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
         let form = AgentForm(
-            homeserver: server.url, username: "lost", displayName: "Owner · Claude", alias: "claude-agent")
+            homeserver: server.url, username: "lost", displayName: "Owner · Claude")
         await #expect(throws: (any Error).self) { try await accounts.createAgent(form) }
         let pending = try #require(accounts.pendingAgents.first)
         accounts.add()
@@ -121,7 +120,7 @@ import Testing
         let first = Accounts(credentials: credentials, roots: roots)
         first.current.user = ChatUser(id: "@owner:localhost", name: "Owner")
         let created = try await first.createAgent(
-            AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude", alias: "claude-agent"))
+            AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude"))
         let agent = try #require(created)
         let folder = root.path("data").appendingPathComponent("Sessions/\(try #require(agent.agentStoreID))")
         await agent.stopForChecks()
@@ -137,7 +136,7 @@ import Testing
         let returned = try #require(try await restarted.resumeAgent(pending.id))
         #expect(returned.user?.id == "@me:localhost")
         #expect(restarted.pendingAgents.isEmpty)
-        #expect(restarted.activeAlias(for: returned) == nil)
+        #expect(restarted.cliName(for: returned) == nil)
         for service in restarted.services { await service.stopForChecks() }
     }
 
@@ -151,7 +150,7 @@ import Testing
         let owner = accounts.current
         owner.user = ChatUser(id: "@owner:example.org", name: "Owner")
         let created = try await accounts.createAgent(
-            AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude", alias: "claude-agent"))
+            AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude"))
         let agent = try #require(created)
         agent.expireSessionForChecks(isSoftLogout: true)
         let pending = try #require(accounts.pendingAgents.first)
@@ -164,7 +163,7 @@ import Testing
         let returned = try #require(try await accounts.resumeAgent(pending.id))
         #expect(returned.user?.id == "@me:localhost" && !returned.sessionExpired)
         #expect(accounts.pendingAgents.isEmpty)
-        #expect(accounts.activeAlias(for: returned) == nil)
+        #expect(accounts.cliName(for: returned) == nil)
         #expect(accounts.current === owner)
         await returned.stopForChecks()
     }
@@ -178,7 +177,7 @@ import Testing
             roots: [root.path("data"), root.path("cache")])
         accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
         let created = try await accounts.createAgent(
-            AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude", alias: "claude-agent"))
+            AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude"))
         let agent = try #require(created)
         accounts.select(agent)
         agent.expireSessionForChecks()
@@ -198,7 +197,7 @@ import Testing
         let accounts = Accounts(credentials: credentials, roots: [root.path("data"), root.path("cache")])
         accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
         let created = try await accounts.createAgent(
-            AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude", alias: "claude-agent"))
+            AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude"))
         let agent = try #require(created)
         let password = try #require(credentials.agents().first?.password)
         #expect(await eventually { server.crossSigningPassword == password })
@@ -215,13 +214,13 @@ import Testing
         let owner = accounts.current
         owner.user = ChatUser(id: "@owner:example.org", name: "Owner")
         let form = AgentForm(
-            homeserver: server.url, username: "me", displayName: "Owner · Claude", alias: "claude-agent")
+            homeserver: server.url, username: "me", displayName: "Owner · Claude")
         let result = try await accounts.createAgent(form)
         let agent = try #require(result)
         #expect(accounts.current === owner)
         #expect(agent.user?.name == form.displayName)
         #expect(accounts.pendingAgents.isEmpty)
-        #expect(accounts.activeAlias(for: agent) == form.alias)
+        #expect(accounts.cliName(for: agent) == "me")
         #expect(accounts.access(for: agent).permissions.isEmpty)
         accounts.select(agent)
         try await agent.logoutLocally()
@@ -237,7 +236,7 @@ import Testing
         let returned = try #require(next)
         #expect(returned.user?.id == "@me:localhost")
         #expect(try agent.credentials.load()?.userId == "@someone:localhost")
-        #expect(accounts.activeAlias(for: returned) == nil)
+        #expect(accounts.cliName(for: returned) == nil)
         #expect(accounts.current === owner)
         await returned.stopForChecks()
     }
@@ -250,7 +249,7 @@ import Testing
         let accounts = Accounts(credentials: credentials, roots: [root.path("data"), root.path("cache")])
         accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
         let form = AgentForm(
-            homeserver: server.url, username: "other", displayName: "Owner · Claude", alias: "claude-agent")
+            homeserver: server.url, username: "other", displayName: "Owner · Claude")
         do {
             _ = try await accounts.createAgent(form)
             Issue.record("Unexpected sign-in")
@@ -270,7 +269,7 @@ import Testing
             roots: [root.path("data"), root.path("cache")])
         accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
         let form = AgentForm(
-            homeserver: server.url, username: "waiting", displayName: "Owner · Claude", alias: "claude-agent")
+            homeserver: server.url, username: "waiting", displayName: "Owner · Claude")
         _ = try await accounts.createAgent(form)
         let pending = try #require(accounts.pendingAgents.first)
         #expect(accounts.knownID(for: form) == nil)
@@ -279,7 +278,6 @@ import Testing
         #expect(!pending.approvalRequest.contains(pending.userID))
         var second = form
         second.username = "waiting2"
-        second.alias = "second"
         _ = try await accounts.createAgent(second)
         let order = accounts.settingsAccounts.map(\.id)
         let result = try await accounts.resumeAgent(pending.id)
@@ -287,7 +285,7 @@ import Testing
         #expect(accounts.settingsAccounts.map(\.id) == order)
         #expect(agent.user?.id == "@waiting:localhost")
         #expect(accounts.isAgent(agent))
-        #expect(accounts.pendingAgents.map { $0.form.alias } == ["second"])
+        #expect(accounts.pendingAgents.map { $0.form.username } == ["waiting2"])
         await agent.stopForChecks()
     }
 
@@ -300,15 +298,14 @@ import Testing
         let first = Accounts(credentials: credentials, roots: roots)
         first.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
         var form = AgentForm(
-            homeserver: server.url, username: "waiting", displayName: "Owner · Claude", alias: "claude-agent")
+            homeserver: server.url, username: "waiting", displayName: "Owner · Claude")
         _ = try await first.createAgent(form)
         let pending = try #require(first.pendingAgents.first)
         let other = Accounts(credentials: SecureSessionStore(file: root.path("sessions")), roots: roots)
         other.current.user = first.current.user
         form.username = "waiting2"
-        form.alias = "second"
         _ = try await other.createAgent(form)
         try first.forgetAgent(pending.id)
-        #expect(try credentials.agents().map { $0.form.alias } == ["second"])
+        #expect(try credentials.agents().map { $0.form.username } == ["waiting2"])
     }
 }

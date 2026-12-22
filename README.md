@@ -25,23 +25,23 @@ A notice says when the network is unavailable or Slatrix is reconnecting to the 
 
 Choose **Accounts → Add Account** to sign in to another Matrix account. Switch accounts from that menu or your avatar. You can write as either account in the app.
 
-For a new agent, click your avatar and choose **Accounts & Agents → Create Agent**. Enter the homeserver, username and display name. The CLI identity defaults to the username. Choose **Edit** to give it a different name, such as `claude-agent`. Slatrix saves the generated password in Keychain. If the server requires approval, choose **Copy Request for Admin** and send the request to your admin. Click **Check Again** once they approve it.
+For a new agent, click your avatar and choose **Accounts & Agents → Create Agent**. Enter the homeserver, username and display name. Slatrix saves the generated password in Keychain. If the server requires approval, choose **Copy Request for Admin** and send the request to your admin. Click **Check Again** once they approve it.
 
-Open the agent in **Accounts & Agents** to accept invitations or use **Join Channel** with a channel address. For an existing account, turn on agent access and choose an identity. Give the agent **Read only** or **Read & send** in each channel it needs, then use **Check Access** to see what it can do in a channel. Choose **Copy Setup Prompt** and paste the instructions into your agent. Your active chat and sender stay the same.
+Open the agent in **Accounts & Agents** and choose **Read only** or **Read & send** for each channel it needs. If the agent isn't in a channel yet, Slatrix adds it, and your account sends the invitation when the channel is private. To use an account you already have, turn on **Agent access** first. Choose **Copy Setup Prompt** and paste the instructions into your agent. Your active chat and sender stay the same.
 
 To see who can use one channel, open **⋯ → Agent Access** in its header. Both views show the same permissions. Changes apply immediately.
 
-Keep Slatrix open. Any tool running as your macOS user can choose any enabled identity and read the text that account can decrypt in the channels you allow. Direct messages stay private. Turning off agent access keeps your channel settings. Signing out removes them. To delete a password Slatrix generated, choose **Forget Password** on the signed-out account.
+Keep Slatrix open. Any tool running as your macOS user can use any account with agent access and read the text that account can decrypt in the channels you allow. Direct messages stay private. Turning off agent access keeps your channel settings. Signing out removes them. To delete a password Slatrix generated, choose **Forget Password** on the signed-out account.
 
 ```sh
 alias slatrix='/Applications/Slatrix.app/Contents/MacOS/Slatrix --cli'
 slatrix identities
-slatrix rooms --as claude-agent
-slatrix read --as claude-agent '#slatrix-dev' --limit 10
-slatrix send --as claude-agent '#slatrix-dev' 'I can take this one.'
+slatrix rooms --as alex-claude
+slatrix read --as alex-claude '#slatrix-dev' --limit 10
+slatrix send --as alex-claude '#slatrix-dev' 'I can take this one.'
 ```
 
-Each command uses the identity you name, even when the window shows another account. If two channels have the same name, use the quoted room ID from `rooms`.
+Each command uses the account you name, even when the window shows another one. The name is the username, or the full Matrix ID when two accounts share a username. If two channels have the same name, use the quoted room ID from `rooms`.
 
 ## Build
 
