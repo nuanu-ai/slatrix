@@ -32,6 +32,13 @@ enum TimelineLayout {
         return String(time.characters).trimmingCharacters(in: .whitespaces)
     }
 
+    /// The tooltip over a message's time, which itself shows only the hour and minute.
+    static func fullTime(_ date: Date, calendar: Calendar, locale: Locale) -> String {
+        date.formatted(
+            Date.FormatStyle(
+                date: .complete, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone))
+    }
+
     /// `unreadBoundaryEventID` is the event the "New messages" line goes above; `groups` is false in compact density;
     /// `threadRootEventID` is a thread's root, with `repliesLine` the count on the line under it, nil for none.
     static func rows(
@@ -58,7 +65,10 @@ enum TimelineLayout {
                     ? "Today"
                     : calendar.date(byAdding: .day, value: -1, to: now).map {
                         calendar.isDate(message.timestamp, inSameDayAs: $0)
-                    } == true ? "Yesterday" : message.timestamp.formatted(day)
+                    } == true
+                        ? "Yesterday"
+                        : message.timestamp.formatted(
+                            calendar.isDate(message.timestamp, equalTo: now, toGranularity: .year) ? day : day.year())
                 let dayID = "day-\(components.year ?? 0)-\(components.month ?? 0)-\(components.day ?? 0)"
                 // Server timestamps can return to a day already shown.
                 let id = dayIDs.insert(dayID).inserted ? dayID : "\(dayID)-\(message.id)"

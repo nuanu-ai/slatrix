@@ -23,6 +23,31 @@ struct TimelineLayoutTests {
         #expect(time(Self.now.addingTimeInterval(65 * 60)) == "1:05")
     }
 
+    @Test("The tooltip over a time gives the whole date")
+    func fullTime() {
+        let text = TimelineLayout.fullTime(Self.now, calendar: Self.calendar, locale: Self.locale)
+        #expect(
+            text.replacingOccurrences(of: "\u{202F}", with: " ") == "Thursday, October 23, 2025 at 12:00 PM")
+    }
+
+    // capability: conversation.day-dividers
+    @MainActor
+    @Test("Today's divider reads Yesterday once the day changes, with no new message")
+    func dayChange() throws {
+        let cache = TimelineLayoutCache()
+        let now = Date()
+        let messages = [
+            ChatMessage(
+                id: "a", roomID: "!room:example.org", senderID: "@alice", senderName: "@alice", body: "a",
+                timestamp: now)
+        ]
+        let tomorrow = try #require(Calendar.current.date(byAdding: .day, value: 1, to: now))
+        #expect(cache.rows(messages, firstUnreadEventID: nil, groups: true, now: now).first?.kind == .day("Today"))
+        #expect(
+            cache.rows(messages, firstUnreadEventID: nil, groups: true, now: tomorrow).first?.kind
+                == .day("Yesterday"))
+    }
+
     private func message(_ id: String, _ sender: String, at minutesBeforeNow: Double) -> ChatMessage {
         ChatMessage(
             id: id, roomID: "!room:example.org", senderID: sender, senderName: sender, body: id,
@@ -96,9 +121,10 @@ struct TimelineLayoutTests {
     }
 
     // capability: conversation.day-dividers
-    @Test("Day dividers follow the calendar's time zone and name today and yesterday")
+    @Test("Day dividers follow the calendar's time zone, name today and yesterday, and say which earlier year")
     func dayDividers() {
         let rows = layout([
+            message("last year", "@alice", at: 365 * 24 * 60),
             message("older", "@alice", at: 3 * 24 * 60), message("yesterday", "@alice", at: 24 * 60),
             message("late", "@alice", at: 12 * 60 + 1),
             // 00:01 today at UTC+8, two minutes after "late", still starts a new day.
@@ -106,6 +132,7 @@ struct TimelineLayoutTests {
         ])
         #expect(
             rows == [
+                "day Wednesday, October 23, 2024", "last year 12:00 PM",
                 "day Monday, October 20", "older 12:00 PM", "day Yesterday", "yesterday 12:00 PM", "late 11:59 PM",
                 "day Today", "midnight 12:01 AM",
             ])
@@ -146,8 +173,9 @@ struct TimelineLayoutTests {
         first.timelineEventID = "$a"
         var later = message("b", "@bob", at: 1)
         later.timelineEventID = "$b"
-        _ = cache.rows([first], firstUnreadEventID: nil, unreadAnchor: anchor, groups: true)
-        let rows = cache.rows([first, later], firstUnreadEventID: "$b", unreadAnchor: anchor, groups: true)
+        _ = cache.rows([first], firstUnreadEventID: nil, unreadAnchor: anchor, groups: true, now: Self.now)
+        let rows = cache.rows(
+            [first, later], firstUnreadEventID: "$b", unreadAnchor: anchor, groups: true, now: Self.now)
         #expect(!rows.contains { if case .unread = $0.kind { true } else { false } })
     }
 
@@ -180,7 +208,8 @@ struct TimelineLayoutTests {
                 return message
             }
         func rows(_ marker: String?) -> [TimelineLayout.Row] {
-            cache.rows(messages, firstUnreadEventID: marker, unreadAnchor: anchor, me: "@me", groups: true)
+            cache.rows(
+                messages, firstUnreadEventID: marker, unreadAnchor: anchor, me: "@me", groups: true, now: Self.now)
         }
         #expect(belowLine(rows(nil)) == line)
         // A marker that lands later, wherever, changes nothing.
@@ -206,18 +235,20 @@ struct TimelineLayoutTests {
         let f = make("f", "@bob", at: 1)
 
         // Initial partial cache holds only the newest two messages, not yet reaching the anchor "$b".
-        let initial = cache.rows([d, e], firstUnreadEventID: nil, unreadAnchor: "$b", me: "@me", groups: true)
+        let initial = cache.rows(
+            [d, e], firstUnreadEventID: nil, unreadAnchor: "$b", me: "@me", groups: true, now: Self.now)
         #expect(belowLine(initial) == nil)
         // A live arrival while older history is still loading must not get an unread line.
-        let withLive = cache.rows([d, e, f], firstUnreadEventID: "$f", unreadAnchor: "$b", me: "@me", groups: true)
+        let withLive = cache.rows(
+            [d, e, f], firstUnreadEventID: "$f", unreadAnchor: "$b", me: "@me", groups: true, now: Self.now)
         #expect(belowLine(withLive) == nil)
         // Once readOlder prepends history reaching "$b", the unread line lands above "$d" (skipping own "$c").
         let loaded = cache.rows(
-            [a, b, c, d, e, f], firstUnreadEventID: nil, unreadAnchor: "$b", me: "@me", groups: true)
+            [a, b, c, d, e, f], firstUnreadEventID: nil, unreadAnchor: "$b", me: "@me", groups: true, now: Self.now)
         #expect(belowLine(loaded) == "$d")
         // Once resolved, later markers cannot move it.
         let later = cache.rows(
-            [a, b, c, d, e, f], firstUnreadEventID: "$e", unreadAnchor: "$b", me: "@me", groups: true)
+            [a, b, c, d, e, f], firstUnreadEventID: "$e", unreadAnchor: "$b", me: "@me", groups: true, now: Self.now)
         #expect(belowLine(later) == "$d")
     }
 
@@ -262,18 +293,19 @@ struct TimelineLayoutTests {
 
         // Room opens with only a pending local echo; unreadAnchor ($m8) is not in the cache yet.
         _ = cache.rows(
-            [pending], firstUnreadEventID: nil, unreadAnchor: "$m8", me: "@me", groups: true)
+            [pending], firstUnreadEventID: nil, unreadAnchor: "$m8", me: "@me", groups: true, now: Self.now)
         // Local echo is cancelled, backfill brings only the read anchor ($m8), and a live message arrives after open.
         let rows = cache.rows(
-            [anchor, live], firstUnreadEventID: nil, unreadAnchor: "$m8", me: "@me", groups: true)
+            [anchor, live], firstUnreadEventID: nil, unreadAnchor: "$m8", me: "@me", groups: true, now: Self.now)
         #expect(!rows.contains { $0.id == "unread" })
 
         // When an older unread message ($m9) also arrives before the opening cutoff, only $m9 gets the unread line.
         let cache2 = TimelineLayoutCache()
         _ = cache2.rows(
-            [pending], firstUnreadEventID: nil, unreadAnchor: "$m8", me: "@me", groups: true)
+            [pending], firstUnreadEventID: nil, unreadAnchor: "$m8", me: "@me", groups: true, now: Self.now)
         let rows2 = cache2.rows(
-            [anchor, unreadOld, live], firstUnreadEventID: nil, unreadAnchor: "$m8", me: "@me", groups: true)
+            [anchor, unreadOld, live], firstUnreadEventID: nil, unreadAnchor: "$m8", me: "@me", groups: true,
+            now: Self.now)
         let unreadIndex = rows2.firstIndex { $0.id == "unread" }
         #expect(unreadIndex.map { rows2[$0 + 1].id == unreadOld.id } == true)
     }
