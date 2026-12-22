@@ -170,7 +170,7 @@ object UiMetrics {
     /** How far content that scrolls sideways fades at the edge that hides more of it. */
     val EdgeFade = 24.dp
     /** How strongly that edge is shaded, for a cut that falls where there is nothing to fade. */
-    const val EdgeShade = 0.16f
+    const val EdgeShade = 0.06f
 }
 
 /** Defers reading [PaddingValues] until layout so animated bars never recompose the content behind them. */

@@ -11,11 +11,13 @@ import ai.nuanu.slatrix.ui.account.LiveChannelScreen
 import ai.nuanu.slatrix.ui.account.MessageActions
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import android.app.Application
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -33,6 +35,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import kotlin.system.measureTimeMillis
 
 /** How a message's text is set: tables, code, emoji and pills, in a real row. */
 @RunWith(RobolectricTestRunner::class)
@@ -42,10 +45,12 @@ class MessageTextTest {
     @get:Rule val compose = createComposeRule()
     private var quoted: ConversationMessage? = null
 
-    private fun show(body: String, html: String? = null, own: Boolean = false) = compose.setContent {
+    private fun show(body: String, html: String? = null, own: Boolean = false) = showing(body, own) { html }
+
+    private fun showing(body: String = "body", own: Boolean = false, html: () -> String?) = compose.setContent {
         SlatrixTheme {
             LiveChannelScreen(RoomSummary("!design:example.org", "design", false, "", UnreadBadge.None, "D", 0),
-                ConversationState(listOf(ConversationMessage("m", "\$m", "@mira:example.org", "Mira", body, html, 1_700_000_000_000L,
+                ConversationState(listOf(ConversationMessage("m", "\$m", "@mira:example.org", "Mira", body, html(), 1_700_000_000_000L,
                     MessageKind.Text, MessageSendState.Sent, own, "M", 0)), loading = false, hasMore = false, ownUserId = "@me:example.org"),
                 ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}, actions = MessageActions(onQuote = { quoted = it }))
         }
@@ -124,6 +129,29 @@ class MessageTextTest {
             "<tr><td>eu-west</td><td>Очередь подросла, но уже падает</td><td>0,02 %</td></tr></table>")
         assertTrue("Three columns are too wide", hidden() > 0f)
         assertEquals(1, layout("eu-west").lineCount)
+    }
+
+    // capability: message.tables
+    @Test fun breakingAWordIsOnlyForATableThatThenFits() {
+        show("wide", wide)
+        assertTrue("Four columns are too wide", hidden() > 0f)
+        assertEquals("A word too long to fit is whole when it scrolls anyway", 1, layout("notifications-worker").lineCount)
+    }
+
+    // One cell can hold a whole message, and mixed directions cost the most to lay out.
+    // capability: message.tables
+    @Test fun aLongCellInTwoDirectionsLaysOutInBudget() {
+        fun table(cell: String) = "<table><tr><td>notes</td><td>$cell</td></tr></table>"
+        val html = mutableStateOf(table("short שלום"))
+        showing { html.value }
+        compose.waitForIdle()
+        val long = table("release שחרור ".repeat(1_500) + "end")
+        val elapsed = measureTimeMillis {
+            compose.runOnIdle { html.value = long }
+            compose.waitForIdle()
+        }
+        assertEquals("It is laid out", 1, compose.onAllNodesWithText("end", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertTrue("A 21,000-letter cell took $elapsed ms", elapsed < 500)
     }
 
     // capability: message.rich-text
