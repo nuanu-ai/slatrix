@@ -345,6 +345,7 @@ class MatrixWorkspaceTest {
             workspace.close()
             runCurrent()
             assertTrue(client.handles.all { it.uniffiIsDestroyed })
+            assertTrue("$closes", client.timelines.isNotEmpty() && client.timelines.all { it.uniffiIsDestroyed })
         }
     }
 
@@ -793,6 +794,7 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
     private val beforeSave: suspend () -> Unit = {}) : Client(NoHandle) {
     private val drafts = mutableMapOf<String, ComposerDraft>()
     val handles = mutableListOf<Room>()
+    val timelines = mutableListOf<Timeline>()
     val focuses = mutableListOf<TimelineFocus>()
     var failSaves = false
     var failLoads = false
@@ -811,7 +813,8 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
         override fun ownUserId(): String = "@me:example.org"
         override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline {
             beforeTimeline(roomId)
-            return focuses.add(configuration.focus).let { object : Timeline(NoHandle) {
+            focuses += configuration.focus
+            return object : Timeline(NoHandle) {
                 override suspend fun addListener(listener: TimelineListener): TaskHandle {
                     listeners += listener
                     listener.onUpdate(listOf(TimelineDiff.Reset(emptyList())))
@@ -833,7 +836,7 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
                     files.trySend((params.source as UploadSource.File).filename)
                     return object : SendAttachmentJoinHandle(NoHandle) { override suspend fun join() = Unit }
                 }
-            } }
+            }.also { timelines += it }
         }
         override suspend fun loadComposerDraft(threadRoot: String?): ComposerDraft? {
             check(!failLoads) { "Draft store busy" }
