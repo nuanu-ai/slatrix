@@ -1,19 +1,34 @@
 import AppKit
 import SwiftUI
 
-/// Segments a rendered message body into inline prose runs and top-level fenced code blocks so code blocks render
-/// as structured cards with a language header and Copy button while code nested in quotes or lists stays inline.
+/// Segments a rendered message body into inline prose runs, tables and top-level fenced code blocks, so code blocks
+/// render as structured cards with a language header and Copy button while code nested in quotes or lists stays inline.
 enum MessageBodySegment: Equatable {
     case text([MessageBodyRun])
     case codeBlock(code: String, language: String?)
+    /// Every run of its cells.
+    case table([MessageBodyRun])
+
+    var isCard: Bool {
+        if case .text = self { return false }
+        return true
+    }
 
     static func split(_ runs: [MessageBodyRun]) -> [MessageBodySegment] {
-        guard runs.contains(where: isTopLevelCode) else { return runs.isEmpty ? [] : [.text(runs)] }
+        guard runs.contains(where: { isTopLevelCode($0) || $0.block.cell != nil }) else {
+            return runs.isEmpty ? [] : [.text(runs)]
+        }
         var segments: [MessageBodySegment] = []
         var prose: [MessageBodyRun] = []
         var codeText = ""
         var codeLanguage: String?
         var currentBlockID: Int?
+        var table: [MessageBodyRun] = []
+
+        func flushTable() {
+            if !table.isEmpty { segments.append(.table(table)) }
+            table = []
+        }
 
         func flushProse() {
             var trimmed = prose
@@ -41,7 +56,12 @@ enum MessageBodySegment: Equatable {
         }
 
         for run in runs {
-            if isTopLevelCode(run) {
+            if run.block.cell?.table != table.first?.block.cell?.table { flushTable() }
+            if run.block.cell != nil {
+                flushCode()
+                flushProse()
+                table.append(run)
+            } else if isTopLevelCode(run) {
                 // Synthetic block-end newlines emitted by `Builder.newline()` carry `style == []` rather than `.code`.
                 if !run.style.contains(.code) && run.text == "\n" {
                     flushCode()
@@ -64,6 +84,7 @@ enum MessageBodySegment: Equatable {
             }
         }
         flushCode()
+        flushTable()
         if !prose.isEmpty {
             var trimmed = prose
             if !segments.isEmpty, let first = trimmed.first, first.text.hasPrefix("\n") {

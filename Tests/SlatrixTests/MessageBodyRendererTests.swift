@@ -35,10 +35,15 @@ struct MessageBodyRendererTests {
         "A message's text shows as spec/message-format.json says",
         arguments: try SharedSpec.decode("spec/message-format.json", as: FormatSpec.self).cases)
     func sharedFormat(spec: FormatCase) {
+        #expect(Self.shared(render(spec.html, body: spec.body).runs) == spec.runs)
+    }
+
+    /// Runs as the shared cases write them.
+    static func shared(_ runs: [MessageBodyRun]) -> [FormatCase.Run] {
         let styles: [(MessageTextStyle, String)] = [
             (.bold, "bold"), (.italic, "italic"), (.strike, "strike"), (.code, "code"), (.underline, "underline"),
         ]
-        let shown = render(spec.html, body: spec.body).runs.reduce(into: [FormatCase.Run]()) { shown, run in
+        return runs.reduce(into: [FormatCase.Run]()) { shown, run in
             let style = Set(styles.filter { run.style.contains($0.0) }.map(\.1))
             var next = FormatCase.Run(
                 text: run.text, style: style.isEmpty ? nil : style,
@@ -59,7 +64,6 @@ struct MessageBodyRendererTests {
             }
             shown.append(next)
         }
-        #expect(shown == spec.runs)
     }
 
     @Test("Entities and line breaks render as text")

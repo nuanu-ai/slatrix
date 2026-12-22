@@ -21,6 +21,8 @@ struct MessageBlock: Hashable, Sendable {
     var codeLanguage: String? = nil
     /// 1 to 6 inside `<h1>` to `<h6>`. Only the Mac draws it, so the shared cases leave it out.
     var heading = 0
+    /// The cell of a table that shows as one; see `MessageTable`.
+    var cell: TableCell? = nil
 }
 
 struct MessageBodyRun: Hashable, Sendable {
@@ -30,7 +32,7 @@ struct MessageBodyRun: Hashable, Sendable {
     /// The user ID a mention names, or "@room".
     var mention: String? = nil
     var block = MessageBlock()
-    /// A list item's "• " or "3. ".
+    /// A list item's "• " or "3. ", or what sets a table's cell apart from the one before it.
     var marker = false
     /// The line break at a `<p>`'s edge, which leaves the room a blank line does. Only the Mac draws it, so the
     /// shared cases leave it out.
@@ -136,10 +138,11 @@ final class MessageBodyRenderer: @unchecked Sendable {
         return result
     }
 
-    /// For the composer: spoilers shown, typed IDs as mentions, addresses left as typed, and nothing cached.
+    /// For the composer: spoilers shown, typed IDs as mentions, addresses left as typed, tables as lines, and
+    /// nothing cached.
     static func editable(body: String, html: String) -> RenderedMessageBody {
         var result = parse(body: body, html: html, revealSpoilers: true)
-        result.runs = mentioned(result.runs, markdownMentions: false)
+        result.runs = MessageTable.asLines(mentioned(result.runs, markdownMentions: false))
         return result
     }
 
@@ -449,6 +452,8 @@ final class MessageBodyRenderer: @unchecked Sendable {
         var outputUnits = 0
         var visitedNodes = 0
         var nextCodeBlockID = 0
+        var nextTableID = 0
+        var tableCells = 0
         var containsSpoilers = false
         var lastCharacter: Character? { runs.last?.text.last }
 
@@ -459,7 +464,7 @@ final class MessageBodyRenderer: @unchecked Sendable {
             var previous = lastCharacter
             for character in value {
                 if !literal && !context.block.code && [" ", "\n", "\r", "\t", "\u{000C}"].contains(character) {
-                    if previous != nil && previous != " " && previous != "\n" {
+                    if let last = previous, ![" ", "\n", "\t"].contains(last) {
                         normalized.append(" ")
                         previous = " "
                     }
@@ -499,6 +504,8 @@ final class MessageBodyRenderer: @unchecked Sendable {
 
         mutating func trimEnd(spacesOnly: Bool = false) {
             while let last = runs.indices.last {
+                // An empty cell keeps its place in its table.
+                if runs[last].marker, runs[last].block.cell != nil { break }
                 while let tail = runs[last].text.last, tail == " " || (!spacesOnly && (tail == "\n" || tail == "\r")) {
                     runs[last].text.removeLast()
                 }
@@ -543,6 +550,8 @@ final class MessageBodyRenderer: @unchecked Sendable {
         .replacingOccurrences(of: "</mx-reply>", with: "</div>", options: .caseInsensitive)
         // It also takes <del> for a block and eats the space after it; <s> means the same and stays inline.
         .replacingOccurrences(of: #"(?i)<(/?)del(?=[\s>])"#, with: "<$1s", options: .regularExpression)
+        // And it gives a table's row without cells an empty one.
+        .replacingOccurrences(of: #"(?i)<tr(\s[^<>]*)?>\s*</tr\s*>"#, with: "", options: .regularExpression)
         guard !prepared.localizedCaseInsensitiveContains("<mx-reply"),
             !prepared.localizedCaseInsensitiveContains("</mx-reply")
         else {
@@ -550,7 +559,7 @@ final class MessageBodyRenderer: @unchecked Sendable {
         }
         do {
             let document = try XMLDocument(
-                xmlString: "<html><body>" + prepared + "</body></html>",
+                xmlString: "<html><body>" + withTextBetweenCells(prepared) + "</body></html>",
                 options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever])
             guard let root = document.rootElement(), let element = root.elements(forName: "body").first else {
                 return fallback(body, html: html, revealSpoilers: revealSpoilers)
@@ -568,6 +577,127 @@ final class MessageBodyRenderer: @unchecked Sendable {
         } catch { return fallback(body, html: html, revealSpoilers: revealSpoilers) }
     }
 
+    // Matches however a tag or comment ends, so a body of nothing but starts is still read once.
+    private static let tags = try? NSRegularExpression(
+        pattern: #"<!--.*?(?:-->|\z)|<(/?)([a-z][^\s/<>]*)(?:"[^"]*"|'[^']*'|[^<>"'])*+>?"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators])
+
+    /// Tidy lifts text that sits between a table's cells above the table. A table with such text goes in as divs, each
+    /// naming the part it is, so everything stays in the order it was written.
+    private static func withTextBetweenCells(_ html: String) -> String {
+        guard html.range(of: "<table", options: .caseInsensitive) != nil, let tags else { return html }
+        let source = html as NSString
+        var open: [(names: [NSRange], inCell: Bool, hasText: Bool)] = []
+        var renamed: [NSRange] = []
+        var cursor = 0
+        for tag in tags.matches(in: html, range: NSRange(location: 0, length: source.length)) {
+            if let table = open.indices.last, !open[table].inCell {
+                let between = source.substring(with: NSRange(location: cursor, length: tag.range.location - cursor))
+                if !between.allSatisfy(\.isWhitespace) { open[table].hasText = true }
+            }
+            cursor = NSMaxRange(tag.range)
+            guard tag.range(at: 2).location != NSNotFound else { continue }
+            let name = source.substring(with: tag.range(at: 2)).lowercased()
+            let closes = tag.range(at: 1).length > 0
+            if name == "table", !closes { open.append(([], false, false)) }
+            guard let table = open.indices.last,
+                ["table", "thead", "tbody", "tfoot", "tr", "td", "th"].contains(name)
+            else { continue }
+            open[table].names.append(tag.range(at: 2))
+            open[table].inCell = !closes && (name == "td" || name == "th")
+            if name == "table", closes {
+                let table = open.removeLast()
+                if table.hasText { renamed += table.names }
+            }
+        }
+        for table in open where table.hasText { renamed += table.names }
+        let result = NSMutableString(string: html)
+        for name in renamed.sorted(by: { $0.location > $1.location }) {
+            let closes = source.character(at: name.location - 1) == 0x2F
+            let part = source.substring(with: name).lowercased()
+            result.replaceCharacters(in: name, with: closes ? "div" : #"div data-slatrix-part="\#(part)""#)
+        }
+        return result as String
+    }
+
+    private static func name(of element: XMLElement) -> String {
+        element.attribute(forName: "data-slatrix-part")?.stringValue
+            ?? (element.localName ?? element.name ?? "").lowercased()
+    }
+
+    private static func elements(in node: XMLNode?) -> [XMLElement] {
+        (node?.children ?? []).compactMap { $0 as? XMLElement }
+    }
+
+    /// A table's cells, each opened by its marker, or false for one that shows as lines of text by the rule in
+    /// spec/message-tables.json.
+    private static func table(
+        _ element: XMLElement, context: Context, depth: Int, revealSpoilers: Bool, builder: inout Builder
+    ) throws -> Bool {
+        let sections = elements(in: element)
+        let lines = sections.flatMap { name(of: $0) == "tr" ? [$0] : elements(in: $0) }
+        let rows = lines.map { (line: $0, cells: elements(in: $0)) }.filter { !$0.cells.isEmpty }
+        let columns = rows.map(\.cells.count).max() ?? 0
+        guard let first = rows.first, context.block == MessageBlock(),
+            (2...MessageTable.maximumColumns).contains(columns),
+            builder.tableCells + columns * rows.count <= MessageTable.maximumCells
+        else { return false }
+        let headed =
+            (first.line.parent as? XMLElement).map(name(of:)) == "thead"
+            || first.cells.allSatisfy { name(of: $0) == "th" }
+        let merged = { (cell: XMLElement) in
+            ["colspan", "rowspan"].contains {
+                cell.attribute(forName: $0).map { $0.stringValue?.trimmingCharacters(in: .whitespaces) != "1" } ?? false
+            }
+        }
+        let hasText = { (part: XMLElement) in
+            (part.children ?? []).contains { $0.kind == .text && $0.stringValue?.allSatisfy(\.isWhitespace) == false }
+        }
+        guard !headed || rows.count > 1,
+            sections.allSatisfy({ ["tr", "thead", "tbody", "tfoot"].contains(name(of: $0)) }),
+            lines.allSatisfy({ name(of: $0) == "tr" }),
+            rows.allSatisfy({ $0.cells.allSatisfy { ["td", "th"].contains(name(of: $0)) && !merged($0) } }),
+            // Hidden whole, or not to be shown at all.
+            !(sections + lines).contains(where: {
+                $0.attribute(forName: "data-mx-spoiler") != nil || $0.attribute(forName: "data-mx-maths") != nil
+            }),
+            // Text outside the cells has no place in the table, and nothing a sender wrote may go missing.
+            !([element] + sections + lines).contains(where: hasText)
+        else { return false }
+        var inside = sections
+        while let next = inside.popLast() {
+            if [
+                "table", "ul", "ol", "blockquote", "pre", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+            ].contains(name(of: next)) {
+                return false
+            }
+            inside += elements(in: next)
+        }
+        try builder.newline()
+        let start = builder.runs.count
+        builder.nextTableID += 1
+        builder.tableCells += columns * rows.count
+        for (row, line) in rows.enumerated() {
+            for (column, cell) in line.cells.enumerated() {
+                var place = context
+                place.block.cell = TableCell(
+                    table: builder.nextTableID, row: row, column: column, header: headed && row == 0)
+                builder.runs.append(
+                    MessageBodyRun(
+                        text: column > 0 ? "\t" : row > 0 ? "\n" : "", block: place.block, marker: true))
+                try walk(cell, context: place, depth: depth + 3, revealSpoilers: revealSpoilers, builder: &builder)
+                builder.trimEnd()
+            }
+        }
+        // With nothing in it it shows nothing, and a message of only that shows its plain body.
+        if builder.runs[start...].allSatisfy({ $0.marker || $0.text.allSatisfy(\.isWhitespace) }) {
+            builder.runs.removeSubrange(start...)
+        } else {
+            try builder.append("\n", context: Context(), literal: true)
+        }
+        return true
+    }
+
     private static func walk(
         _ node: XMLNode, context: Context, depth: Int, revealSpoilers: Bool, builder: inout Builder
     ) throws {
@@ -578,7 +708,7 @@ final class MessageBodyRenderer: @unchecked Sendable {
             return
         }
         guard let element = node as? XMLElement else { return }
-        let name = (element.localName ?? element.name ?? "").lowercased()
+        let name = name(of: element)
         if element.attribute(forName: "data-slatrix-reply-fallback") != nil { return }
         if [
             "script", "style", "iframe", "object", "embed", "link", "meta", "base", "head", "title", "form", "input",
@@ -587,6 +717,15 @@ final class MessageBodyRenderer: @unchecked Sendable {
             return
         }
         if element.attribute(forName: "data-mx-maths") != nil || name == "math" { throw ParseFailure.unsupported }
+        // A table that shows as text is a line per row.
+        if name == "td" || name == "th", context.block.cell == nil,
+            sequence(first: element as XMLNode, next: \.previousSibling).dropFirst().contains(where: {
+                $0 is XMLElement
+            })
+        {
+            builder.trimEnd(spacesOnly: true)
+            try builder.append(" · ", context: Context(block: context.block), literal: true)
+        }
         if element.attribute(forName: "data-mx-spoiler") != nil {
             builder.containsSpoilers = true
             if !revealSpoilers {
@@ -665,7 +804,13 @@ final class MessageBodyRenderer: @unchecked Sendable {
             }
             try builder.newline()
             return
-        case "p", "div", "span", "li", "html", "body", "h1", "h2", "h3", "h4", "h5", "h6", "table", "thead", "tbody",
+        case "table":
+            if try table(
+                element, context: context, depth: depth, revealSpoilers: revealSpoilers, builder: &builder)
+            {
+                return
+            }
+        case "p", "div", "span", "li", "html", "body", "h1", "h2", "h3", "h4", "h5", "h6", "thead", "tbody",
             "tfoot", "tr", "td", "th", "font":
             break
         default: throw ParseFailure.unsupported
@@ -673,12 +818,14 @@ final class MessageBodyRenderer: @unchecked Sendable {
         let block = ["p", "div", "pre", "blockquote", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "tr"].contains(
             name)
         if block { try builder.newline(endsParagraph: name == "p") }
-        if ["h1", "h2", "h3", "h4", "h5", "h6", "th"].contains(name) { next.style.insert(.bold) }
+        // A header row says it's one by how the table draws it.
+        if ["h1", "h2", "h3", "h4", "h5", "h6"].contains(name) || name == "th" && context.block.cell?.header != true {
+            next.style.insert(.bold)
+        }
         if name.count == 2, name.first == "h", let level = name.last?.wholeNumberValue { next.block.heading = level }
         for child in element.children ?? [] {
             try walk(child, context: next, depth: depth + 1, revealSpoilers: revealSpoilers, builder: &builder)
         }
-        if name == "td" || name == "th" { try builder.append("\t", context: Context(), literal: true) }
         if block { try builder.newline(endsParagraph: name == "p") }
     }
 

@@ -107,6 +107,11 @@
       "shown": [{"text": "both\na · b"}]
     },
     {
+      "name": "Cells that say the same are set apart too",
+      "html": "<table><tr><td colspan=\"2\">both</td></tr><tr><td>1</td><td>1</td></tr></table>",
+      "shown": [{"text": "both\n1 · 1"}]
+    },
+    {
       "name": "A list, quote, heading, rule or code block in a cell makes lines of text",
       "html": "<table><tr><td>a</td><td><ul><li>b</li></ul></td></tr></table>",
       "shown": [{"text": "a ·\n• b"}]
