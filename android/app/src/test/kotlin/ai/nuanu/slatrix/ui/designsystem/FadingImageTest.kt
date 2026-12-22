@@ -16,7 +16,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -62,9 +62,9 @@ class FadingImageTest {
         assertEquals("The placeholder holds its place", Color.Green.toArgb(), pixel())
         load(Color.Red)
         compose.mainClock.advanceTimeBy(60)
-        val halfway = pixel()
-        assertNotEquals("Still coming in", Color.Red.toArgb(), halfway)
-        assertNotEquals("Already coming in", Color.Green.toArgb(), halfway)
+        val halfway = Color(pixel())
+        assertTrue("Both show halfway: $halfway", halfway.red > 0.2f && halfway.green > 0.2f)
+        assertTrue("And nothing behind them: $halfway", halfway.blue < 0.05f && halfway.red + halfway.green in 0.9f..1.1f)
         compose.mainClock.advanceTimeBy(500)
         assertEquals(Color.Red.toArgb(), pixel())
     }
@@ -76,9 +76,12 @@ class FadingImageTest {
     }
 
     // capability: message.image
-    @Test fun aPicturesClearPartsDoNotKeepShowingItsPlaceholder() {
+    @Test fun aPlaceholderFadesOutBehindAPicturesClearParts() {
         show(null)
         load(Color.Transparent)
+        compose.mainClock.advanceTimeBy(100)
+        val late = Color(pixel())
+        assertTrue("Nearly gone by the end of the fade: $late", late.red > 0.5f)
         compose.mainClock.advanceTimeBy(500)
         assertEquals(Color.White.toArgb(), pixel())
     }
