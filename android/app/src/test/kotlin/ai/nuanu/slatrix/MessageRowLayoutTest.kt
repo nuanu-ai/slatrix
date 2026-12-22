@@ -155,7 +155,7 @@ class MessageRowLayoutTest {
                 key(shown.copy(state = MessageSendState.Sent, seen = false, reactions = 0, arrived = null)) {
                     Box(Modifier.width(shown.width.dp).testTag("row").wrapContentHeight(Alignment.Top, unbounded = true)) {
                         LiveMessageRow(message(shown), true, false, shown.who != "nameless", null, emptyMap(), { _, key -> reacted += key }, { reacted += "who" }, {}, { _, _ -> }, {},
-                            { _, _, _, _ -> awaitCancellation() }, videos, false, {}, {}, {}, { origin.await() }, {}, false, pinned = shown.marked, saved = shown.marked) { _, _ -> }
+                            { _, _, _, _ -> awaitCancellation() }, videos, false, {}, { _, _ -> }, {}, { origin.await() }, {}, false, pinned = shown.marked, saved = shown.marked) { _, _, _ -> }
                     }
                 }
             }

@@ -440,6 +440,7 @@ class MatrixConversationTest {
             when (it) {
                 is DayDivider -> "day"
                 is SystemNotice -> "system"
+                is PhotoRun -> "photos"
                 is ConversationMessage -> if (it.grouped) "+${it.body}" else it.body
             }
         })

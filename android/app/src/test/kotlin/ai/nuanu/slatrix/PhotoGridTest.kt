@@ -5,11 +5,11 @@ import ai.nuanu.slatrix.core.MessageAttachment
 import ai.nuanu.slatrix.core.MessageKind
 import ai.nuanu.slatrix.core.MessageReaction
 import ai.nuanu.slatrix.core.MessageSendState
+import ai.nuanu.slatrix.ui.account.PhotoActions
 import ai.nuanu.slatrix.ui.account.PhotoGrid
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import android.app.Application
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
@@ -48,9 +48,8 @@ class PhotoGridTest {
         photos.value = List(count, ::photo)
         compose.setContent {
             SlatrixTheme {
-                PhotoGrid(photos.value, MaterialTheme.shapes.large, { picture, _, _, _ -> loads += picture.name; null }, { pressed += it.id }, { message, _ -> opened += message.id }) {
-                    Text("10:07")
-                }
+                PhotoGrid(photos.value, MaterialTheme.shapes.large, { picture, _, _, _ -> loads += picture.name; null },
+                    PhotoActions({ message, _ -> opened += message.id }, { pressed += it.id }))
             }
         }
     }
@@ -79,7 +78,7 @@ class PhotoGridTest {
         compose.runOnIdle {
             photos.value = photos.value.map { if (it.id == "1") it.copy(reactions = listOf(MessageReaction("🎉", 2, true, listOf("@sam:example.org")))) else it }
         }
-        compose.onNode(hasContentDescription("Photo 2 of 7, 🎉 2")).assertExists()
+        compose.onNodeWithContentDescription("🎉 2").assertExists()
         assertEquals(Triple(first.first, first.second, fifth), Triple(place(0), place(1), place(4)))
     }
 

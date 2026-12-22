@@ -937,7 +937,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             when (row) {
                 is ConversationMessage -> row.eventId
                 is SystemNotice -> row.eventId
-                is DayDivider -> null
+                else -> null
             }
         }
 
@@ -1702,6 +1702,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     previous = null
                     continue
                 }
+                // Only the screen puts photos together.
+                is PhotoRun -> continue
                 is ConversationMessage -> Unit
             }
             divider?.let(rows::add)
