@@ -313,5 +313,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Every job passed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        # Each job has to say it passed: one that GitHub never found a runner for is neither failed nor cancelled here.
+        if: >-
+          needs.changes.result != 'success' || needs.capabilities.result != 'success'
+          || (needs.changes.outputs.mac == 'true' && needs.mac.result != 'success')
+          || (needs.changes.outputs.android == 'true'
+          && (needs.android.result != 'success' || needs.push-gateway.result != 'success'))
         run: exit 1

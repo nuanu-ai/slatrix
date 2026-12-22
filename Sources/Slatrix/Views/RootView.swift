@@ -94,6 +94,7 @@ struct RootView: View {
     private let accounts: Accounts?
     @State private var switchingAccount = false
     @State private var signingInAgain = false
+    @State private var expiredAgent: SavedAgent?
     @State private var identityPrompt = false
     @State private var showRecovery = false
     @State private var editingProfile = false
@@ -440,7 +441,7 @@ struct RootView: View {
         }
         .onChange(of: matrix.status) { _, status in
             if status == .signedOut {
-                accounts?.signedOut(matrix, signingInAgain: signingInAgain)
+                accounts?.signedOut(matrix, signingInAgain: signingInAgain, agent: expiredAgent)
                 signingInAgain = false
             }
         }
@@ -872,12 +873,7 @@ struct RootView: View {
                     onCancel: logoutRecovery.cancel)
             }
             .modal(isPresented: $logoutConfirmation) {
-                let expiredWarning =
-                    matrix.sessionExpired
-                    ? SignOutWarning.forExpiredSession(
-                        queuedCount: matrix.queuedSendCount, hasFailedSends: !matrix.failedSendRoomIDs.isEmpty,
-                        isSoftLogout: matrix.sessionExpiredIsSoftLogout)
-                    : nil
+                let expiredWarning = expiredWarning
                 ConfirmModal(
                     title: expiredWarning?.title ?? "Sign out of Slatrix?",
                     message: expiredWarning?.message
@@ -3127,15 +3123,19 @@ struct RootView: View {
     private var logoutOwner: LogoutOwner {
         LogoutOwner(sessionID: matrix.notificationSessionID, userID: matrix.user?.id, isPreview: matrix.isPreview)
     }
+    private var expiredWarning: SignOutWarning? {
+        guard matrix.sessionExpired else { return nil }
+        if accounts?.isAgent(matrix) == true { return .agentSession }
+        return SignOutWarning.forExpiredSession(
+            queuedCount: matrix.queuedSendCount, hasFailedSends: !matrix.failedSendRoomIDs.isEmpty,
+            isSoftLogout: matrix.sessionExpiredIsSoftLogout)
+    }
     /// Signing out asks first. The sample workspace has nothing to lose, so leaving it goes straight to sign-in.
     private func signOut() {
         if matrix.isPreview {
             leavePreview()
         } else if matrix.sessionExpired {
-            if SignOutWarning.forExpiredSession(
-                queuedCount: matrix.queuedSendCount, hasFailedSends: !matrix.failedSendRoomIDs.isEmpty,
-                isSoftLogout: matrix.sessionExpiredIsSoftLogout) != nil
-            {
+            if expiredWarning != nil {
                 logoutConfirmation = true
             } else {
                 beginLogout()
@@ -3150,6 +3150,8 @@ struct RootView: View {
     }
     private func beginLogout() {
         signingInAgain = matrix.sessionExpired
+        // Signing out clears the user the agent is known by.
+        expiredAgent = accounts?.agent(for: matrix)
         let owner = logoutOwner
         Task { @MainActor in
             await logoutRecovery.signOut(

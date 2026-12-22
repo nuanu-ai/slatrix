@@ -5,7 +5,10 @@ import ai.nuanu.slatrix.BuildConfig
 import ai.nuanu.slatrix.push.LaterReminders
 import ai.nuanu.slatrix.push.PushRegistration
 import ai.nuanu.slatrix.push.PushRegistrationWorker
+import ai.nuanu.slatrix.push.SendWorker
 import android.app.NotificationManager
+import android.content.Context
+import androidx.core.content.edit
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -60,11 +63,14 @@ class AccountRuntime private constructor(application: Application) {
         scope.launch {
             var client: Client? = null
             var pushRegistration: Job? = null
+            var sending: Job? = null
             account.state.collect { state ->
                 val next = (state as? AccountState.Connected)?.client
                 if (next !== client) {
                     pushRegistration?.cancel()
                     pushRegistration = null
+                    sending?.cancel()
+                    sending = null
                     mutableIdentity.value?.close()
                     mutableRooms.value?.close()
                     mutableActivity.value?.close()
@@ -73,7 +79,10 @@ class AccountRuntime private constructor(application: Application) {
                     client = next
                     // One sync service per client: a second would run a second encryption sync.
                     mutableRooms.value = next?.let {
-                        MatrixRooms(scope, it, foreground, network).also { rooms ->
+                        val kept = application.getSharedPreferences("sending", Context.MODE_PRIVATE)
+                        MatrixRooms(scope, it, foreground, network, refused = kept.getStringSet("refused", null).orEmpty(),
+                            saveRefused = { refused -> kept.edit { putStringSet("refused", refused) } }).also { rooms ->
+                            sending = scope.launch { SendWorker.follow(application, foreground, rooms.unsent) }
                             if (BuildConfig.PUSH_GATEWAY.isNotEmpty()) pushRegistration = scope.launch {
                                 PushRegistrationWorker.followConnection(application, rooms.connection)
                             }

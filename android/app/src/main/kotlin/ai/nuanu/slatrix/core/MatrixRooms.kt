@@ -133,7 +133,9 @@ data class ReadRoom(val roomId: String, val throughTimestamp: Long?)
 class MatrixRooms(scope: CoroutineScope, internal val client: Client, private val foreground: StateFlow<Boolean> = MutableStateFlow(true),
     private val network: Flow<NetworkStatus> = emptyFlow(),
     private val presenceOf: suspend (String) -> String? = { serverPresence(client, it) },
-    private val stalledSyncTimeoutMillis: Long = 20_000L) {
+    private val stalledSyncTimeoutMillis: Long = 20_000L, sendQuietMillis: Long = 120_000L,
+    /** The messages the server had refused when the app last ran, and where to keep them for the next time. */
+    refused: Set<String> = emptySet(), saveRefused: (Set<String>) -> Unit = {}) {
     private val syncLock = Mutex()
     private val activeSync = MutableStateFlow<SyncService?>(null)
     private val mutableState = MutableStateFlow(RoomListState())
@@ -161,7 +163,9 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
     private var syncResponded = false
     private var hasConnected = false
     private var networkAvailable: Boolean? = null
-    private val sendQueues = RoomSendQueues(client, connection, foreground)
+    private val sendQueues = RoomSendQueues(client, connection, foreground, sendQuietMillis, refused, saveRefused)
+    /** Whether anything you sent, in any conversation, still waits to go out. */
+    val unsent: Flow<Boolean> get() = sendQueues.unsent
     /** Deletions, edits and reactions the server refused, as they're cancelled out of the send queues. */
     val refusedChanges get() = sendQueues.undone
 
@@ -198,6 +202,9 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
             spaceRequests.close()
         }
     }
+
+    /** Sends what still waits though the app is hidden; false when some of it needs another try. */
+    suspend fun finishSending(): Boolean = sendQueues.finish()
 
     fun retry() { retries.trySend(Unit); spaceRequests.trySend(SpaceRequest.Rebuild) }
 

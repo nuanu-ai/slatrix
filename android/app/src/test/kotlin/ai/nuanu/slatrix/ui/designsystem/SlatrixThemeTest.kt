@@ -136,15 +136,9 @@ class SlatrixThemeTest {
                         val peak = contrast(accentPeak, bg)
                         assertTrue("$tag shimmer typing $surfName peak=$peak base=$base", peak >= 4.5f && peak >= base - 0.01f)
                     }
-                    val outSendBase = contrast(onFill.textSecondary.compositeOver(colors.accentFill), colors.accentFill)
-                    val outSendPeak = contrast(shimmerPeakColor(onFill.textSecondary).compositeOver(colors.accentFill), colors.accentFill)
-                    assertTrue("$tag shimmer outgoing Sending peak=$outSendPeak base=$outSendBase",
-                        outSendPeak >= 4.5f && outSendPeak >= outSendBase - 0.01f)
-                    val mediaBg = colors.mediaShade.compositeOver(Color(0xffc0c0c0))
-                    val mediaBase = contrast(colors.onMedia, mediaBg)
-                    val mediaPeak = contrast(shimmerPeakColor(colors.onMedia), mediaBg)
-                    assertTrue("$tag shimmer media Sending peak=$mediaPeak base=$mediaBase",
-                        mediaPeak >= 4.5f && mediaPeak >= mediaBase - 0.01f)
+                    for ((name, ink, bubble) in listOf(Triple("others’", colors, colors.bubbleIn), Triple("your", onFill, colors.accentFill)))
+                        assertTrue("$tag the line over the replies bar shows on $name bubble", contrast(ink.bubbleRule.compositeOver(bubble), bubble) >= 1.2f)
+                    assertEquals("$tag a reaction hides the wallpaper under it", 1f, colors.chip.alpha, 0f)
                     if (!highContrast && theme != AndroidTheme.MaterialYou) {
                         assertNotEquals("$tag body ink separates optically from primary headings",
                             colors.textPrimary.toArgb(), colors.textBody.toArgb())

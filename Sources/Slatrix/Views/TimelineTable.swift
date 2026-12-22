@@ -50,6 +50,8 @@ struct TimelineMessageEntry: Hashable {
     var mediaCollapsed = false
     /// This message starts a thread with replies newer than the reader's receipt.
     var unreadReplies = false
+    /// For a thread's root, the day its "Last reply" is counted to: a new day redraws the row.
+    var repliesDay: Date? = nil
 }
 
 /// Isolated pin-permission state read only by the active hover toolbar and menus, never by resting rows.
@@ -620,13 +622,11 @@ struct TimelineTable: NSViewRepresentable {
                 }
             }
             lines += max(1, ceil(characters / perLine))
-            let overhead: CGFloat =
-                if compact {
-                    MessageRow.topInset(
-                        m, grouped: row.grouped, compact: true, followsAttachment: row.followsAttachment) + m.sp2
-                } else {
-                    row.grouped ? (row.followsAttachment ? m(14) : m.sp4) : m(29)
-                }
+            // The last line has no line spacing under it, and a header is one more line.
+            let overhead =
+                MessageRow.topInset(
+                    m, grouped: row.grouped, compact: compact, followsAttachment: row.followsAttachment)
+                + MessageRow.bottomInset(m) - m.lineSpacing(.reading) + (compact || row.grouped ? 0 : m(19))
             var height = overhead + lines * line
             if !row.message.isRedacted {
                 if !row.message.reactions.isEmpty { height += m(30) }
@@ -1442,7 +1442,7 @@ struct TimelineTable: NSViewRepresentable {
         let place = scrollView.convert(point, from: nil)
         let buttons = toolbar.isHidden ? nil : toolbar.buttons
         let verdict = corridor.moved(
-            to: place, at: CACurrentMediaTime(), row: hoveredID.flatMap { index[$0] }.map(band), buttons: buttons,
+            to: place, at: CACurrentMediaTime(), row: hoveredID.flatMap { index[$0] }.map(frame(ofRow:)), buttons: buttons,
             reach: context.metrics(ToolbarCorridor.reach))
         let onButtons = buttons?.contains(place) == true
         toolbar.aim.aim(
@@ -1505,8 +1505,7 @@ struct TimelineTable: NSViewRepresentable {
         placeToolbar()
     }
 
-    /// The band a hovered row draws, in the scroll view's coordinates.
-    private func band(_ row: Int) -> NSRect { scrollView.convert(table.rect(ofRow: row), from: table) }
+    private func frame(ofRow row: Int) -> NSRect { scrollView.convert(table.rect(ofRow: row), from: table) }
 
     private func hideToolbar() {
         stopWaiting()
@@ -1542,9 +1541,13 @@ struct TimelineTable: NSViewRepresentable {
         var content = HoveredMessageToolbar(entry: entry, context: context, reach: reach, aim: toolbar.aim)
         let width = CGFloat(content.toolbar?.columns ?? 0) * m(MessageToolbar.column)
         let compact = context.appearance?.density == .compact
-        let band = band(row)
-        let inset = MessageRow.topInset(
+        // The band the row draws, and the space in it above the first line.
+        var band = frame(ofRow: row)
+        let gap = MessageRow.gapAbove(
             m, grouped: entry.grouped, compact: compact, followsAttachment: entry.followsAttachment)
+        band.origin.y += gap
+        band.size.height -= gap
+        let inset = MessageRow.topInset(m, grouped: true, compact: compact)
         let edge = band.midX + rowWidth / 2 - m.conversationInset(thread: context.isThread)
         // In the scroll view's flipped coordinates, from the viewport's top down, between the header and composer.
         let clip = scrollView.contentView.frame
@@ -1564,7 +1567,7 @@ struct TimelineTable: NSViewRepresentable {
         } else {
             let size = NSSize(
                 width: width + 2 * m(MessageToolbar.cardPadding.width), height: m(MessageToolbar.cardHeight))
-            let top = band.minY + min(size.height / 2, inset) - size.height
+            let top = line.minY - size.height
             frame = NSRect(
                 x: max(visible.minX + m.sp4, edge - size.width),
                 y: min(max(top, visible.minY + m.sp4), visible.maxY - size.height), width: size.width,
@@ -2035,9 +2038,8 @@ struct TimelineDayDivider: View {
                 .overlay(Capsule().strokeBorder(colors.border.opacity(0.75), lineWidth: 1))
             Rectangle().fill(colors.border.opacity(0.7)).frame(height: 1)
         }
-        // 18 above the 18 pt capsule (36 pt total), plus 2 below where a compact row brings only 2 of its own.
+        // 18 above the 18 pt capsule: 36 pt in all.
         .frame(height: m(18)).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m(18))
-        .padding(.bottom, appearance.density == .compact ? m.sp2 : 0)
         .accessibilityAddTraits(.isHeader)
     }
 }
@@ -2055,7 +2057,6 @@ private struct TimelineRepliesDivider: View {
             Rectangle().fill(colors.border).frame(height: 1)
         }
         .frame(height: m.sp16).padding(.horizontal, m.conversationInset(thread: true)).padding(.top, m.sp12)
-        .padding(.bottom, appearance.density == .compact ? m.sp2 : 0)
         .accessibilityAddTraits(.isHeader)
     }
 }

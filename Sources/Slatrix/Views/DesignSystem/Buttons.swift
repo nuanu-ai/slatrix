@@ -235,16 +235,22 @@ struct IconButton: View {
 }
 
 /// The house style for borderless buttons: the whole frame takes clicks, including the gaps between an icon,
-/// its label and a trailing spacer, which `.plain` leaves dead. A keyboard focus ring shows around the frame.
+/// its label and a trailing spacer, which `.plain` leaves dead. A keyboard focus ring shows around the frame, and the
+/// label dims while pressed: at once, then easing back.
 struct RowButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Row(label: configuration.label) }
+    func makeBody(configuration: Configuration) -> some View {
+        Row(label: configuration.label, pressed: configuration.isPressed)
+    }
 
     private struct Row: View {
         let label: Configuration.Label
+        let pressed: Bool
         @Environment(\.isFocused) private var focusedWithin
         @Environment(\.metrics) private var m
         var body: some View {
             label.contentShape(Rectangle())
+                // Scoped to the opacity, so what the click changes in the label still changes at once.
+                .animation(pressed ? nil : Motion.overlay) { $0.opacity(pressed ? 0.7 : 1) }
                 .focusRing(keyboardFocused(focusedWithin), cornerRadius: m.radius)
         }
     }

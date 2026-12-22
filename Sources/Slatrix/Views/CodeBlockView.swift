@@ -168,10 +168,27 @@ enum CodeSyntaxHighlighter {
         return result
     }
 
+    /// Whether a number's neighbors make it part of a word, version, file name or path: `300s`, `1.2.3`,
+    /// `build-2026-11-18.log`.
+    private static func isGlued(_ number: Range<String.Index>, in code: String) -> Bool {
+        func touches(_ near: Character?, _ beyond: Character?) -> Bool {
+            func isWord(_ c: Character?) -> Bool { c.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false }
+            return isWord(near) || near.map { "-./\\".contains($0) } == true && isWord(beyond)
+        }
+        let before = code[..<number.lowerBound].suffix(2)
+        let after = code[number.upperBound...].prefix(2)
+        return touches(before.last, before.dropLast().last) || touches(after.first, after.dropFirst().first)
+    }
+
+    /// Without a language nothing says what the text is, so all of it is plain.
     private static func tokenize(
         _ code: String, language: String?, emit: (Substring, TokenKind) -> Void
     ) {
-        let allowHashComments = language.map { hashCommentLanguages.contains($0.lowercased()) } ?? false
+        guard let language else {
+            if !code.isEmpty { emit(code[...], .plain) }
+            return
+        }
+        let allowHashComments = hashCommentLanguages.contains(language.lowercased())
         let end = code.endIndex
         var cursor = code.startIndex
         var plainStart = cursor
@@ -244,14 +261,7 @@ enum CodeSyntaxHighlighter {
             }
 
             // Numbers
-            if c.isASCII && c.isNumber
-                && (cursor == code.startIndex
-                    || {
-                        let prev = code[code.index(before: cursor)]
-                        return !prev.isLetter && prev != "_"
-                    }())
-            {
-                flushPlain(upTo: cursor)
+            if c.isASCII && c.isNumber {
                 let start = cursor
                 if c == "0" && next < end && (code[next] == "x" || code[next] == "X") {
                     cursor = code.index(after: next)
@@ -259,11 +269,27 @@ enum CodeSyntaxHighlighter {
                         cursor = code.index(after: cursor)
                     }
                 } else {
-                    cursor = next
-                    while cursor < end && (code[cursor].isNumber || code[cursor] == "." || code[cursor] == "_") {
+                    func digits() {
+                        while cursor < end && (code[cursor].isNumber || code[cursor] == "_") {
+                            cursor = code.index(after: cursor)
+                        }
+                    }
+                    digits()
+                    // A fraction, never a dot that only ends the sentence.
+                    let fraction = code[cursor...].prefix(2)
+                    if fraction.first == ".", fraction.count == 2, fraction.last?.isNumber == true {
                         cursor = code.index(after: cursor)
+                        digits()
                     }
                 }
+                guard !isGlued(start..<cursor, in: code) else {
+                    // The rest of its word too, so `5in` holds no keyword.
+                    while cursor < end && (code[cursor].isLetter || code[cursor].isNumber || code[cursor] == "_") {
+                        cursor = code.index(after: cursor)
+                    }
+                    continue
+                }
+                flushPlain(upTo: start)
                 emit(code[start..<cursor], .number)
                 plainStart = cursor
                 continue
@@ -303,7 +329,8 @@ enum CodeSyntaxHighlighter {
     }
 }
 
-/// Structured fenced code block card with a quiet language header, linear-time syntax tinting, and stable Copy → ✓ feedback.
+/// Structured fenced code block card with stable Copy → ✓ feedback. With a language it has a quiet header and syntax
+/// tinting; without one it is only the code, and Copy shows over its corner on hover or keyboard focus.
 struct CodeBlockView: View {
     let code: String
     let language: String?
@@ -317,6 +344,7 @@ struct CodeBlockView: View {
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
     @State private var hoveringCard = false
+    @FocusState private var copyFocused: Bool
 
     /// Visually drops a single POSIX line terminator at the end of the rendered card while `onCopy` always copies `code` verbatim.
     private var displayCode: String {
@@ -327,9 +355,11 @@ struct CodeBlockView: View {
         let colors = appearance.colors
         let shape = RoundedRectangle(cornerRadius: m(10))
         VStack(alignment: .leading, spacing: 0) {
-            CodeBlockHeader(
-                code: code, language: language, messageID: messageID, cardHovered: hoveringCard, onCopy: onCopy)
-            Rectangle().fill(colors.border).frame(height: 1)
+            if let language {
+                CodeBlockHeader(
+                    code: code, language: language, messageID: messageID, cardHovered: hoveringCard, onCopy: onCopy)
+                Rectangle().fill(colors.border).frame(height: 1)
+            }
             CodeBlockContent(
                 code: displayCode, language: language, dark: colors.dark, theme: colors.theme,
                 highContrast: colors.highContrast, zoom: m.zoom
@@ -340,14 +370,50 @@ struct CodeBlockView: View {
         .overlay(shape.strokeBorder(colors.border, lineWidth: 1))
         .surfaceSheen(cornerRadius: m(10))
         .clipShape(shape)
+        .overlay(alignment: .topTrailing) {
+            if language == nil {
+                CodeCopyButton(code: code, messageID: messageID, cardHovered: true, alignment: .center, onCopy: onCopy)
+                    .background(colors.overlay, in: RoundedRectangle(cornerRadius: m(6)))
+                    .overlay(RoundedRectangle(cornerRadius: m(6)).strokeBorder(colors.border, lineWidth: 1))
+                    .focused($copyFocused)
+                    .padding(m(7)).opacity(hoveringCard || copyFocused ? 1 : 0)
+                    // VoiceOver skips what is transparent.
+                    .accessibilityHidden(false)
+            }
+        }
         .onHover { hoveringCard = $0 }
+    }
+}
+
+private struct CodeCopyButton: View {
+    let code: String
+    let messageID: String?
+    let cardHovered: Bool
+    var alignment = Alignment.trailing
+    let onCopy: (String) -> Void
+    @Environment(\.metrics) private var m
+    @EnvironmentObject private var appearance: AppearanceStore
+
+    var body: some View {
+        CopyFeedbackButton(
+            resetKey: "\(messageID ?? ""):\(code.hashValue)",
+            textRole: .subheadline,
+            cornerRadius: m(6),
+            horizontalPadding: m(7),
+            verticalPadding: m.sp2,
+            restForeground: cardHovered ? appearance.colors.textSecondary : appearance.colors.textTertiary,
+            alignment: alignment,
+            helpText: "Copy code",
+            copiedAccessibilityLabel: "Copied code",
+            action: { onCopy(code) }
+        )
     }
 }
 
 /// Isolated header so hover and Copy feedback never re-run syntax highlighting or alter the card's width/height.
 private struct CodeBlockHeader: View {
     let code: String
-    let language: String?
+    let language: String
     let messageID: String?
     let cardHovered: Bool
     let onCopy: (String) -> Void
@@ -358,24 +424,14 @@ private struct CodeBlockHeader: View {
     var body: some View {
         let colors = appearance.colors
         HStack(spacing: m.sp8) {
-            Text(language ?? "code")
+            Text(language)
                 .font(m.font(.subheadline, .medium, design: .monospaced))
                 .foregroundStyle(colors.textTertiary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
-            CopyFeedbackButton(
-                resetKey: "\(messageID ?? ""):\(code.hashValue)",
-                textRole: .subheadline,
-                cornerRadius: m(6),
-                horizontalPadding: m(7),
-                verticalPadding: m.sp2,
-                restForeground: cardHovered ? colors.textSecondary : colors.textTertiary,
-                helpText: "Copy code",
-                copiedAccessibilityLabel: "Copied code",
-                action: { onCopy(code) }
-            )
-            .animation(Motion.overlay, value: cardHovered)
+            CodeCopyButton(code: code, messageID: messageID, cardHovered: cardHovered, onCopy: onCopy)
+                .animation(Motion.overlay, value: cardHovered)
         }
         .padding(.leading, m.sp12).padding(.trailing, m.sp8).padding(.vertical, m(5))
         .background(colors.sunken.opacity(0.45))
@@ -391,6 +447,8 @@ struct CopyFeedbackButton: View {
     var verticalPadding: CGFloat
     var restForeground: Color? = nil
     var disabled = false
+    /// Where the shorter "Copy" sits in the room kept for "Copied".
+    var alignment = Alignment.trailing
     let helpText: String
     let copiedAccessibilityLabel: String
     let action: () -> Void
@@ -411,7 +469,7 @@ struct CopyFeedbackButton: View {
             copyGeneration += 1
         } label: {
             // Keep both labels in one ZStack so Copy → Copied never widens the button or wraps the bar.
-            ZStack(alignment: .trailing) {
+            ZStack(alignment: alignment) {
                 label(symbol: "doc.on.doc", title: "Copy", semibold: false)
                     .foregroundStyle(hovering ? colors.textPrimary : resting)
                     .opacity(copied ? 0 : 1)

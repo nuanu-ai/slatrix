@@ -80,11 +80,12 @@ Message bodies and the composer share reading line spacing, paragraph spacing, a
 
 - `textBody` steps subtly calmer than `textPrimary` in normal contrast (`#dcdce2` vs `#f5f5f7` in dark neutral themes, `#2b2b30` vs `#1d1d1f` in light, and `#dbd5cc` / `#302b24` in Sand) so author names and headings anchor the timeline while long threads stay comfortable to read. Increase contrast returns `textBody` to full `textPrimary`.
 - Reading line spacing scales with `fontSize` (`fontSize * 0.27`, producing ~21 pt lines at 14 pt).
-- Non-code paragraphs carry `paragraphSpacing` (`fontSize * 0.25`, `3.5 pt` at 14 pt) so explicit line breaks (`\n`) separate cleanly from soft-wrapped lines inside the same paragraph.
+- Each break is wider than the one before it. Baseline to baseline at 14 pt: about `21 pt` for a wrapped line, `22 pt` for a line break (`\n`), `26 pt` for a paragraph, `29 pt` for the next message (`28 pt` in compact), and more again before another sender's name in comfortable.
+- A line break in prose adds `lineBreakSpacing` (`fontSize * 0.1`). List items, headings, and prose next to them or to a quote's edge have `blockSpacing` (`fontSize * 0.25`, `3.5 pt` at 14 pt).
 - Non-code paragraphs enable `lineBreakStrategy = .pushOut` so macOS avoids leaving single-word orphans at the end of wrapped lines.
-- Rendered messages collapse blank lines between non-code paragraphs to `0.5 * fontSize` (`7 pt` at 14 pt) with zero extra `paragraphSpacing`, giving multi-paragraph posts clear air while the composer keeps full editable blank lines for caret placement.
-- Message headings carry subtle `-0.02 em` optical kerning in `textPrimary`; inline code uses `0.89x` reading size (`~12.5 pt` at `14 pt`) with a `0.5 pt` inset hairline around its pill; quotes use a crisp `0.18x` (`~2.5 pt`) vertical bar with softened body/secondary ink.
-- Top-level fenced code blocks render as structured `CodeBlockView` cards on `colors.raised` with a `1px` `colors.border` hairline, a quiet header bar showing the Matrix HTML `language-*` label and a `Copy → ✓` button, and subtle theme-aware syntax tinting using semantic `AppColors` roles. Code nested inside quotes or lists, and line-limited previews, stay inline with intact blank lines.
+- Rendered messages collapse a blank line between prose paragraphs to `blankLine` (`fontSize * 0.3`, `4.2 pt` at 14 pt), and `<p>` paragraphs in formatted messages get the same gap. The composer keeps full editable blank lines for caret placement.
+- Message headings carry subtle `-0.02 em` optical kerning in `textPrimary`; inline code uses `0.89x` reading size (`~12.5 pt` at `14 pt`) with a `0.5 pt` inset hairline around its pill. The spaces beside a code or mention pill widen so a word or another pill keeps `3 pt` (at 14 pt) clear of its edge. Quotes use a crisp `0.18x` (`~2.5 pt`) vertical bar with softened body/secondary ink.
+- Top-level fenced code blocks render as structured `CodeBlockView` cards on `colors.rowHover` with a `1px` `colors.border` hairline. A block with a Matrix HTML `language-*` label gets a quiet header bar with that label and a `Copy → ✓` button, and subtle theme-aware syntax tinting using semantic `AppColors` roles; a number is tinted only when it stands alone, not inside a word, version, file name or path. A block without a language has no header and no tinting, and its Copy button shows over the top corner on hover or keyboard focus. Code nested inside quotes or lists, and line-limited previews, stay inline with intact blank lines.
 
 File names in `FileCard`, `FileRow`, and staged composer tiles stay visually subordinate to sender names: `.body` (`13 pt`) Medium for the filename and `.caption` (`12 pt`) muted text for type and size metadata.
 
@@ -92,11 +93,13 @@ File names in `FileCard`, `FileRow`, and staged composer tiles stay visually sub
 
 Conversation and thread timelines span the full width of their pane, matching Slack desktop. Horizontal insets are `20 pt` for conversations and `16 pt` for threads (`ConversationGrid.inset(thread:)`), with avatar-to-text gaps of `12 pt` and `8 pt`. Collection feeds (Activity, Threads, Later, Drafts, Search) cap content at `920 pt` (`ConversationGrid.collectionWidth`) so wide monitors stay scannable.
 
-In comfortable density, every message has `2 pt` below it. The space above is `5 pt` within a group and `12 pt` after an attachment or when the sender changes. Keeping the bottom inset constant lets the sender header disappear without moving the text when older messages join the group.
+Every message has `5 pt` below it. The space above is `6 pt` within a group and in compact density, and `13 pt` after an attachment or when the sender changes. Keeping the bottom inset constant lets the sender header disappear without moving the text when older messages join the group.
 
-The pin sits in the gap before the text. Sender headers stay on one line, with the full name in the tooltip and available to VoiceOver.
+Pinned and saved marks follow the time on a sender header. On a grouped row they sit in the avatar gutter, and the hovered time takes their place; in compact density they sit just before the time. They never move the text. Sender headers stay on one line, with the full name in the tooltip and available to VoiceOver. A time's tooltip gives the full date.
 
-Hovered message rows paint a full-bleed opaque `colors.rowHover` band edge to edge across the pane, avoiding inset rounded boxes around nested cards and thread bars.
+Hovered message rows paint a full-bleed opaque `colors.rowHover` band edge to edge across the pane, avoiding inset rounded boxes around nested cards and thread bars. The band starts `6 pt` above the content on every row, leaving out the extra space above a new sender, while the whole row stays the hover target.
+
+Your own messages, edits and deletions draw at full strength from the first frame. A clock shows by one still going after 2 seconds.
 
 ## Compact cards, bars, and toolbars
 
@@ -104,7 +107,7 @@ Components inside message rows hug their content instead of stretching into half
 
 - `FileCard` fits its content between `240 pt` minimum and `348 pt` maximum width (clamped to narrow panes), with a `36 pt` tinted `FileTypeIcon`, middle-truncated `.body` Medium filename, `.caption` metadata, `colors.surfaceCard` fill, and a `1px` border (`colors.border` at rest, `colors.borderStrong` on hover). Hovering reveals quiet trailing Download and More controls inside reserved horizontal padding so they never collide with the filename or shift row geometry.
 - `ThreadRepliesBar` fits its content up to `340 pt` maximum width without a greedy spacer, placing the trailing chevron `8 pt` after "View thread". Hovering fills the bar with opaque `colors.overlay` and a `1px` `colors.border` hairline at constant height (`minHeight: 24 pt`), crossfading the label and nudging the chevron `2.5 pt` right over `Motion.overlay`.
-- `TimelineDayDivider` sets the date label inside an `18 pt` hairline capsule on `colors.canvas` flanked by muted divider lines, preserving the `36 pt` comfortable (`38 pt` compact) divider rhythm.
+- `TimelineDayDivider` sets the date label inside an `18 pt` hairline capsule on `colors.canvas` flanked by muted divider lines, in a `36 pt` row.
 - `MessageComposer` uses concentric geometry (`m.composerRadius` `14 pt` outer shell with `m.radius` `8 pt` inner send/format buttons and editing banner at a `6 pt` inset). Focus shifts the `1px` border from `colors.border` to contrast-checked `colors.focusRing` with a subtle `.e1` elevation lift over `Motion.overlay` instead of a wide blue halo.
 - `MessageToolbar` sits inside the hovered row, not over its edge as in Slack, so reaching for it never leaves the message. Its bare buttons share the row's first line at the trailing edge, with no card, border or shadow. Each is a `32 pt` column as tall as the band around it, with no gap before the next and a `28 x 26 pt` hover shape (`6 pt` radius) inside. Where the first line has no room for them (long text, a long name, a quote, a code block, a wide image), they hang on the row's top edge as a `9 pt` radius card with `.elevation(.floating)`. The band follows the pointer at once. The buttons fade in after the pointer has stayed on the row for `80 ms` and leave at once. A pointer drifting out of the row on its way to them keeps the row for `22 pt` above or below (`ToolbarCorridor`).
 - Cards in side panes and settings (`PinnedMessagesView`, `PreferencesView`) sit on `colors.raised` with `m.radiusLarge` (`12 pt`) corners and a `1px` `colors.border` hairline.
@@ -120,5 +123,7 @@ Motion stays quiet and respects macOS Reduce Motion. Every token in `Motion` use
 - `Motion.pane` (`150 ms` exponential ease-out): sidebar and side pane open/close transitions.
 - `Motion.highlight` (`1 s` exponential ease-out): jump-to-message highlight fading out after landing.
 - Live typing in `ChannelHeader` renders through `ShimmerText` (a quiet breathing accent dot with a sweeping gradient mask), falling back to static text under Reduce Motion.
+
+Borderless `.row` buttons dim to `70%` while pressed, at once, and ease back over `Motion.overlay`.
 
 Row hover, selection changes, tab switches, and ordinary button clicks are instant. Never introduce bouncy springs or durations longer than `150 ms` for routine desktop chrome.
