@@ -240,20 +240,22 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
      * Marks a conversation read, with receipts and the fully-read marker at its newest message, or unread, with Matrix's
      * flag, which the account's other clients show too, as on the Mac.
      */
-    suspend fun setUnread(roomId: String, unread: Boolean): Boolean = withContext(Dispatchers.Default) {
-        try {
+    suspend fun setUnread(roomId: String, unread: Boolean): Boolean {
+        val flag = UnreadFlag.of(roomId)
+        val seen = flag.raised
+        return withContext(Dispatchers.Default) { try {
             client.getRoom(roomId)?.use { room ->
                 if (!unread) {
                     room.markAsRead(ReceiptType.READ)
                     room.markAsRead(ReceiptType.FULLY_READ)
                 }
-                if (unread) UnreadFlag.of(roomId).raise(room) else room.setUnreadFlag(false)
+                if (unread) flag.raise(room) else flag.lower(room, seen)
             } != null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             false
-        }
+        } }
     }
 
     /** Marks these conversations read at once, and returns the ones that failed. */

@@ -132,7 +132,7 @@ class MatrixThreadFeedTest {
     // capability: threads.feed
     @Test fun privateReceiptsSameMillisecondRepliesAndUnresolvableReceiptsRespectExactServerOrder() = runTest {
         val design = FeedRoom("!design:example.org", listOf(
-            // Read further privately than publicly.
+            // Joined only through a private thread receipt on `$priv-r1`.
             thread(root = event("\$priv", "@sam:example.org", 1u, "Private receipt thread"),
                 latest = event("\$priv-r1", "@mira:example.org", 50u, "Read privately")),
             // Thread receipt points to `$same-1` at t=50, while a newer reply `$same-2` arrived in the same millisecond.
@@ -142,9 +142,9 @@ class MatrixThreadFeedTest {
             thread(root = event("\$uncached", "@alex:example.org", 3u, "Uncached receipt test"),
                 latest = event("\$u1", "@sam:example.org", 50u, "Still unread")),
         ),
-            receipts = mapOf("\$same" to UserReceipt("\$same-1", Receipt(50u)), "\$priv" to UserReceipt("\$priv-r0", Receipt(40u))),
+            receipts = mapOf("\$same" to UserReceipt("\$same-1", Receipt(50u))),
             privateReceipts = mapOf("\$priv" to UserReceipt("\$priv-r1", Receipt(50u))),
-            eventTimestamps = mapOf("\$same-1" to 50u, "\$priv-r0" to 40u, "\$priv-r1" to 50u),
+            eventTimestamps = mapOf("\$same-1" to 50u, "\$priv-r1" to 50u),
         )
         design.unthreadedReceipt = UserReceipt("\$missing-event", Receipt(9_999u))
         val client = object : Client(NoHandle) {

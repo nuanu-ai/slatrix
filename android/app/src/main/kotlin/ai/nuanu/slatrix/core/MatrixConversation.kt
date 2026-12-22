@@ -1166,7 +1166,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     suspend fun markRead(eventId: String): Boolean {
         if (!lifetime.isActive) return false
-        // As the reader saw it: an edit or a reaction after this, or marking it unread, keeps it unread.
+        // As the reader saw it: an edit or a reaction after this, or marking the channel unread, keeps it unread.
         val token = mutableState.value.ackToken
         val raised = unreadFlag.raised
         // Goes on without its caller, so leaving the conversation doesn't leave what was read unread.
@@ -1185,7 +1185,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             val timeline = timeline()
             // Drain already-queued SDK diffs so a newly arrived undecrypted message isn't marked read prematurely.
             caughtUp()
-            if (heldUnread || raised != unreadFlag.raised || token != mutableState.value.ackToken || !isLatestRemote(eventId)) {
+            if (heldUnread || threadRoot == null && raised != unreadFlag.raised || token != mutableState.value.ackToken || !isLatestRemote(eventId)) {
                 return@withLock false
             }
             if (lastRead == eventId to token) return@withLock true

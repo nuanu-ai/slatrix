@@ -155,6 +155,24 @@ class MatrixConversationTest {
     }
 
     // capability: conversation.read
+    @Test fun markingTheChannelUnreadLeavesItsThreadsReadsAlone() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("root", "\$root", "Plan?"), conversationItem("reply", "\$reply", "Friday")))
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = StandardTestDispatcher(testScheduler))
+        val channel = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(emptyList())),
+            work = StandardTestDispatcher(testScheduler))
+        thread.state.first { state -> state.rows.messages.any { it.eventId == "\$reply" } }
+        timeline.receiptFailure = IllegalStateException("Offline")
+        val read = async { thread.markRead("\$reply") }
+        runCurrent()
+
+        assertTrue(channel.markUnread())
+        timeline.receiptFailure = null
+        assertTrue(read.await())
+        thread.close()
+        channel.close()
+    }
+
+    // capability: conversation.read
     @Test fun readingYourOwnNewestMessageReadsWhatOthersAddedAfterIt() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("theirs", "\$theirs", "Ready?"),
             conversationItem("mine", "\$mine", "Shipped", sender = "@me:example.org")))
@@ -1839,8 +1857,8 @@ class MatrixConversationTest {
         room.eventTimestamps["\$r3-old"] = 1_000u
         room.receipts[ReceiptType.READ_PRIVATE to ReceiptThread.Thread("\$t3")] = UserReceipt("\$r3", Receipt(2_000u))
         room.receipts[ReceiptType.READ to ReceiptThread.Thread("\$t4")] = UserReceipt("\$r4-old", Receipt(2_000u))
-        // Reading a thread joins it, as in the Threads list; $t5 was never opened.
-        room.receipts[ReceiptType.READ to ReceiptThread.Thread("\$t1")] = UserReceipt("\$r1-old", Receipt(1_000u))
+        // Reading a thread joins it, privately too, as in the Threads list; $t5 was never opened.
+        room.receipts[ReceiptType.READ_PRIVATE to ReceiptThread.Thread("\$t1")] = UserReceipt("\$r1-old", Receipt(1_000u))
         room.eventTimestamps["\$r1-old"] = 1_000u
         room.eventTimestamps["\$r3"] = 2_000u
         room.eventTimestamps["\$r4-old"] = 2_000u

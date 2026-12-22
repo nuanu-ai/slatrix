@@ -344,6 +344,24 @@ class MatrixRoomsTest {
         rooms.close()
     }
 
+    // capability: conversation.mark-unread
+    @Test fun markingUnreadAfterMarkingReadStays() = runTest {
+        val reading = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val alpha = TestRoom(roomInfo("!a:example.org", "Alpha", messages = 3u)).apply {
+            onMarkRead = { reading.complete(Unit); answer.await() }
+        }
+        val rooms = MatrixRooms(backgroundScope, RoomsClient(listOf(alpha)))
+        val read = async { rooms.setUnread("!a:example.org", false) }
+        reading.await()
+
+        assertTrue(rooms.setUnread("!a:example.org", true))
+        answer.complete(Unit)
+        read.await()
+        assertEquals("unread true", alpha.writes.last { it.startsWith("unread") })
+        rooms.close()
+    }
+
     // capability: notifications.alert
     @Test fun aRoomYouLeftSaysSoOnReadRooms() = runTest {
         val design = TestRoom(roomInfo("!design:example.org", "design"))
@@ -1111,8 +1129,10 @@ private class TestRoom(var info: RoomInfo, var latest: LatestEventValue = Latest
     var failWrites = false
     override suspend fun markAsRead(receiptType: ReceiptType) {
         if (failWrites) throw IllegalStateException("Offline")
+        onMarkRead()
         writes += if (receiptType == ReceiptType.READ) "read" else "fully read"
     }
+    var onMarkRead: suspend () -> Unit = {}
     override suspend fun setUnreadFlag(newValue: Boolean) {
         if (failWrites) throw IllegalStateException("Offline")
         writes += "unread $newValue"
