@@ -134,8 +134,8 @@ internal fun SlatrixApp(
     search: MatrixSearch? = null,
     people: MatrixPeople? = null,
     onNotificationHandled: (NotificationTarget) -> Unit = {},
-    /** Takes how many messages haven't gone out; false when the server can't be reached. */
-    onSignInAgain: suspend (unsent: Int) -> Boolean = { true },
+    /** False when the server can't be reached. */
+    onSignInAgain: suspend () -> Boolean = { true },
 ) {
     RequestNotificationPermission(signedIn = state is AccountState.Connected, configured = BuildConfig.PUSH_GATEWAY.isNotEmpty())
     val context = LocalContext.current
@@ -367,7 +367,7 @@ internal fun SlatrixApp(
                 CompositionLocalProvider(LocalAvatarLoader provides avatars, LocalPictures provides pictures) { Box(Modifier.fillMaxSize()) {
                     val signInAgain: () -> Unit = {
                         laterScope.launch {
-                            if (!onSignInAgain(rooms?.unsentCount ?: 0)) notice = "Couldn’t connect to this server. Try again."
+                            if (!onSignInAgain()) notice = "Couldn’t connect to this server. Try again."
                         }
                     }
                     ProvideConnection(rooms?.connection, rooms?.let { it::retry }, signInAgain.takeIf { state.expiry != null }) { ConnectedAccountScreen(identityState,

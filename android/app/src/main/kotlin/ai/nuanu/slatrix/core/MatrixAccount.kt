@@ -8,6 +8,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.Client
@@ -41,6 +43,9 @@ enum class SessionExpiry { Soft, Hard }
 /** Someone whose session expired, signing in again; their [unsent] messages go with the old device. */
 data class ReturningUser(val userId: String, val unsent: Int, val deviceGone: Boolean)
 
+/** An expired session's [drafts], to carry over when signing in again can't go on with its store, and how many messages wait in it. */
+data class Left(val drafts: List<KeptDraft>, val unsent: Int)
+
 data class SignInOptions(val homeserver: String, val password: Boolean, val sso: Boolean, val oauth: Boolean,
     val returning: ReturningUser? = null)
 
@@ -62,11 +67,12 @@ class MatrixAccount(
     private val store: SessionStore,
     private val rootDirectory: File,
     private val oauthConfiguration: OAuthConfiguration,
-    /** Decrypted attachments, which sign-out deletes along with the stores. */
-    private val downloads: File? = null,
+    /** What an account leaves on the device beside its store. */
+    private val files: List<File> = emptyList(),
+    private val clearAlerts: suspend () -> Unit = {},
     private val onSignOut: suspend (Client) -> Unit = {},
-    /** The drafts in an expired session's store, to carry over when signing in again can't go on with it. */
-    private val readDrafts: suspend (Client) -> List<KeptDraft> = { emptyList() },
+    /** What an expired session's store holds once its workspace has closed. */
+    private val readLeft: suspend (Client) -> Left = { Left(emptyList(), 0) },
     private val clientFactory: suspend (String, String, String, Boolean, ClientSessionDelegate) -> Client =
         { homeserver, storeId, storeKey, restoring, delegate ->
             val directory = File(rootDirectory, storeId)
@@ -124,11 +130,16 @@ class MatrixAccount(
             details.supportsOauthLogin())
     }.also { require(it.password || it.sso || it.oauth) }
 
+    /** Says a workspace is open on [client] until the returned job completes, by when it has saved its drafts. */
+    fun hold(client: Client): CompletableJob = Job().also { hold ->
+        synchronized(lock) { connected?.takeIf { it.client === client }?.holds?.add(hold) }
+    }
+
     /**
      * Asks the server how to sign in again while the expired session's workspace stays open; false when it can't. The
      * session stays saved until its user is back, so backing out, or a restart on the way, finds everything as it was.
      */
-    suspend fun signInAgain(unsent: Int): Boolean {
+    suspend fun signInAgain(): Boolean {
         val asking = synchronized(lock) {
             val old = connected ?: return true
             if (operation?.isActive == true || (mutableState.value as? AccountState.Connected)?.expiry == null) return true
@@ -138,18 +149,25 @@ class MatrixAccount(
                 try {
                     val saved = checkNotNull(store.load())
                     val discovered = discover(buildAttempt(owner, validatedHomeserver(saved.session.homeserverUrl), null))
-                    val drafts = readDrafts(old.client)
-                    synchronized(lock) {
+                    val gone = synchronized(lock) {
                         checkOwner(owner)
                         val gone = (mutableState.value as AccountState.Connected).expiry == SessionExpiry.Hard
-                        returning = Returning(saved, gone, saved.drafts + drafts)
-                        old.persistence.deactivate()
+                        returning = Returning(saved, gone, saved.drafts)
                         connected = null
+                        mutableState.value = AccountState.Connecting(options = discovered.copy(returning = ReturningUser(saved.session.userId, 0, gone)))
+                        gone
+                    }
+                    // Only a closed workspace can't be written in any more.
+                    val left = withContext(NonCancellable) {
+                        try { old.holds.joinAll(); readLeft(old.client) } finally { dispose(old) }
+                    }
+                    synchronized(lock) {
+                        checkOwner(owner)
+                        returning = Returning(saved, gone, saved.drafts + left.drafts)
                         operation = null
-                        options = discovered.copy(returning = ReturningUser(saved.session.userId, unsent, gone))
+                        options = discovered.copy(returning = ReturningUser(saved.session.userId, left.unsent, gone))
                         mutableState.value = AccountState.ChooseMethod(options!!)
                     }
-                    withContext(NonCancellable) { dispose(old) }
                     true
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -158,6 +176,7 @@ class MatrixAccount(
                         if (owner != generation) null else pending.also { pending = null; operation = null }
                     }
                     if (failed != null) withContext(NonCancellable) { dispose(failed) }
+                    if (synchronized(lock) { owner == generation && returning != null }) cancel()
                     false
                 }
             }.also { operation = it; it.start() }
@@ -246,6 +265,8 @@ class MatrixAccount(
         val saved = store.load()
         checkOwner(owner)
         if (saved == null) {
+            // A process that died signing out may have left some of it.
+            clearDevice()
             synchronized(lock) { checkOwner(owner); operation = null; mutableState.value = AccountState.SignedOut }
         } else {
             val attempt = buildAttempt(owner, validatedHomeserver(saved.session.homeserverUrl), saved)
@@ -298,9 +319,10 @@ class MatrixAccount(
         cleanup = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             withContext(NonCancellable + Dispatchers.IO) {
                 oldJob?.join()
-                // Stores created after the session is cleared belong to a newer sign-in.
                 val stores = if (signingOut) rootDirectory.listFiles().orEmpty() else emptyArray()
                 val cleared = signingOut && runCatching { store.clear() }.isSuccess
+                // Before anyone else can sign in, and before a server that may be slow to answer.
+                if (cleared) clearDevice()
                 if (signingOut) synchronized(lock) {
                     if (owner == generation) mutableState.value = if (cleared) AccountState.SignedOut
                         else AccountState.Failed("Couldn’t sign out.", canRetryRestore = true)
@@ -310,10 +332,16 @@ class MatrixAccount(
                     runCatching { signedIn.client.logout() }
                 }
                 oldAttempts.forEach { dispose(it) }
-                // A session that is still saved can restore into its store, so keep it.
-                if (cleared) (stores.toList() + listOfNotNull(downloads)).forEach { it.deleteRecursively() }
+                // Again, for what the client wrote until it closed; a session still saved keeps its store.
+                if (cleared) stores.forEach { it.deleteRecursively() }
             }
         }
+    }
+
+    /** With no session saved, nothing of an account stays on the device. */
+    private suspend fun clearDevice() {
+        (rootDirectory.listFiles().orEmpty().toList() + files).forEach { it.deleteRecursively() }
+        quietly { clearAlerts() }
     }
 
     private fun runOperation(restoring: Boolean = false, block: suspend (Long) -> Unit) {
@@ -456,6 +484,7 @@ class MatrixAccount(
         // Dropping the handle ends the subscription, and the subscription keeps the client alive.
         var authErrorSubscription: TaskHandle? = null
         var disposed = false
+        val holds = mutableListOf<Job>()
     }
 
     private class SavedSessionUnavailable : Exception()

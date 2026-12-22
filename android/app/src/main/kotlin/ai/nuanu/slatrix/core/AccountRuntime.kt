@@ -41,13 +41,13 @@ class AccountRuntime private constructor(application: Application) {
         OAuthConfiguration(clientName = "Slatrix", redirectUri = "$callbackScheme:/oauth/callback",
             clientUri = "https://github.com/nuanu-ai/slatrix", logoUri = null, tosUri = null, policyUri = null,
             staticRegistrations = emptyMap()),
-        File(application.cacheDir, "media"),
-        onSignOut = { client ->
+        listOf("media", "camera", "attachments").map { File(application.cacheDir, it) },
+        clearAlerts = {
             application.getSystemService(NotificationManager::class.java).cancelAll()
             LaterReminders(application).sync(null, SavedList()) { "" to "" }
-            PushRegistration(application).unregister(client, client.userId())
         },
-        readDrafts = { client -> CarriedDrafts.read(client, WrittenThreads.stored(application, CarriedDrafts.THREADS, client.userId())) })
+        onSignOut = { client -> PushRegistration(application).unregister(client, client.userId()) },
+        readLeft = { client -> Left(CarriedDrafts.read(client, WrittenThreads.stored(application, CarriedDrafts.THREADS, client.userId())), unsentCount(client)) })
     private val mutableIdentity = MutableStateFlow<IdentityVerification?>(null)
     val identity = mutableIdentity.asStateFlow()
     private val mutableRooms = MutableStateFlow<MatrixRooms?>(null)

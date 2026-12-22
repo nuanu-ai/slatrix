@@ -188,7 +188,6 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
     private val sendQueues = RoomSendQueues(client, connection, foreground, sendQuietMillis, refused, saveRefused)
     /** Whether anything you sent, in any conversation, still waits to go out. */
     val unsent: Flow<Boolean> get() = sendQueues.unsent
-    val unsentCount: Int get() = sendQueues.unsentCount
     /** Deletions, edits and reactions the server refused, as they're cancelled out of the send queues. */
     val refusedChanges get() = sendQueues.undone
 
