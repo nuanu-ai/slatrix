@@ -64,6 +64,7 @@ struct AgentRoomTests {
         let body = """
             @alice:localhost done, not @bob, @room or git@localhost:repo  <b>
             [docs](https://matrix.to/#/%40bob%3Alocalhost) https://matrix.to/#/@bob:localhost
+            https://localhost/search?owner=@bob:localhost "@carol:localhost"
             """
         let sent = try await AgentRoom.send(body, thread: "$root", to: room)
         #expect(try await AgentRoom.read(room, thread: "$root", limit: 10).map(\.id) == ["$root", sent])
@@ -77,9 +78,28 @@ struct AgentRoomTests {
         let relation = try #require(content["m.relates_to"] as? [String: Any])
         #expect(relation["rel_type"] as? String == "m.thread" && relation["event_id"] as? String == "$root")
         let mentions = try #require(content["m.mentions"] as? [String: Any])
-        #expect(mentions["user_ids"] as? [String] == ["@alice:localhost"] && mentions["room"] == nil)
+        #expect(
+            mentions["user_ids"] as? [String] == ["@alice:localhost", "@carol:localhost"] && mentions["room"] == nil)
         let html = try #require(content["formatted_body"] as? String)
         #expect(html.contains("href=\"https://matrix.to/#/@alice:localhost\"") && html.contains("&lt;b&gt;<br>[docs]"))
+    }
+
+    // capability: agents.cli
+    @Test("read returns as many messages as asked for, from the server and again from the cache")
+    func longHistory() async throws {
+        let history: [[String: Any]] = (1...45).reversed().map { number in
+            [
+                "type": "m.room.message", "event_id": "$\(number)", "sender": "@alice:localhost",
+                "origin_server_ts": number * 1_000, "content": ["msgtype": "m.text", "body": "\(number)"],
+            ]
+        }
+        let server = try await FakeHomeserver(room: "!agent:localhost", messages: history)
+        let scratch = try TemporaryDirectory()
+        let client = try await signIn("me", to: server, in: scratch)
+        let room = try await client.joinRoomById(roomId: server.room)
+        for _ in 1...2 {
+            #expect(try await AgentRoom.read(room, limit: 40).map(\.body) == (6...45).map(String.init))
+        }
     }
 
     // capability: agents.cli

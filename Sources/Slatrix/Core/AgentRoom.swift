@@ -52,8 +52,12 @@ enum AgentRoom {
             guard found.count < limit, !reachedStart else { break }
             try Task.checkCancellation()
             reachedStart = try await timeline.paginateBackwards(numEvents: pageSize)
-            // A page reaches the timeline that asked for it a moment later. A new one starts with it.
-            timeline = try await open()
+            if reachedStart {
+                // The last page reaches this timeline a moment later. A new one has all of it, once asked for more
+                // than the newest items it starts with.
+                timeline = try await open()
+                _ = try await timeline.paginateBackwards(numEvents: .max)
+            }
             found = await messages(in: timeline)
         }
         try Task.checkCancellation()
@@ -128,8 +132,9 @@ enum AgentRoom {
             case relation = "m.relates_to"
         }
 
-        /// Not the end of an address like `git@host:path`, nor part of a link.
-        private static let people = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_/])" + MatrixID.userPattern)
+        /// At the start of a word, so not the end of `git@host:path` nor part of a link. The text is escaped by then:
+        /// a quote or bracket ends in a semicolon.
+        private static let people = try? NSRegularExpression(pattern: #"(?<![^\s(\[,;*])"# + MatrixID.userPattern)
 
         /// The text goes out as written; only the people it names in full are linked and notified.
         init(_ text: String, thread: String?) {
