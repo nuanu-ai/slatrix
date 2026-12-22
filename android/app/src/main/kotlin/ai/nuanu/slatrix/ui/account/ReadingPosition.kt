@@ -8,6 +8,7 @@ import ai.nuanu.slatrix.core.ReadingPlace
 import ai.nuanu.slatrix.core.SystemNotice
 import ai.nuanu.slatrix.core.UnreadBadge
 import ai.nuanu.slatrix.core.WayBack
+import ai.nuanu.slatrix.core.messages
 import ai.nuanu.slatrix.ui.designsystem.Motion
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
@@ -64,7 +65,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 /** What the reader has seen and where a followed quote leads back to, by event IDs, kept in [seen], [back] and [pending]. */
-internal class ReadingPosition(private val list: LazyListState, seen: MutableState<String?>, back: MutableState<List<String>>, pending: MutableState<PendingBack?>,
+internal class ReadingPosition(seen: MutableState<String?>, back: MutableState<List<String>>, pending: MutableState<PendingBack?>,
     private val rows: () -> List<ConversationRow>, /** Opened around an older message, so the newest aren't loaded. */ private val around: () -> Boolean) {
     private var seen by seen
     var back by back
@@ -77,9 +78,6 @@ internal class ReadingPosition(private val list: LazyListState, seen: MutableSta
             else -> null
         }
     } }
-    private val ids by derivedStateOf { rows().mapNotNull { row ->
-        ((row as? ConversationMessage)?.eventId ?: (row as? SystemNotice)?.eventId)?.let { row.id to it }
-    }.toMap() }
 
     /** Messages from others below what the reader has seen. */
     val below by derivedStateOf { ReadingPlace.below(messages, this.seen, around()) }
@@ -108,14 +106,10 @@ internal class ReadingPosition(private val list: LazyListState, seen: MutableSta
         if (finding != target && (opened != target || pending?.jump == jump)) pending = null
     }
 
-    /** Follows what the reader sees, from once the conversation is where it opens. */
-    suspend fun watch() = snapshotFlow { Triple(onScreen(), messages, around()) }.collect { (shown) ->
+    /** Follows what the reader sees, the event IDs [onScreen], from once the conversation is where it opens. */
+    suspend fun watch(onScreen: () -> Set<String>) = snapshotFlow { Triple(onScreen(), messages, around()) }.collect { (shown) ->
         if (!around()) seen = ReadingPlace.showed(messages, seen, shown)
         back = WayBack.showed(back, shown, newest = !around() && messages.lastOrNull()?.id in shown)
-    }
-
-    private fun onScreen(): Set<String> = list.layoutInfo.run {
-        visibleItemsInfo.filter { sees(it) }.mapNotNullTo(HashSet()) { ids[it.key] }
     }
 }
 
@@ -201,7 +195,7 @@ internal class FloatingDate(private val list: LazyListState, private val thread:
         if (row(top) == null) return@derivedStateOf null
         val index = if (thread) top.index - 1 else rows().size - top.index
         val divider = rows().subList(0, index + 1).lastOrNull { it is DayDivider } as DayDivider?
-        divider?.let { it.id to it.timestamp } ?: (row(top) as? ConversationMessage)?.let { null to it.timestamp }
+        divider?.let { it.id to it.timestamp } ?: row(top)?.messages?.firstOrNull()?.let { null to it.timestamp }
     }
     val timestamp by derivedStateOf { day?.second.takeIf { alpha.value > 0f } }
 
