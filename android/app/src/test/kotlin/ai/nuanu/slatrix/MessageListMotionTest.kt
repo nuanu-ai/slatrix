@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
@@ -32,6 +33,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -39,6 +41,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -353,5 +356,26 @@ class MessageListMotionTest {
             assertEquals("The composer sits on the keyboard", open - height, field, 1f)
             assertEquals("and the newest on the composer", gap, field - at("Message 30").bottom, 2f)
         }
+    }
+
+    // capability: conversation.jump-to-newest
+    @Test fun theWayBackStaysPutWhileAJumpEasesIn() {
+        show((1..100).map { say(it) })
+        list.performScrollToIndex(20)
+        compose.waitForIdle()
+        val button = compose.onNodeWithContentDescription("Jump to recent messages").fetchSemanticsNode().boundsInRoot
+        fun edge() = pixels().getPixel(button.center.x.toInt(), button.top.toInt() + 4)
+        assertEquals(white, edge())
+        assertEquals("Solid and full size in every frame", setOf(white), frames(20, { jumpTo(20) }) { edge() }.toSet())
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aReaderWhoScrollsAsAJumpEasesInKeepsTheListAndSeesItsMessageLit() {
+        show((1..100).map { say(it) })
+        frames(4, { jumpTo(20) }) { }
+        list.performTouchInput { down(center); moveBy(Offset(0f, 60f)); moveBy(Offset(0f, 40f)) }
+        val held = List(10) { compose.mainClock.advanceTimeByFrame(); at("Message 20").top }
+        assertEquals("The finger has the list: $held", 1, held.drop(1).distinct().size)
+        assertNotEquals("and the message is lit", white, fill("Message 20"))
     }
 }

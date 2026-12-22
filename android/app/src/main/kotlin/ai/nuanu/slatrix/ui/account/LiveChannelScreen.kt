@@ -597,7 +597,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             // Slack's way back to the newest message, once the reader scrolls up or opened an older one.
             // Away as soon as new messages would no longer follow, even within a newest message taller than the screen.
             val away by remember(isThread) { derivedStateOf { !list.atBottom(isThread) && !arrivals.riding } }
-            val jumpShows = jumped && (state.focused || away)
+            val jumpShows = (jumped || opened) && (state.focused || away)
             // Opened at an older message, the button stays over the newest loaded one, so the list keeps room for it from its
             // first rows. Scrolled away, the newest is off screen and the room would only move what the reader is looking at.
             val jumpRoom = if (state.focused) UiMetrics.Touch + UiMetrics.GapLarge else UiMetrics.GapSmall
@@ -642,8 +642,9 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                             fadeOutSpec = null,
                         )
                     }
-                    val fade = remember { Animatable(if (arrivals.brings(row.id)) 0f else 1f) }
-                    if (fade.value < 1f) LaunchedEffect(Unit) { fade.animateTo(1f, Motion.appear()) }
+                    val comes = remember { arrivals.brings(row.id) }
+                    val fade = remember { Animatable(if (comes) 0f else 1f) }
+                    if (comes) LaunchedEffect(Unit) { fade.animateTo(1f, Motion.appear()) }
                     Box(itemModifier.graphicsLayer { alpha = if (row.id != forward) fade.value else 0f }) {
                     CompositionLocalProvider(LocalDay provides day) { when (row) {
                         is DayDivider -> DayDividerRow(row.timestamp)
