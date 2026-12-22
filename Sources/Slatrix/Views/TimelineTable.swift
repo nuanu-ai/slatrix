@@ -103,7 +103,7 @@ struct TimelineMessageEntry: Hashable {
     var onHeight: (String, CGFloat) -> Void = { _, _ in }
     /// Where a hovered row's reaction sits in its cell: the row, the reaction and its frame.
     var onReactionFrame: (String, String, CGRect) -> Void = { _, _, _ in }
-    /// Where a hovered row's parts besides its text sit in its cell.
+    /// Where a row's parts besides its text sit in its cell, while it reports them.
     var onPartFrames: (String, [CGRect]) -> Void = { _, _ in }
 }
 
@@ -245,8 +245,10 @@ struct TimelineTable: NSViewRepresentable {
     /// The hovered row's reactions, by key, in its cell's coordinates.
     private var reactionFrames: [String: CGRect] = [:]
     private var pointer: NSPoint?
-    /// The hovered row's parts besides its text, in its cell's coordinates.
-    private var partFrames: [CGRect] = []
+    /// Parts besides the text of the rows that report them, by row ID, in their cells' coordinates.
+    private var partFrames: [String: [CGRect]] = [:]
+    /// The row under a pointer that the hovered row keeps for its buttons.
+    private var underID: String?
     private var corridor = ToolbarCorridor()
     /// The buttons about to appear, or the row under a stopped pointer about to take over.
     private var hoverWait: DispatchWorkItem?
@@ -339,8 +341,9 @@ struct TimelineTable: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in self?.placeTooltip() }
         }
         configuration.context.onPartFrames = { [weak self] id, frames in
-            guard let self, id == hoveredID, partFrames != frames else { return }
-            partFrames = frames
+            guard let self else { return }
+            partFrames[id] = frames.isEmpty ? nil : frames
+            guard id == hoveredID else { return }
             // Reported from inside the row's layout.
             DispatchQueue.main.async { [weak self] in self?.placeToolbar() }
         }
@@ -491,7 +494,9 @@ struct TimelineTable: NSViewRepresentable {
         let id = Self.cellID(for: entry)
         if cell.identifier != id { cell.identifier = id }
         let hovered = entry.id == hoveredID
-        let row = TimelineRow(entry: entry, hovered: hovered, context: configuration?.context ?? TimelineRowContext())
+        let row = TimelineRow(
+            entry: entry, hovered: hovered, reportsParts: hovered || entry.id == underID,
+            context: configuration?.context ?? TimelineRowContext())
         guard row != cell.row else { return }
         let commands: ((Bool) -> [MessageMenuCommand])? =
             if case .message(let row) = entry.kind, let context = configuration?.context {
@@ -1440,29 +1445,55 @@ struct TimelineTable: NSViewRepresentable {
         pointer = point
         defer { placeTooltip() }
         let place = scrollView.convert(point, from: nil)
-        let buttons = toolbar.isHidden ? nil : toolbar.buttons
         let verdict = corridor.moved(
-            to: place, at: CACurrentMediaTime(), row: hoveredID.flatMap { index[$0] }.map(frame(ofRow:)), buttons: buttons,
-            reach: context.metrics(ToolbarCorridor.reach))
-        let onButtons = buttons?.contains(place) == true
-        toolbar.aim.aim(
-            at: onButtons || verdict == .keep ? toolbar.column(at: place) : nil, reaching: verdict == .keep)
-        if verdict == .wait {
-            if moved || hoverWait == nil {
-                wait(ToolbarCorridor.patience) { [weak self] in
-                    self?.corridor.release()
-                    self?.pointerMoved(self?.pointer)
-                }
-            }
-        } else if buttons != nil {
-            stopWaiting()
-        }
-        // A toolbar hung on its row's edge covers the row above; the pointer on it still means its own row.
-        guard verdict == .follow, !onButtons else { return }
+            to: place, at: CACurrentMediaTime(), row: hoveredID.flatMap { index[$0] }.map(frame(ofRow:)),
+            buttons: toolbar.isHidden ? nil : toolbar.columns, reach: context.metrics(ToolbarCorridor.reach))
+        toolbar.point(at: toolbar.isHidden ? nil : place, reaching: verdict == .keep)
         var row = table.row(at: table.convert(point, from: nil))
+        lookUnder(verdict == .keep && rows.indices.contains(row) ? rows[row].id : nil)
+        guard verdict == .follow else {
+            if moved || hoverWait == nil { waitForPointer() }
+            return
+        }
+        if !toolbar.isHidden { stopWaiting() }
+        // A toolbar hung on its row's edge covers the row above; the pointer on it still means its own row.
+        if !toolbar.isHidden, toolbar.buttons.contains(place) { return }
         // Slack's dividers let the pointer through: over one, it hovers the message the divider introduces.
         while rows.indices.contains(row), rows[row].isDivider { row += 1 }
         if rows.indices.contains(row), case .message = rows[row].kind { hover(rows[row].id) } else { hover(nil) }
+    }
+
+    /// Has the row under a kept pointer say what it holds there.
+    private func lookUnder(_ id: String?) {
+        guard id != underID else { return }
+        let previous = underID.flatMap { index[$0] }
+        underID = id
+        if let previous { refresh(previous) }
+        if let id, let row = index[id] { refresh(row) }
+    }
+
+    /// Gives a pointer that stops outside its row to the row under it, unless it stops for a button and that row has
+    /// nothing there.
+    private func waitForPointer() {
+        wait(ToolbarCorridor.patience) { [weak self] in
+            guard let self else { return }
+            // A press or an open menu still belongs to the button it began on.
+            if NSEvent.pressedMouseButtons != 0 || RunLoop.main.currentMode == .eventTracking {
+                return waitForPointer()
+            }
+            if toolbar.aim.reaching, !pointerIsOverContent { return }
+            corridor.release()
+            pointerMoved(pointer)
+        }
+    }
+
+    /// Whether the row under a kept pointer has text, a link or another part right there.
+    private var pointerIsOverContent: Bool {
+        guard let pointer, let id = underID, let row = index[id],
+            let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? TimelineCell
+        else { return false }
+        let place = scrollView.convert(pointer, from: nil)
+        return occupied(NSRect(origin: place, size: CGSize(width: 1, height: 1)), in: cell)
     }
 
     /// The row's band follows at once; its buttons wait for the pointer to stay on it.
@@ -1471,7 +1502,6 @@ struct TimelineTable: NSViewRepresentable {
         let previous = hoveredID.flatMap { index[$0] }
         hoveredID = id
         reactionFrames = [:]
-        partFrames = []
         hideToolbar()
         if let previous { refresh(previous) }
         guard let id, let row = index[id] else { return }
@@ -1501,8 +1531,9 @@ struct TimelineTable: NSViewRepresentable {
         guard let window = scrollView.window else { return }
         let point = window.mouseLocationOutsideOfEventStream
         let inside = scrollView.bounds.contains(scrollView.convert(point, from: nil))
-        pointerMoved(inside ? point : nil)
+        // First where the buttons went with their row, then what the pointer means there.
         placeToolbar()
+        pointerMoved(inside ? point : nil)
     }
 
     private func frame(ofRow row: Int) -> NSRect { scrollView.convert(table.rect(ofRow: row), from: table) }
@@ -1510,7 +1541,8 @@ struct TimelineTable: NSViewRepresentable {
     private func hideToolbar() {
         stopWaiting()
         toolbar.isHidden = true
-        toolbar.aim.aim(at: nil)
+        toolbar.point(at: nil, reaching: false)
+        lookUnder(nil)
     }
 
     private func showToolbar() {
@@ -1565,11 +1597,12 @@ struct TimelineTable: NSViewRepresentable {
             content.band = MessageToolbar.Band(height: beside.height, line: line.midY - beside.minY)
             frame = NSRect(x: end - width, y: beside.minY, width: width, height: beside.height)
         } else {
-            let size = NSSize(
-                width: width + 2 * m(MessageToolbar.cardPadding.width), height: m(MessageToolbar.cardHeight))
+            // Around the same columns as in the row, so no icon shifts from one row to the next.
+            let padding = m(MessageToolbar.cardPadding)
+            let size = NSSize(width: width + 2 * padding, height: m(MessageToolbar.cardHeight))
             let top = line.minY - size.height
             frame = NSRect(
-                x: max(visible.minX + m.sp4, edge - size.width),
+                x: max(visible.minX + m.sp4, end + padding - size.width),
                 y: min(max(top, visible.minY + m.sp4), visible.maxY - size.height), width: size.width,
                 height: size.height)
         }
@@ -1585,9 +1618,7 @@ struct TimelineTable: NSViewRepresentable {
         toolbar.columnWidth = m(MessageToolbar.column)
         toolbar.frame = frame.insetBy(dx: 0, dy: -reach)
         // They may have come to a pointer that isn't moving.
-        if let place = pointer.map({ scrollView.convert($0, from: nil) }), frame.contains(place) {
-            toolbar.aim.aim(at: toolbar.column(at: place))
-        }
+        toolbar.point(at: pointer.map { scrollView.convert($0, from: nil) }, reaching: toolbar.aim.reaching)
     }
 
     /// Whether the row holds anything in `area`, from what it has laid out: its parts' frames and its text's lines.
@@ -1597,7 +1628,8 @@ struct TimelineTable: NSViewRepresentable {
             if let text = view as? MessageTextView { return text.hasText(in: text.convert(area, from: scrollView)) }
             return view.subviews.contains(where: hasText)
         }
-        return partFrames.contains { $0.intersects(part) } || hasText(cell.content)
+        let parts = cell.entry.flatMap { partFrames[$0.id] } ?? []
+        return parts.contains { $0.intersects(part) } || hasText(cell.content)
     }
 
     /// Slack's tooltip over the reaction under the pointer, naming who reacted.
@@ -1764,17 +1796,25 @@ final class TimelineToolbarView: NSHostingView<HoveredMessageToolbar?> {
     /// What shows, in the superview's coordinates.
     var buttons: NSRect { frame.insetBy(dx: 0, dy: reach) }
 
-    /// The button level with `point`, however far above or below it.
-    func column(at point: NSPoint) -> Int? {
-        guard columnWidth > 0 else { return nil }
-        let count = (frame.width / columnWidth).rounded(.down)
-        let column = ((point.x - frame.midX) / columnWidth + count / 2).rounded(.down)
-        return column >= 0 && column < count ? Int(column) : nil
+    /// The buttons' columns, without the card's sides.
+    var columns: NSRect {
+        let width = columnWidth > 0 ? (frame.width / columnWidth).rounded(.down) * columnWidth : 0
+        return buttons.insetBy(dx: (frame.width - width) / 2, dy: 0)
     }
 
-    // Past the buttons, only the one lit under the pointer takes the click; the rows there keep the rest.
+    /// The button `point` means: the one that lights up there and takes the click.
+    private func column(at point: NSPoint, reaching: Bool) -> Int? {
+        guard ToolbarCorridor.zone(columns, reach: reaching ? reach : 0).contains(point) else { return nil }
+        return Int((point.x - columns.minX) / columnWidth)
+    }
+
+    func point(at place: NSPoint?, reaching: Bool) {
+        aim.aim(at: place.flatMap { column(at: $0, reaching: reaching) }, reaching: reaching)
+    }
+
+    // Past the buttons the rows there keep every other click.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        buttons.contains(point) || aim.column != nil && aim.column == column(at: point) ? super.hitTest(point) : nil
+        buttons.contains(point) || column(at: point, reaching: aim.reaching) != nil ? super.hitTest(point) : nil
     }
 
     // Clicks between its buttons stay with the toolbar; the window moves by its background.
@@ -1859,22 +1899,25 @@ struct TimelineRow: View, Equatable {
     static let space = "TimelineRow"
     let entry: TimelineEntry
     let hovered: Bool
+    /// It says where its parts are, so the hovered row's buttons keep clear of them; rows at rest do no work for that.
+    let reportsParts: Bool
     /// Copy both values so changing zoom or moving the window to another display redraws the row.
     let metrics: Metrics
     let displayScale: CGFloat
     let context: TimelineRowContext
 
-    init(entry: TimelineEntry, hovered: Bool, context: TimelineRowContext) {
+    init(entry: TimelineEntry, hovered: Bool, reportsParts: Bool = false, context: TimelineRowContext) {
         self.entry = entry
         self.hovered = hovered
+        self.reportsParts = reportsParts
         metrics = context.metrics
         displayScale = context.displayScale
         self.context = context
     }
 
     static func == (a: Self, b: Self) -> Bool {
-        a.entry == b.entry && a.hovered == b.hovered && a.metrics == b.metrics && a.displayScale == b.displayScale
-            && a.context === b.context
+        a.entry == b.entry && a.hovered == b.hovered && a.reportsParts == b.reportsParts && a.metrics == b.metrics
+            && a.displayScale == b.displayScale && a.context === b.context
     }
 
     var body: some View {
@@ -1898,6 +1941,10 @@ struct TimelineRow: View, Equatable {
                 .environment(
                     \.mentions, MentionContext(me: context.matrix?.user?.id, members: context.matrix?.members ?? [])
                 )
+                .environment(\.reportsRowParts, reportsParts)
+                .onPreferenceChange(RowPartFrames.self) { [context, id = entry.id] frames in
+                    MainActor.assumeIsolated { context.onPartFrames(id, frames) }
+                }
                 .coordinateSpace(.named(Self.space))
         }
     }
@@ -1960,8 +2007,7 @@ struct TimelineRow: View, Equatable {
                             actions: context.rowAttachmentActions(for: message))
                     },
                     actions: context.rowActions(for: row),
-                    reactionFrame: { context.onReactionFrame(entry.id, $0, $1) },
-                    partFrames: { context.onPartFrames(entry.id, $0) })
+                    reactionFrame: { context.onReactionFrame(entry.id, $0, $1) })
             }
         }
     }

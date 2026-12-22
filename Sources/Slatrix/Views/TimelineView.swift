@@ -742,8 +742,6 @@ struct MessageRow: View {
     var actions = MessageRowActions()
     /// Where each reaction sits while the row is hovered, for the timeline's tooltip naming who reacted.
     var reactionFrame: ((String, CGRect) -> Void)? = nil
-    /// The frames of what the row holds while it is hovered, message text aside, so its buttons keep clear of them.
-    var partFrames: (([CGRect]) -> Void)? = nil
     @Environment(\.metrics) private var m
     @Environment(\.mentions) private var mentions
     private var colors: AppColors { appearance.colors }
@@ -784,10 +782,6 @@ struct MessageRow: View {
             // bleeds through.
             .background { if hovered { colors.rowHover.padding(.top, gapAbove) } }
             .contentShape(Rectangle())
-            .environment(\.reportsRowParts, hovered)
-            .onPreferenceChange(RowPartFrames.self) { [partFrames] frames in
-                MainActor.assumeIsolated { partFrames?(frames) }
-            }
     }
     private var compactGutter: CGFloat { m(42) }
     private var compactGap: CGFloat { m.sp8 }
@@ -978,7 +972,7 @@ struct MessageRow: View {
             ThreadRepliesBar(
                 count: count, lastReply: message.lastReply, avatar: replierAvatar, isUnread: hasUnreadReplies,
                 prepare: actions.prepareThread, action: actions.openReplies
-            ).padding(.top, m.sp4)
+            ).rowPart().padding(.top, m.sp4)
         }
         if pendingSend, let failure = sendFailure {
             VStack(alignment: .leading, spacing: m.sp4) {
@@ -998,7 +992,7 @@ struct MessageRow: View {
                 if failure.kind != .recoverable {
                     Text(failure.message).foregroundStyle(colors.textSecondary)
                 }
-            }.font(m.font(.subheadline)).padding(.top, m.sp2)
+            }.font(m.font(.subheadline)).rowPart().padding(.top, m.sp2)
         }
     }
 
@@ -1026,7 +1020,7 @@ struct MessageRow: View {
                                 reactionFrame(reaction.key, $0)
                             }
                         }
-                    }
+                    }.rowPart()
             }
             // Shown on hover only, in space it always has, as Slack does.
             Button {
@@ -1101,7 +1095,7 @@ struct SystemNoticeRow: View {
             segments: segments, time: includeTime ? time : nil, m: m, colors: colors,
             linkable: onOpenProfile != nil)
         return Text(attributed)
-            .lineSpacing(m.lineSpacing(.body))
+            .lineSpacing(m.lineSpacing(.body)).rowPart()
             .frame(maxWidth: .infinity, alignment: .leading)
             .environment(
                 \.openURL,
@@ -1332,15 +1326,15 @@ struct ThreadRepliesBar: View {
     }
 }
 
-private struct RowPartFrames: PreferenceKey {
+struct RowPartFrames: PreferenceKey {
     static let defaultValue: [CGRect] = []
     static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
 }
 
 private struct ReportsRowPartsKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
-    /// Set inside the hovered row only, so rows at rest do no work for the toolbar.
-    fileprivate var reportsRowParts: Bool {
+    /// Set by `TimelineRow.reportsParts`.
+    var reportsRowParts: Bool {
         get { self[ReportsRowPartsKey.self] }
         set { self[ReportsRowPartsKey.self] = newValue }
     }
@@ -1360,7 +1354,7 @@ private struct RowPart: ViewModifier {
 }
 
 extension View {
-    /// Something in a message row that its buttons never cover. Message text answers for itself, line by line.
+    /// Something in a row that no message's buttons cover or keep the pointer from. Message text answers for itself, line by line.
     func rowPart() -> some View { modifier(RowPart()) }
 }
 
@@ -1370,7 +1364,7 @@ extension View {
     /// The pointer is above or below the buttons, having come for them: they take its click there.
     private(set) var reaching = false
 
-    func aim(at column: Int?, reaching: Bool = false) {
+    func aim(at column: Int?, reaching: Bool) {
         if self.column != column { self.column = column }
         if self.reaching != reaching { self.reaching = reaching }
     }
@@ -1386,9 +1380,9 @@ struct MessageToolbar: View {
     static let column: CGFloat = 32
     /// The visible hover shape in a column.
     private static let shape = CGSize(width: 28, height: 26)
-    /// Around the card's buttons.
-    static let cardPadding = CGSize(width: 3, height: 2)
-    static let cardHeight = shape.height + 2 * cardPadding.height
+    /// Between the card's sides and its buttons.
+    static let cardPadding: CGFloat = 3
+    static let cardHeight: CGFloat = 30
 
     private struct Item {
         var symbol: String?
@@ -1469,8 +1463,7 @@ struct MessageToolbar: View {
         }.foregroundStyle(appearance.colors.textSecondary)
         Group {
             if band == nil {
-                buttons.padding(.horizontal, m(Self.cardPadding.width))
-                    .padding(.vertical, aim.reaching ? 0 : m(Self.cardPadding.height))
+                buttons.padding(.horizontal, m(Self.cardPadding))
                     .background {
                         Color.clear.floatingToolbarSurface(cornerRadius: m(9)).padding(
                             .vertical, aim.reaching ? reach : 0)
@@ -1496,10 +1489,9 @@ struct MessageToolbar: View {
 
     private func style(_ column: Int) -> ColumnButtonStyle {
         // Only while reached for: a menu opens under its button's frame, and VoiceOver outlines it.
-        let past = aim.reaching ? reach + (band == nil ? m(Self.cardPadding.height) : 0) : 0
-        let height = band?.height ?? faceHeight
+        let height = (band?.height ?? m(Self.cardHeight)) + (aim.reaching ? 2 * reach : 0)
         return ColumnButtonStyle(
-            size: CGSize(width: m(Self.column), height: height + 2 * past),
+            size: CGSize(width: m(Self.column), height: height),
             offset: lineOffset, cornerRadius: m(6), hovered: aim.column == column)
     }
 }

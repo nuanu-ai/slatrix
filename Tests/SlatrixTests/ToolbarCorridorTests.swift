@@ -95,6 +95,33 @@ struct ToolbarCorridorTests {
         #expect(back.last == .follow)
     }
 
+    @Test("Under a tall message or past the last button, no button is near enough to keep the pointer for")
+    func awayFromTheButtons() {
+        let tall = CGRect(x: 0, y: 100, width: 720, height: 200)
+        var corridor = ToolbarCorridor()
+        func crossing(to end: CGFloat, y: CGFloat, row: CGRect) -> [ToolbarCorridor.Verdict] {
+            corridor.release()
+            return stride(from: 30, through: end, by: 12).map {
+                corridor.moved(
+                    to: CGPoint(x: $0, y: y), at: $0 / 1_500, row: row, buttons: buttons, reach: 22)
+            }
+        }
+        let under = crossing(to: 700, y: tall.maxY + 10, row: tall)
+        #expect(under.last == .wait && !under.contains(.keep))
+        #expect(crossing(to: 690, y: row.maxY + 10, row: row).last == .keep)
+        #expect(crossing(to: 716, y: row.maxY + 10, row: row).last == .wait)
+    }
+
+    @Test("Rows that move under a pointer which has just arrived don't count as its own movement")
+    func rowsMove() {
+        var corridor = ToolbarCorridor()
+        _ = travel(&corridor, from: CGPoint(x: 30, y: row.midY), by: CGVector(dx: 600, dy: 0))
+        #expect(
+            corridor.moved(
+                to: CGPoint(x: 630, y: row.midY), at: 0.41, row: row.offsetBy(dx: 0, dy: -28),
+                buttons: buttons.offsetBy(dx: 0, dy: -28), reach: 22) == .follow)
+    }
+
     @Test("Over a card hung above its row, the tolerance is measured from the card")
     func card() {
         let card = CGRect(x: 480, y: 75, width: 230, height: 30)

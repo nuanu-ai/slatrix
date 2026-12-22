@@ -19,7 +19,7 @@ struct ToolbarCorridor {
         case follow
         /// The hovered row keeps it on its way to the buttons, unless it stops for `patience`.
         case wait
-        /// The hovered row keeps it: it is above or below the buttons, having come here for them.
+        /// The hovered row keeps it for the button above or below it, having come here for one.
         case keep
     }
 
@@ -27,12 +27,16 @@ struct ToolbarCorridor {
     private var velocity = CGVector.zero
     private var held = false
 
-    /// `buttons` is nil while none are showing.
+    /// Where a pointer that came for the buttons means the one level with it.
+    static func zone(_ buttons: CGRect, reach: CGFloat) -> CGRect { buttons.insetBy(dx: 0, dy: -reach) }
+
+    /// `buttons` spans their columns, and is nil while none are showing.
     mutating func moved(
         to point: CGPoint, at time: TimeInterval, row: CGRect?, buttons: CGRect?, reach: CGFloat
     ) -> Verdict {
         // Rows shifting under a pointer held still don't move it.
-        if !held || point != last?.point {
+        let moved = point != last?.point
+        if moved {
             let from = last ?? (point, time)
             let memory = time - from.time < Self.pause ? 0.6 : 0
             velocity.dx = velocity.dx * memory + (point.x - from.point.x) * 0.4
@@ -42,13 +46,14 @@ struct ToolbarCorridor {
 
         var verdict = Verdict.follow
         if let row, let buttons, !buttons.contains(point) {
-            let there = point.x >= buttons.minX
-            let area = there ? row.union(buttons) : row
-            let past = max(area.minY - point.y, point.y - area.maxY)
-            let heading = velocity.dx > 0 && velocity.dx >= abs(velocity.dy) * 0.8
+            let near = Self.zone(buttons, reach: reach).contains(point)
+            let past = max(row.minY - point.y, point.y - row.maxY)
+            let heading = (moved || held) && velocity.dx > 0 && velocity.dx >= abs(velocity.dy) * 0.8
             // On the line between two rows the pointer is already over the next one.
-            if !(area.minY..<area.maxY).contains(point.y), past <= reach, heading || there && held {
-                verdict = there ? .keep : .wait
+            if !(row.minY..<row.maxY).contains(point.y), near || past <= reach,
+                heading || held && point.x >= buttons.minX
+            {
+                verdict = near ? .keep : .wait
             }
         }
         held = verdict != .follow
