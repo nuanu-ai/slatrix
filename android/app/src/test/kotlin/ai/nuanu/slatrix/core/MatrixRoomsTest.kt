@@ -638,6 +638,34 @@ class MatrixRoomsTest {
         }
     }
 
+    // capability: composer.send
+    @Test fun whatStillWaitsGoesOutWhileTheAppIsHidden() = runTest {
+        val client = RoomsClient(emptyList())
+        client.queued = listOf("offline" to "!a:example.org")
+        client.resumeSending = { client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.SentEvent("offline", "\$sent")) }
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false))
+        rooms.unsent.first { it }
+
+        assertTrue(rooms.finishSending())
+        assertFalse(rooms.unsent.first())
+        rooms.close()
+    }
+
+    // capability: composer.send
+    @Test fun aMessageTheNetworkStillStopsWaitsForAnotherTryButOneTheServerRefusedDoesNot() = runTest {
+        for ((recoverable, finished) in listOf(true to false, false to true)) {
+            val client = RoomsClient(emptyList())
+            client.queued = listOf("offline" to "!a:example.org")
+            client.resumeSending = {
+                client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.SendError(
+                    "offline", QueueWedgeError.GenericApiError("502 Bad Gateway"), recoverable))
+            }
+            val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false), sendQuietMillis = 1)
+            assertEquals(finished, rooms.finishSending())
+            rooms.close()
+        }
+    }
+
     // capability: people.presence
     @Test fun aDirectMessageShowsTheOtherPersonsDotOnceConnected() = runTest {
         val avery = roomInfo("!dm:example.org", "Avery", direct = true)
@@ -1031,6 +1059,8 @@ private class RoomsClient(var cached: List<Room>) : Client(NoHandle) {
         }
     }
     @Volatile var queueUpdates: SendQueueRoomUpdateListener? = null
+    /** What waits in the send queues since before, by transaction and room. */
+    var queued = emptyList<Pair<String, String>>()
     /** Changes the server refused, still at the head of their rooms' send queues. */
     val wedged = MutableStateFlow(emptyList<RefusedChange>())
     /** Whether the app has looked for refused changes while the send queues were held, and once they ran. */
@@ -1042,6 +1072,8 @@ private class RoomsClient(var cached: List<Room>) : Client(NoHandle) {
     }
     override suspend fun subscribeToSendQueueUpdates(listener: SendQueueRoomUpdateListener): TaskHandle {
         queueUpdates = listener
+        // As the SDK does before it returns.
+        queued.forEach { (transaction, room) -> listener.onUpdate(room, RoomSendQueueUpdate.NewLocalEvent(transaction)) }
         return RoomsHandle()
     }
     val sendQueuesEnabled = MutableStateFlow(false)

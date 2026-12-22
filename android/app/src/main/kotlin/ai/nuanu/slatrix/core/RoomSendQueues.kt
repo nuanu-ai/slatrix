@@ -1,15 +1,25 @@
 package ai.nuanu.slatrix.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.Client
@@ -19,7 +29,7 @@ import org.matrix.rustcomponents.sdk.SendQueueRoomUpdateListener
 import org.matrix.rustcomponents.sdk.TaskHandle
 
 internal class RoomSendQueues(private val client: Client, private val connection: StateFlow<ConnectionState>,
-    private val foreground: StateFlow<Boolean>) {
+    private val foreground: StateFlow<Boolean>, private val quietMillis: Long) {
     private data class Message(val room: String, val transaction: String)
     private sealed interface Change {
         data object Connected : Change
@@ -33,9 +43,26 @@ internal class RoomSendQueues(private val client: Client, private val connection
     private val mutableUndone = MutableSharedFlow<List<RefusedChange>>(extraBufferCapacity = 16)
     /** What each abort took back out of the queues: refused deletions, edits and reactions. */
     val undone: SharedFlow<List<RefusedChange>> = mutableUndone
+    /** What the queues still hold and could send, and whether its last try failed in a way that passes. */
+    private val waiting = MutableStateFlow(emptyMap<Message, Boolean>())
+    val unsent: Flow<Boolean> = waiting.map { it.isNotEmpty() }.distinctUntilChanged()
+    private val updates = MutableStateFlow(0L)
+    private val listening = CompletableDeferred<Unit>()
+    private val finishing = MutableStateFlow(0)
     private val listener = object : SendQueueRoomUpdateListener {
         override fun onUpdate(roomId: String, update: RoomSendQueueUpdate) {
             try {
+                when (update) {
+                    is RoomSendQueueUpdate.NewLocalEvent -> waiting.update { it + (Message(roomId, update.transactionId) to false) }
+                    is RoomSendQueueUpdate.SendError -> Message(roomId, update.transactionId).let { message ->
+                        // One that can't go waits for the person, not for another try.
+                        waiting.update { if (update.isRecoverable) it + (message to true) else it - message }
+                    }
+                    is RoomSendQueueUpdate.SentEvent -> waiting.update { it - Message(roomId, update.transactionId) }
+                    is RoomSendQueueUpdate.CancelledLocalEvent -> waiting.update { it - Message(roomId, update.transactionId) }
+                    else -> Unit
+                }
+                updates.update { it + 1 }
                 when (update) {
                     is RoomSendQueueUpdate.SendError -> changes.trySend(Message(roomId, update.transactionId).let {
                         if (update.isRecoverable) Change.Sending(it, true) else Change.Refused(it)
@@ -50,8 +77,25 @@ internal class RoomSendQueues(private val client: Client, private val connection
         }
     }
 
-    private val online get() = foreground.value && connection.value == ConnectionState.Connected
+    private val online get() = finishing.value > 0 || foreground.value && connection.value == ConnectionState.Connected
     fun connected() { changes.trySend(Change.Connected) }
+
+    /**
+     * Sends what's still queued while the app is hidden, when no sync says the server answers. Ends once nothing is left
+     * or the queues go quiet, and returns whether what's left needs another try.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    suspend fun finish(): Boolean = withContext(Dispatchers.Default) {
+        finishing.update { it + 1 }
+        try {
+            listening.await()
+            client.enableAllSendQueues(true)
+            combine(waiting, updates) { left, _ -> left }.mapLatest { if (it.isNotEmpty()) delay(quietMillis) }.first()
+            waiting.value.none { (_, failed) -> failed }
+        } finally {
+            finishing.update { it - 1 }
+        }
+    }
 
     private suspend fun resumeRoom(room: String) = withContext(Dispatchers.Default) {
         if (online) runCatching { client.getRoom(room)?.use { if (!it.isSendQueueEnabled()) it.enableSendQueue(true) } }
@@ -72,15 +116,19 @@ internal class RoomSendQueues(private val client: Client, private val connection
         }
         // One refused before the app last closed.
         abortRefused()
+        // Heard from the start, offline too, so what waits when the app is hidden is known.
+        changes.trySend(Change.RetryListener)
+        runCatching { client.enableSendQueueUploadProgress(true) }
         try {
             for (change in changes) {
                 when (change) {
                     Change.Connected, Change.RetryListener -> {
-                        if (!online || change == Change.RetryListener && handle != null) continue
+                        if (change == Change.RetryListener && handle != null) continue
                         if (handle == null) {
                             try {
                                 // Attach before waking restored queues, so an immediate failure reaches the listener.
                                 withContext(Dispatchers.Default) { handle = client.subscribeToSendQueueUpdates(listener) }
+                                listening.complete(Unit)
                                 retryListener?.cancel()
                             } catch (cancelled: CancellationException) {
                                 throw cancelled

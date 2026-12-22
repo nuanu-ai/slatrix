@@ -12,6 +12,7 @@ import ai.nuanu.slatrix.push.NotificationTarget
 import ai.nuanu.slatrix.push.PushMessagingService
 import ai.nuanu.slatrix.push.PushNotifications
 import ai.nuanu.slatrix.push.PushRegistrationWorker
+import ai.nuanu.slatrix.push.SendWorker
 import ai.nuanu.slatrix.core.ConnectionState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -55,6 +56,34 @@ class PushDeliveryTest {
             val recovered = workManager.getWorkInfosForUniqueWork("push-registration").get()
             assertTrue("Recovery must schedule a fresh registration, even when an earlier attempt finished or failed",
                 recovered.any { it.id !in first })
+        } finally {
+            following.cancel()
+        }
+    }
+
+    // capability: composer.send
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun leavingTheAppWithAMessageStillWaitingSchedulesItsDelivery() = runTest {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val workManager = try {
+            WorkManager.getInstance(application)
+        } catch (_: IllegalStateException) {
+            WorkManager.initialize(application, Configuration.Builder().build())
+            WorkManager.getInstance(application)
+        }
+        fun scheduled() = workManager.getWorkInfosForUniqueWork("send").get()
+        // A process a push or this delivery itself woke, before anyone opens the app.
+        val foreground = MutableStateFlow(false)
+        val unsent = MutableStateFlow(true)
+        val following = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            SendWorker.follow(application, foreground, unsent)
+        }
+        try {
+            assertTrue("The delivery already scheduled must not start over", scheduled().isEmpty())
+            foreground.value = true
+            assertTrue("The open app sends by itself", scheduled().isEmpty())
+            foreground.value = false
+            assertEquals(androidx.work.NetworkType.CONNECTED, scheduled().single().constraints.requiredNetworkType)
         } finally {
             following.cancel()
         }
