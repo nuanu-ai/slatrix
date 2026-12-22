@@ -177,7 +177,7 @@ enum Elevation {
     fileprivate var edge: Double { self == .e1 ? 0.1 : 0.14 }
 }
 
-/// Durations and curves. Each is nil under Reduce Motion, so the change is instant.
+/// Durations and curves. Under Reduce Motion each is nil, so the change is instant, unless it says otherwise.
 enum Motion {
     /// Whether the system Reduce Motion accessibility preference is active.
     static var isReduced: Bool { reduced }
@@ -189,8 +189,14 @@ enum Motion {
     }
     /// `overlay`'s length, for AppKit views; zero under Reduce Motion.
     static var overlayDuration: TimeInterval { reduced ? 0 : 0.12 }
-    /// The timeline easing into the place it jumped to; zero under Reduce Motion.
-    static var jumpDuration: TimeInterval { reduced ? 0 : 0.15 }
+    /// The timeline easing into the place it jumped to, and its rows into theirs; zero under Reduce Motion.
+    static var travelDuration: TimeInterval { reduced ? 0 : arrivalDuration }
+    /// A new message fading in, under Reduce Motion too.
+    static let arrivalDuration: TimeInterval = 0.15
+    /// `arrivalDuration` for a part of a message.
+    static let arrival = Animation.timingCurve(0.16, 1, 0.3, 1, duration: arrivalDuration)
+    /// Marks and edited text fading in over a message, under Reduce Motion too.
+    static let markDuration: TimeInterval = 0.12
     /// Photos fading in over initials.
     static var content: Animation? { reduced ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.12) }
     /// A picture that was waited on since `start`: a late one fades in, a quick one is simply there.

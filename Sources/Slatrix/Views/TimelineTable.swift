@@ -218,6 +218,10 @@ struct TimelineTable: NSViewRepresentable {
     private static let ahead: CGFloat = 2
     private static let prefetchSlice = Duration.milliseconds(4)
     private static let glideKey = "slatrix.glide"
+    /// Starts the name of every animation on a row that ends with the row in its place.
+    private static let travelKey = "slatrix.travel"
+    /// A message older than this as it lands was sent while the app was away.
+    private static let justSent: TimeInterval = 60
     private static let spareCells = 20
     private static let recycledCells = 40
     private static var recycled: [TimelineCell] = []
@@ -312,7 +316,7 @@ struct TimelineTable: NSViewRepresentable {
         scrollView.onTile = { [weak self] in self?.viewportResized() }
         scrollView.onPointer = { [weak self] point in self?.pointerMoved(point) }
         scrollView.onLiveResize = { [weak self] active in self?.liveResizeChanged(active) }
-        scrollView.onUserScroll = { [weak self] in self?.stopGliding() }
+        scrollView.onUserScroll = { [weak self] in self?.stopMotion() }
         return scrollView
     }
 
@@ -435,6 +439,12 @@ struct TimelineTable: NSViewRepresentable {
             } else {
                 nil
             }
+        if settingsChanged { stopTravel() }
+        let before =
+            !settingsChanged && (keeping == nil || position() == .bottom) && watched(difference, next)
+            ? places() : nil
+        var changed = IndexSet()
+        var crossing = Set<String>()
         preservingPosition(keeping: keeping, contentChange: !settingsChanged) {
             if !difference.isEmpty {
                 NSAnimationContext.beginGrouping()
@@ -460,13 +470,13 @@ struct TimelineTable: NSViewRepresentable {
                 // That moves the rows below without moving the views it already shows for them.
                 alignRowViews()
             }
-            var changed = IndexSet()
             if settingsChanged {
                 known = [:]
                 knownWidth = [:]
                 toolbarEntry = nil
             }
             for row in rows.indices where rows[row] != next[row] || settingsChanged {
+                if before != nil, rows[row].crosses(to: next[row]) { crossing.insert(rows[row].id) }
                 rows[row] = next[row]
                 known[rows[row].id] = nil
                 knownWidth[rows[row].id] = nil
@@ -474,8 +484,13 @@ struct TimelineTable: NSViewRepresentable {
             }
             if !changed.isEmpty {
                 noteHeights(changed)
-                for row in changed { refresh(row) }
+                for row in changed { refresh(row, watched: before != nil) }
             }
+        }
+        if let before {
+            var arrived = Set<String>()
+            if before.following { for case .insert(_, let id, _) in difference.insertions { arrived.insert(id) } }
+            travel(from: before.tops, arrived: arrived, changed: crossing)
         }
         if !opened { open() }
     }
@@ -484,20 +499,20 @@ struct TimelineTable: NSViewRepresentable {
         index = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($1.id, $0) })
     }
 
-    private func refresh(_ row: Int) {
+    private func refresh(_ row: Int, watched: Bool = false) {
         guard row < rows.count, let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? TimelineCell
         else { return }
-        show(rows[row], in: cell)
+        show(rows[row], in: cell, watched: watched)
     }
 
     /// Updates the cell's row in place unless it already shows exactly this.
-    private func show(_ entry: TimelineEntry, in cell: TimelineCell) {
+    private func show(_ entry: TimelineEntry, in cell: TimelineCell, watched: Bool = false) {
         let id = Self.cellID(for: entry)
         if cell.identifier != id { cell.identifier = id }
         let hovered = entry.id == hoveredID
         let row = TimelineRow(
             entry: entry, hovered: hovered, reportsParts: hovered || entry.id == underID,
-            context: configuration?.context ?? TimelineRowContext())
+            watched: watched, context: configuration?.context ?? TimelineRowContext())
         guard row != cell.row else { return }
         let commands: ((Bool) -> [MessageMenuCommand])? =
             if case .message(let row) = entry.kind, let context = configuration?.context {
@@ -1094,7 +1109,7 @@ struct TimelineTable: NSViewRepresentable {
         let start = self.position(live: false)
         scroll(to: position)
         settle(keeping: position)
-        if opened, Motion.jumpDuration > 0 {
+        if opened, Motion.travelDuration > 0 {
             // The rows it passes are measured first, which can change how far the start was.
             repeat {
                 let viewport = viewport
@@ -1117,7 +1132,7 @@ struct TimelineTable: NSViewRepresentable {
         animation.isAdditive = true
         animation.fromValue = -table.easing
         animation.toValue = 0
-        animation.duration = Motion.jumpDuration
+        animation.duration = Motion.travelDuration
         animation.timingFunction = Motion.curve
         glides += 1
         let glide = glides
@@ -1144,6 +1159,157 @@ struct TimelineTable: NSViewRepresentable {
         clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: shown))
         scrollView.reflectScrolledClipView(clip)
     }
+
+    /// Whether the reader sees this change happen. Rows under a scroll, and messages from before the ones here or from
+    /// while the app was away, are in place at once.
+    private func watched(_ difference: CollectionDifference<String>, _ next: [TimelineEntry]) -> Bool {
+        guard !liveScrolling, !isLiveResizing else { return false }
+        let inserted = IndexSet(
+            difference.insertions.compactMap {
+                if case .insert(let offset, _, _) = $0, !next[offset].isDivider { offset } else { nil }
+            })
+        let removed = difference.removals.compactMap {
+            if case .remove(let offset, _, _) = $0, !rows[offset].isDivider { rows[offset] } else { nil }
+        }
+        // Only messages leave in front of the reader, and none for another to take its place.
+        guard removed.allSatisfy({ $0.sentAt != nil }), inserted.isEmpty || removed.isEmpty else { return false }
+        guard let first = inserted.first else { return true }
+        return !next[first...].indices.dropLast().contains { !next[$0].isDivider && !inserted.contains($0) }
+            && inserted.allSatisfy { next[$0].sentAt.map { $0.timeIntervalSinceNow > -Self.justSent } ?? false }
+    }
+
+    /// Where the rows on screen are, from the pane's top, and whether the reader follows the newest message.
+    private func places() -> (tops: [String: CGFloat], following: Bool) {
+        let top = scrollView.contentView.bounds.minY
+        var tops: [String: CGFloat] = [:]
+        for row in Range(table.rows(in: table.visibleRect)) ?? 0..<0 where rows[row].hasContent {
+            tops[rows[row].id] = table.rect(ofRow: row).minY - top
+        }
+        return (tops, position() == .bottom)
+    }
+
+    private var travels = 0
+    /// Rows still fading in, some of which the table has yet to add.
+    private var arriving = Set<String>()
+
+    /// Draws the rows moving to their places from the ones in `tops`, and those that arrived fading in. Only the
+    /// drawing lags, as in `glide`. Each change adds its own way to what is left of the last one's, so the rows go on
+    /// from where they are drawn.
+    private func travel(from tops: [String: CGFloat], arrived: Set<String>, changed: Set<String>) {
+        let top = scrollView.contentView.bounds.minY
+        var ways: [Int: CGFloat] = [:]
+        if Motion.travelDuration > 0 {
+            for (id, was) in tops {
+                if let row = index[id] { ways[row] = was - (table.rect(ofRow: row).minY - top) }
+            }
+            // Nothing that was on screen still is.
+            if ways.values.contains(where: { abs($0) >= viewportHeight }) { ways = [:] }
+        }
+        for id in changed { index[id].flatMap(cell(ofRow:))?.fade() }
+        let up = ways.values.max() ?? 0
+        let down = ways.values.min() ?? 0
+        guard up > 0 || down < 0 || !arrived.isEmpty else { return }
+        table.travel =
+            max(
+                -viewportHeight, table.travel.lowerBound + min(0, down))...min(
+                viewportHeight, table.travel.upperBound + max(0, up))
+        arriving.formUnion(arrived)
+        travels += 1
+        let travel = travels
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                // A newer change may still be on its way.
+                guard let self, self.travels == travel else { return }
+                self.table.travel = 0...0
+                self.arriving = []
+            }
+        }
+        var others: [Int] = []
+        table.enumerateAvailableRowViews { rowView, row in
+            guard let way = ways[row] else { return others.append(row) }
+            guard way != 0 else { return }
+            rowView.wantsLayer = true
+            let animation = CABasicAnimation(keyPath: "position.y")
+            animation.isAdditive = true
+            animation.fromValue = way
+            animation.toValue = 0
+            animation.duration = Motion.travelDuration
+            // A frame rounded to just before the start still shows the row where it was.
+            animation.fillMode = .backwards
+            animation.timingFunction = Motion.curve
+            rowView.layer?.add(animation, forKey: "\(Self.travelKey).\(travel)")
+        }
+        let first = ways.keys.min() ?? 0
+        for row in others where row > first { join(row, from: -1) }
+        for row in others.reversed() where row <= first { join(row, from: 1) }
+        CATransaction.commit()
+        placeToolbar()
+    }
+
+    /// Has a row that came in with a change move with the nearest one shown above (`side` -1) or below it, and one that
+    /// arrived fade in.
+    private func join(_ row: Int, from side: Int) {
+        guard let rowView = table.rowView(atRow: row, makeIfNecessary: false) else { return }
+        rowView.wantsLayer = true
+        guard let layer = rowView.layer else { return }
+        if let neighbor = shown(from: row, side) { Self.follow(neighbor.layer, with: layer) }
+        guard rows.indices.contains(row), arriving.remove(rows[row].id) != nil else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = Motion.arrivalDuration
+        fade.fillMode = .backwards
+        fade.timingFunction = Motion.curve
+        layer.add(fade, forKey: "\(Self.travelKey).fade")
+    }
+
+    private func shown(from row: Int, _ side: Int) -> NSTableRowView? {
+        (1...Self.spareCells).lazy.map { row + $0 * side }.filter(rows.indices.contains)
+            .compactMap { self.table.rowView(atRow: $0, makeIfNecessary: false) }.first
+    }
+
+    private func cell(ofRow row: Int) -> TimelineCell? {
+        table.view(atColumn: 0, row: row, makeIfNecessary: false) as? TimelineCell
+    }
+
+    /// Has `layer` move exactly as `leader` does from now on.
+    private static func follow(_ leader: CALayer?, with layer: CALayer) {
+        for key in layer.animationKeys() ?? [] where key.hasPrefix(travelKey) { layer.removeAnimation(forKey: key) }
+        for key in leader?.animationKeys() ?? [] where key.hasPrefix(travelKey) {
+            guard let animation = leader?.animation(forKey: key) as? CABasicAnimation, animation.isAdditive else {
+                continue
+            }
+            layer.add(animation, forKey: key)
+        }
+    }
+
+    /// The rows are drawn in their places from now on.
+    private func stopTravel() {
+        table.travel = 0...0
+        arriving = []
+        table.enumerateAvailableRowViews { rowView, _ in Self.rest(rowView) }
+        if let layer = toolbar.layer { Self.follow(nil, with: layer) }
+    }
+
+    private static func rest(_ rowView: NSTableRowView) {
+        if let layer = rowView.layer { follow(nil, with: layer) }
+        (rowView.view(atColumn: 0) as? TimelineCell)?.layer?.removeAnimation(forKey: kCATransition)
+    }
+
+    /// The reader takes over.
+    private func stopMotion() {
+        stopTravel()
+        stopGliding()
+    }
+
+    func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
+        guard table.travel != 0...0 || !arriving.isEmpty else { return }
+        join(row, from: shown(from: row, -1) == nil ? 1 : -1)
+    }
+
+    // A row view on its way out may come back as another message's.
+    func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) { Self.rest(rowView) }
 
     /// Conversations start at their composer: a spacer above short content keeps the newest message at the bottom.
     private func updateSpacer() {
@@ -1183,6 +1349,7 @@ struct TimelineTable: NSViewRepresentable {
     private func viewportResized() {
         let size = visible.size
         guard size.width > 0, size != NSSize(width: width, height: viewportHeight) else { return }
+        stopTravel()
         let previousRowWidth = rowWidth
         let first = width == 0
         width = size.width
@@ -1198,7 +1365,7 @@ struct TimelineTable: NSViewRepresentable {
 
     @objc private func liveScrollStarted() {
         liveScrolling = true
-        stopGliding()
+        stopMotion()
         clearHover()
     }
 
@@ -1223,6 +1390,7 @@ struct TimelineTable: NSViewRepresentable {
 
     @objc private func boundsChanged() {
         guard !applying, visible.size == NSSize(width: width, height: viewportHeight) else { return }
+        stopTravel()
         // The reader moved: a linked message that has not loaded yet no longer takes over the view.
         pendingFocus = nil
         scrolledByReader = true
@@ -1632,6 +1800,7 @@ struct TimelineTable: NSViewRepresentable {
         toolbar.reach = reach
         toolbar.columnWidth = m(MessageToolbar.column)
         toolbar.frame = frame.insetBy(dx: 0, dy: -reach)
+        if let layer = toolbar.layer { Self.follow(cell.superview?.layer, with: layer) }
         // They may have come to a pointer that isn't moving.
         toolbar.point(at: pointer.map { scrollView.convert($0, from: nil) }, reaching: toolbar.aim.reaching)
     }
@@ -1694,6 +1863,26 @@ extension TimelineEntry {
         default: nil
         }
     }
+
+    /// When a message or notice was sent; nil for other rows.
+    fileprivate var sentAt: Date? {
+        switch kind {
+        case .message(let entry): entry.message.timestamp
+        case .system(let entry): entry.message.timestamp
+        default: nil
+        }
+    }
+
+    /// Whether something besides what animates by itself, the reactions and the highlight, differs in a message's row.
+    fileprivate func crosses(to next: TimelineEntry) -> Bool {
+        guard case .message(var old) = kind, case .message(let new) = next.kind else { return false }
+        old.message.reactions = new.message.reactions
+        old.highlighted = new.highlighted
+        return old != new
+    }
+
+    /// The space at a conversation's ends has no place of its own.
+    fileprivate var hasContent: Bool { kind != .spacer && kind != .end }
 
     fileprivate var isDivider: Bool {
         switch kind {
@@ -1843,9 +2032,16 @@ final class TimelineTableView: NSTableView {
     /// How far the screen still has to ease to where the view is. The table keeps only the rows in its visible part, and
     /// until the ease ends that is also what the screen passes on the way.
     var easing: CGFloat = 0
+    /// How far above (negative) and below their places rows are still drawn after a change.
+    var travel: ClosedRange<CGFloat> = 0...0
+    /// Whether rows are drawn away from their places.
+    var moves: Bool { easing != 0 || travel != 0...0 }
     override var visibleRect: NSRect {
-        let visible = super.visibleRect
-        return easing == 0 ? visible : visible.union(visible.offsetBy(dx: 0, dy: -easing))
+        var visible = super.visibleRect
+        let above = max(0, easing) + travel.upperBound
+        visible.origin.y -= above
+        visible.size.height += above - min(0, easing) - travel.lowerBound
+        return visible
     }
 }
 
@@ -1890,6 +2086,15 @@ final class TimelineCell: NSView {
         commands = nil
     }
 
+    /// Fades what changes in the row over what it showed; the rest of it looks the same throughout.
+    func fade() {
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = Motion.markDuration
+        fade.timingFunction = Motion.curve
+        layer?.add(fade, forKey: kCATransition)
+    }
+
     /// The row's height at `width`, from the same views it is drawn with.
     func height(width: CGFloat) -> CGFloat { host.sizeThatFits(in: CGSize(width: width, height: 0)).height }
 
@@ -1924,15 +2129,21 @@ struct TimelineRow: View, Equatable {
     let hovered: Bool
     /// It says where its parts are, so the hovered row's buttons keep clear of them; rows at rest do no work for that.
     let reportsParts: Bool
+    /// The reader sees the row change into this, so what is new in it eases in. Not part of what it shows.
+    let watched: Bool
     /// Copy both values so changing zoom or moving the window to another display redraws the row.
     let metrics: Metrics
     let displayScale: CGFloat
     let context: TimelineRowContext
 
-    init(entry: TimelineEntry, hovered: Bool, reportsParts: Bool = false, context: TimelineRowContext) {
+    init(
+        entry: TimelineEntry, hovered: Bool, reportsParts: Bool = false, watched: Bool = false,
+        context: TimelineRowContext
+    ) {
         self.entry = entry
         self.hovered = hovered
         self.reportsParts = reportsParts
+        self.watched = watched
         metrics = context.metrics
         displayScale = context.displayScale
         self.context = context
@@ -2000,7 +2211,7 @@ struct TimelineRow: View, Equatable {
                     own: own, highlighted: row.highlighted, isSaved: row.saved,
                     isPinned: row.pinned, hasUnreadReplies: row.unreadReplies, sendFailure: row.sendFailure,
                     sendWaitStatus: row.sendWaitStatus,
-                    sendBusy: row.sendBusy, hovered: hovered,
+                    sendBusy: row.sendBusy, hovered: hovered, watched: watched,
                     timeLabel: row.time,
                     seen: row.seenBy.map { readers in
                         (
