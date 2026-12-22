@@ -1,5 +1,9 @@
 package ai.nuanu.slatrix
 
+import org.junit.Assert.assertTrue
+import androidx.compose.runtime.key
+import androidx.activity.compose.setContent
+import ai.nuanu.slatrix.core.ReturningUser
 import android.app.Application
 import ai.nuanu.slatrix.ui.account.SignInMethodsScreen
 import ai.nuanu.slatrix.core.SignInOptions
@@ -55,6 +59,30 @@ class SignInScreenTest {
         compose.onNodeWithText("Password").performTextInput("  secret  ")
         compose.onNode(hasText("Sign in") and hasClickAction()).performClick()
         compose.runOnIdle { assertEquals(listOf("alice", "  secret  "), submitted) }
+    }
+
+    // capability: auth.sign-in
+    @Test fun signingInAgainAsksBeforeItClearsUnsentMessagesAndOnlyTheSameUserCan() {
+        // The older single sign-on can't go on with the old device, even when it is still there.
+        for ((deviceGone, method, asks) in listOf(Triple(true, "Sign in", true), Triple(false, "Sign in", false), Triple(false, "Continue in browser", true))) {
+            var signedIn = false
+            compose.runOnUiThread { compose.activity.setContent {
+                key(deviceGone, method) { SlatrixTheme {
+                    SignInMethodsScreen(options = SignInOptions("https://matrix.example.org", true, true, false,
+                        ReturningUser("@alice:example.org", unsent = 2, deviceGone = deviceGone)), connecting = false, error = null,
+                        onSignIn = { _, _ -> signedIn = true }, onBrowser = { signedIn = true }, onBack = {})
+                } }
+            } }
+            compose.onNodeWithText("@alice:example.org").assertIsNotEnabled()
+            compose.onNodeWithText("Password").performTextInput("secret")
+            compose.onNode(hasText(method) and hasClickAction()).performClick()
+            compose.runOnIdle { assertEquals("$deviceGone $method", !asks, signedIn) }
+            if (asks) {
+                compose.onNodeWithText("2 unsent messages", substring = true).assertExists()
+                compose.onNode(hasText("Sign in again") and hasClickAction()).performClick()
+                compose.runOnIdle { assertTrue(signedIn) }
+            }
+        }
     }
 
     @Test fun backFromAFailedSignInReturnsToServerChoiceInsteadOfLeavingTheApp() {

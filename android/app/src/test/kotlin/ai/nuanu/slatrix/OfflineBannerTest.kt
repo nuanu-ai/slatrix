@@ -88,6 +88,18 @@ class OfflineBannerTest {
         compose.waitUntil(5_000) { compose.onAllNodes(reconnecting).fetchSemanticsNodes().isEmpty() }
     }
 
+    // capability: auth.sign-in
+    @Test fun anExpiredSessionOffersToSignInAgainOverItsWorkspace() {
+        var asked = false
+        compose.setContent {
+            SlatrixTheme { ProvideConnection(MutableStateFlow(ConnectionState.Paused), onRetry = {}, onSignInAgain = { asked = true }) {
+                LiveHomeScreen("@alex:example.org", RoomListState(loading = false), {}, {}, {}) } }
+        }
+        compose.onNodeWithText("Your session expired.").assertExists()
+        compose.onNodeWithText("Sign in again").performClick()
+        assertTrue(asked)
+    }
+
     // capability: app.offline-banner
     @Test fun theBannerShowsOnceADropLastsFloatsOverHomeAndLeavesWhenTheConnectionReturns() {
         val offline = MutableStateFlow(ConnectionState.Connected)

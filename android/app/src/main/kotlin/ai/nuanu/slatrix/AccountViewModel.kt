@@ -1,16 +1,15 @@
 package ai.nuanu.slatrix
 
 import android.app.Application
-import android.content.Context
 import ai.nuanu.slatrix.core.AccountRuntime
 import ai.nuanu.slatrix.core.AccountState
+import ai.nuanu.slatrix.core.CarriedDrafts
 import ai.nuanu.slatrix.core.MatrixMain
 import ai.nuanu.slatrix.core.MatrixSearch
 import ai.nuanu.slatrix.core.MatrixPeople
 import ai.nuanu.slatrix.core.MatrixWorkspace
 import ai.nuanu.slatrix.core.WrittenThreads
 import ai.nuanu.slatrix.push.NotificationTarget
-import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.NonCancellable
@@ -59,12 +58,15 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
                         mutableWorkspace.value?.close()
                         mutableSearch.value?.close()
                         client = next
-                        val written = (state as? AccountState.Connected)?.userId?.let { userId ->
-                            val kept = getApplication<Application>().getSharedPreferences("written-threads", Context.MODE_PRIVATE)
-                            WrittenThreads(kept.getString(userId, null)) { kept.edit { putString(userId, it) } }
-                        } ?: WrittenThreads()
-                        mutableWorkspace.value = next?.let { MatrixWorkspace(scope, it, written = written) }
-                        mutableThreads.value = next?.let { MatrixWorkspace(scope, it, written = written) }
+                        if (next != null) {
+                            val written = WrittenThreads.stored(application, "written-threads", state.userId)
+                            val drafts = CarriedDrafts(WrittenThreads.stored(application, CarriedDrafts.THREADS, state.userId), account::claimDraft)
+                            mutableWorkspace.value = MatrixWorkspace(scope, next, written = written, drafts = drafts)
+                            mutableThreads.value = MatrixWorkspace(scope, next, written = written, drafts = drafts)
+                        } else {
+                            mutableWorkspace.value = null
+                            mutableThreads.value = null
+                        }
                         mutableSearch.value = next?.let { MatrixSearch(scope, it) }
                         mutablePeople.value?.close()
                         mutablePeople.value = next?.let { MatrixPeople(scope, it) }

@@ -42,6 +42,7 @@ private const val SAVE_DELAY_MILLIS = 500L
 /** Borrows [room]; the caller closes it after [close] flushes the draft. A thread's draft is kept apart under its [threadRoot]. */
 class MatrixComposer(scope: CoroutineScope, private val room: Room, private val threadRoot: String? = null,
     private val work: CoroutineDispatcher = Dispatchers.Default,
+    private val drafts: CarriedDrafts? = null,
     private val sendMessage: suspend (ComposerMessage) -> Boolean) {
     private val lifetime = SupervisorJob(scope.coroutineContext[Job])
     private val operations = CoroutineScope(scope.coroutineContext + lifetime)
@@ -232,7 +233,9 @@ class MatrixComposer(scope: CoroutineScope, private val room: Room, private val 
 
     private suspend fun restore() = draftLock.withLock {
         try {
-            val draft = withContext(work) { room.loadComposerDraft(threadRoot) }
+            val draft = withContext(work) {
+                room.loadComposerDraft(threadRoot) ?: drafts?.claim(room.id(), threadRoot) { save(it.text, it.html) }?.let { composerDraft(it.text, it.html) }
+            }
             currentCoroutineContext().ensureActive()
             loaded = true
             failure = null
@@ -248,6 +251,13 @@ class MatrixComposer(scope: CoroutineScope, private val room: Room, private val 
         }
     }
 
+    private fun composerDraft(text: String, html: String?) = ComposerDraft(text, html, ComposerDraftType.NewMessage, emptyList())
+
+    private suspend fun save(text: String, html: String?) {
+        if (threadRoot != null) drafts?.threads?.add(room.id(), threadRoot)
+        room.saveComposerDraft(composerDraft(text, html), threadRoot)
+    }
+
     private suspend fun persist(): Boolean {
         if (revision == savedRevision) return true
         if (!loaded) return false
@@ -257,8 +267,8 @@ class MatrixComposer(scope: CoroutineScope, private val room: Room, private val 
         try {
             withContext(work) {
                 if (text.isEmpty()) room.clearComposerDraft(threadRoot)
-                else room.saveComposerDraft(ComposerDraft(text, ComposerFormat.draft(text, draft.mentions, draft.styles)
-                    .takeIf { draft.mentions.isNotEmpty() || draft.styles.isNotEmpty() }, ComposerDraftType.NewMessage, emptyList()), threadRoot)
+                else save(text, ComposerFormat.draft(text, draft.mentions, draft.styles)
+                    .takeIf { draft.mentions.isNotEmpty() || draft.styles.isNotEmpty() })
             }
             savedRevision = savingRevision
             if (failure == Failure.Save) {

@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -45,7 +46,8 @@ class AccountRuntime private constructor(application: Application) {
             application.getSystemService(NotificationManager::class.java).cancelAll()
             LaterReminders(application).sync(null, SavedList()) { "" to "" }
             PushRegistration(application).unregister(client, client.userId())
-        })
+        },
+        readDrafts = { client -> CarriedDrafts.read(client, WrittenThreads.stored(application, CarriedDrafts.THREADS, client.userId())) })
     private val mutableIdentity = MutableStateFlow<IdentityVerification?>(null)
     val identity = mutableIdentity.asStateFlow()
     private val mutableRooms = MutableStateFlow<MatrixRooms?>(null)
@@ -56,6 +58,10 @@ class AccountRuntime private constructor(application: Application) {
     // A push wakes the process without the UI; sync and push registration wait until the app is visible.
     private val foreground = ProcessLifecycleOwner.get().lifecycle.currentStateFlow
         .map { it.isAtLeast(Lifecycle.State.STARTED) }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** An expired session rests like a hidden app: the server turns down its sync and whatever it sends. */
+    private val online = combine(foreground, account.state) { visible, state -> visible && (state as? AccountState.Connected)?.expiry == null }
+        .stateIn(scope, SharingStarted.Eagerly, false)
 
     private val network = networkAvailability(application)
 
@@ -80,7 +86,7 @@ class AccountRuntime private constructor(application: Application) {
                     // One sync service per client: a second would run a second encryption sync.
                     mutableRooms.value = next?.let {
                         val kept = application.getSharedPreferences("sending", Context.MODE_PRIVATE)
-                        MatrixRooms(scope, it, foreground, network, refused = kept.getStringSet("refused", null).orEmpty(),
+                        MatrixRooms(scope, it, online, network, refused = kept.getStringSet("refused", null).orEmpty(),
                             saveRefused = { refused -> kept.edit { putStringSet("refused", refused) } }).also { rooms ->
                             sending = scope.launch { SendWorker.follow(application, foreground, rooms.unsent) }
                             if (BuildConfig.PUSH_GATEWAY.isNotEmpty()) pushRegistration = scope.launch {
