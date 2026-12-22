@@ -16,7 +16,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
-import kotlin.math.abs
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 
 // A channel's list is reversed, with its newest message by index 1 and offsets counted from the composer up; a thread's
@@ -48,14 +50,18 @@ internal suspend fun LazyListState.jumpTo(index: Int, thread: Boolean, reach: Fl
 
 /** Takes the reader to the newest end: scrolling there from within a screen, and landing near it from farther. */
 internal suspend fun LazyListState.toNewest(thread: Boolean, reach: Float?) {
-    val shown = layoutInfo.visibleItemsInfo
-    val end = if (thread) layoutInfo.totalItemsCount - 1 else 0
-    val between = if (thread) end - (shown.lastOrNull()?.index ?: end) else firstVisibleItemIndex
-    when {
-        reach == null -> scrollToItem(end)
-        between * (shown.sumOf { it.size } / maxOf(shown.size, 1)) <= layoutInfo.viewportSize.height -> animateScrollToItem(end)
-        else -> { scrollToItem(end); ease(if (thread) -reach else reach) }
-    }
+    do {
+        val items = layoutInfo.totalItemsCount
+        val shown = layoutInfo.visibleItemsInfo
+        val end = if (thread) items - 1 else 0
+        val between = if (thread) end - (shown.lastOrNull()?.index ?: end) else firstVisibleItemIndex
+        when {
+            reach == null -> scrollToItem(end)
+            between * (shown.sumOf { it.size } / maxOf(shown.size, 1)) <= layoutInfo.viewportSize.height -> animateScrollToItem(end)
+            else -> { scrollToItem(end); ease(if (thread) -reach else reach) }
+        }
+        // What came on the way is the newest now.
+    } while (layoutInfo.totalItemsCount != items)
 }
 
 /** From [by] away, as far as the list goes, back to where it is. */
@@ -67,7 +73,8 @@ private suspend fun LazyListState.ease(by: Float) = animateScrollBy(-scrollBy(by
  * it moves by as a whole.
  */
 internal class Arrivals(private val list: LazyListState, private val thread: Boolean) {
-    private inner class Ride(val keys: Set<Any>) { var measured = false; var follows = true }
+    /** With [lands], more came than is laid out, so the list goes to the newest as it does from afar. */
+    private class Ride(val keys: Set<Any>, var lands: Boolean) { var measured = false }
     private var ride by mutableStateOf<Ride?>(null)
     private val left = Animatable(0f)
     private var speed = 0f
@@ -94,31 +101,39 @@ internal class Arrivals(private val list: LazyListState, private val thread: Boo
             val newest = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 1 }?.takeIf { riding || list.firstVisibleItemIndex <= 1 }
             list.requestScrollToItem(keys.size + 1, -(newest?.offset ?: 0))
         }
-        ride = Ride(keys)
+        ride = Ride(keys, lands = ride?.lands == true)
     }
 
-    /** Brings the end up to where it rests. Started again it goes on, so an update on the way doesn't stop it. */
+    /**
+     * Brings the end up to where it rests. Started again it goes on, so an update on the way doesn't stop it; a reader who
+     * takes the list does, and from then on it is where they put it.
+     */
     suspend fun run(items: () -> Int, reach: Float?) {
         val ride = ride ?: return
-        snapshotFlow { list.layoutInfo.totalItemsCount == items() }.first { it }
-        if (!ride.measured) {
-            val height = height(ride.keys)
-            val gap = gap()
-            val tall = list.layoutInfo.visibleItemsInfo.any { it.key in ride.keys && it.size > list.layoutInfo.clear / 2 }
-            when {
-                reach == null || height == null || gap == null -> { left.snapTo(0f); list.toNewest(thread, reach) }
-                tall -> { left.snapTo(0f); list.scrollToItem(if (thread) items() - 1 else 0) }
-                else -> left.snapTo(if (thread) gap.toFloat() else left.value + height)
+        try {
+            snapshotFlow { list.layoutInfo.totalItemsCount == items() }.first { it }
+            if (!ride.measured && !ride.lands) {
+                val height = height(ride.keys)
+                val gap = gap()
+                val tall = list.layoutInfo.visibleItemsInfo.any { it.key in ride.keys && it.size > list.layoutInfo.clear / 2 }
+                when {
+                    reach == null || height == null || gap == null -> ride.lands = true
+                    tall -> { left.snapTo(0f); list.scrollToItem(if (thread) items() - 1 else 0) }
+                    else -> left.snapTo(if (thread) gap.toFloat() else left.value + height)
+                }
+                ride.measured = true
             }
-            ride.measured = true
+            if (ride.lands) { left.snapTo(0f); list.toNewest(thread, reach) }
+            else left.animateTo(0f, Motion.list(Motion.PixelThreshold), speed) {
+                speed = velocity
+                if (list.isScrollInProgress && shift() == 0f) throw CancellationException("The reader has the list")
+                val over = (gap() ?: 0) - value
+                if (over > 0) list.dispatchRawDelta(if (thread) over else -over)
+            }
+        } catch (stopped: CancellationException) {
+            coroutineContext.ensureActive()
         }
-        left.animateTo(0f, Motion.list(Motion.PixelThreshold), speed) {
-            speed = velocity
-            // The reader's own scroll takes over.
-            if (list.isScrollInProgress) ride.follows = false
-            val over = (gap() ?: 0) - value
-            if (ride.follows && over > 0) list.dispatchRawDelta(if (thread) over else -over)
-        }
+        left.snapTo(0f)
         speed = 0f
         this.ride = null
     }

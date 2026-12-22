@@ -291,7 +291,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         following = true
         onSendShown()
     }
-    val previous = remember { object { var rows = emptyList<ConversationRow>(); var focused = false; var swapped = false } }
+    val previous = remember { object { var rows = emptyList<ConversationRow>(); var jump = 0; var focused = false; var swapped = false } }
     // A jump lights its message up, bringing it a third of the way into the screen unless all of it shows already.
     var lit by remember(opensAt, state.jump) { mutableStateOf<String?>(null) }
     val highlightAlpha = remember(opensAt, state.jump) { Animatable(0f) }
@@ -400,7 +400,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         }
     }
     SideEffect {
-        if (opened && !isThread && previous.focused != state.focused) {
+        if (opened && !isThread && (previous.focused != state.focused || previous.jump != state.jump && previous.rows !== state.rows &&
+                state.rows.mapTo(HashSet()) { it.id }.let { ids -> previous.rows.none { it.id in ids } })) {
             // Other rows altogether: they show by their message, or at the newest, from their first frame.
             val index = state.rows.indexOfLast(::opens)
             previous.swapped = index >= 0
@@ -409,6 +410,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             previous.rows = state.rows
         }
         previous.focused = state.focused
+        previous.jump = state.jump
         if (previous.rows !== state.rows) {
             val before = previous.rows.filterIsInstance<ConversationMessage>().associateBy { it.id }
             val changed = state.rows.filterIsInstance<ConversationMessage>().filter { row ->

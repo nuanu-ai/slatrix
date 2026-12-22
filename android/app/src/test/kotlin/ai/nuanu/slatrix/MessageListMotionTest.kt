@@ -378,4 +378,83 @@ class MessageListMotionTest {
         assertEquals("The finger has the list: $held", 1, held.drop(1).distinct().size)
         assertNotEquals("and the message is lit", white, fill("Message 20"))
     }
+
+    private fun drag(by: Float) = list.performTouchInput { down(center); moveBy(Offset(0f, by / 2)); moveBy(Offset(0f, by / 2)) }
+    private val wayBack get() = compose.onAllNodes(hasContentDescription("Jump to recent messages")).fetchSemanticsNodes().isNotEmpty()
+
+    @Test fun aReaderWhoDragsAwayAsAMessageRidesInIsLeftThere() {
+        show((1..60).map { say(it) })
+        frames(3, { arrives(say(61, "Just came")) }) { }
+        drag(300f)
+        compose.mainClock.advanceTimeByFrame()
+        val held = at("Message 55").top
+        val seen = frames(15, { arrives(say(62, "And another")) }) { at("Message 55").top }
+        assertEquals("Nothing pulls the list from the finger: $seen", setOf(held), seen.toSet())
+        assertTrue("and the way back shows", wayBack)
+        list.performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals("The conversation knows they left", false, watching.last())
+    }
+
+    @Test fun aReaderWhoDragsAwayAsManyMessagesComeInIsLeftThere() {
+        show((1..60).map { say(it) })
+        frames(4, { compose.runOnUiThread { state = state.copy(rows = state.rows + (61..90).map { say(it) }) } }) { }
+        drag(500f)
+        list.performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertTrue("The way back shows", wayBack)
+        val rest = (1..90).last { n -> find("Message $n")?.let { it.bottom in header..field } == true }.let { "Message $it" }
+        val place = at(rest)
+        arrives(say(91, "Just came"))
+        compose.waitForIdle()
+        assertEquals("What comes next moves nothing", place, at(rest))
+    }
+
+    // capability: conversation.jump-to-newest
+    @Test fun theWayBackEndsAtWhatCameMeanwhile() = endsAtWhatCame(thread = false)
+    @Test fun theWayBackInAThreadEndsAtWhatCameMeanwhile() = endsAtWhatCame(thread = true)
+
+    private fun endsAtWhatCame(thread: Boolean) {
+        show((1..200).map { say(it) }, thread)
+        list.performScrollToIndex(if (thread) 20 else 180)
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithContentDescription("Jump to recent messages").performClick()
+        repeat(5) { compose.mainClock.advanceTimeByFrame() }
+        arrives(say(201, "Just came"))
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertTrue("${at("Just came")} is above the composer at $field", at("Just came").let { it.height > 40 && it.bottom <= field })
+        assertTrue(!wayBack)
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aJumpToAMessageTallerThanTheScreenShowsItsStart() = showsTheStart(thread = false)
+    @Test fun aJumpInAThreadToAMessageTallerThanTheScreenShowsItsStart() = showsTheStart(thread = true)
+
+    private fun showsTheStart(thread: Boolean) {
+        val tall = (1..40).joinToString("\n") { "Line $it" }
+        show((1..60).map { say(it, if (it == 30) tall else "Message $it") }, thread)
+        jumpTo(30)
+        compose.waitForIdle()
+        val top = compose.onAllNodes(hasText(tall), useUnmergedTree = true).fetchSemanticsNodes().single().let { it.positionInRoot.y }
+        // Its sender's name stands between.
+        assertTrue("It starts at $top, right under the header at $header", top - header in 0f..140f)
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun fromOneOldPlaceToAnotherNotLoadedItIsNearItsMessageFromTheFirstFrame() {
+        show((101..160).map { say(it) })
+        val place = (101..160).map { say(it) }
+        compose.runOnUiThread { state = state.copy(rows = place, focused = true) }
+        compose.waitForIdle()
+        list.performScrollToIndex(30)
+        compose.waitForIdle()
+        val way = frames(30, { compose.runOnUiThread { state = state.copy(rows = (1..60).map { say(it) }, highlight = "\$m33", jump = state.jump + 1) } }) {
+            find("Message 33")?.top ?: 0f
+        }
+        assertTrue("It eases in, lit, wherever the list stood: $way", abs(way.first() - way.last()) in 100f..330f)
+    }
 }
