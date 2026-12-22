@@ -148,8 +148,11 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                         }
                     let leftPad = isRTL ? trailing : leading
                     let rightPad = isRTL ? leading : trailing
-                    let minX = max(fragment.minX, box.minX - leftPad)
-                    let maxX = min(fragment.maxX, box.maxX + rightPad)
+                    // A table's cell has room beside its lines.
+                    let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil)
+                    let inCell = (style as? NSParagraphStyle)?.textBlocks.isEmpty == false
+                    let minX = inCell ? box.minX - leftPad : max(fragment.minX, box.minX - leftPad)
+                    let maxX = inCell ? box.maxX + rightPad : min(fragment.maxX, box.maxX + rightPad)
                     // From the baseline, so taller glyphs elsewhere on the line or line spacing never stretch it.
                     let baseline = fragment.minY + location(forGlyphAt: part.location).y
                     let rect = NSRect(
@@ -207,9 +210,10 @@ struct NativeSelectableMessageText: NSViewRepresentable {
     var onOpenURL: (URL) -> Void
     @Environment(\.lineLimit) private var lineLimit
 
-    func makeNSView(context: Context) -> MessageTextView {
+    /// `make` puts a text view on the container it gets.
+    static func textView<View: MessageTextView>(_ make: (NSTextContainer) -> View) -> View {
         let container = NSTextContainer(
-            size: NSSize(width: Self.fallbackWidth, height: CGFloat.greatestFiniteMagnitude))
+            size: NSSize(width: fallbackWidth, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         // SwiftUI snaps NSView frames to the pixel grid; tracking the frame would narrow the container past the width
         // `sizeThatFits` measured and push an extra line past the view's bottom edge.
@@ -218,7 +222,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         layout.addTextContainer(container)
         let storage = NSTextStorage()
         storage.addLayoutManager(layout)
-        let view = MessageTextView(frame: .zero, textContainer: container)
+        // Nothing but the view keeps the storage.
+        let view = withExtendedLifetime(storage) { make(container) }
         view.wantsLayer = true
         view.layerContentsRedrawPolicy = .onSetNeedsDisplay
         view.drawsBackground = false
@@ -234,9 +239,16 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         view.isHorizontallyResizable = false
         view.isVerticallyResizable = false
-        view.delegate = context.coordinator
+        // Each run styles its own link, so a mention pill isn't underlined until the pointer is over it.
+        view.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         view.setAccessibilityLabel("Message")
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return view
+    }
+
+    func makeNSView(context: Context) -> MessageTextView {
+        let view = Self.textView { MessageTextView(frame: .zero, textContainer: $0) }
+        view.delegate = context.coordinator
         return view
     }
 
@@ -262,8 +274,6 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             view.textContainer?.lineBreakMode = lineLimit == nil ? .byWordWrapping : .byTruncatingTail
             context.coordinator.maximumNumberOfLines = maxLines
         }
-        // Each run styles its own link, so a mention pill isn't underlined until the pointer is over it.
-        view.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         if textChanged {
             let attributed = NSMutableAttributedString(
                 attributedString: Self.attributed(
@@ -524,7 +534,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
     }
 }
 
-final class MessageTextView: NSTextView {
+class MessageTextView: NSTextView {
     var menuCommands: () -> [MessageMenuCommand] = { [] }
     /// UTF-16 length of the compact inline sender prefix ("Name  "), excluded when copying body text.
     var senderPrefixLength = 0
@@ -599,7 +609,10 @@ final class MessageTextView: NSTextView {
         }
     }
     var effectivelyCovered: Bool {
-        isCovered || (enclosingScrollView as? TimelineScrollView)?.isCovered == true
+        isCovered
+            // A table's own scroll view may be between.
+            || sequence(first: enclosingScrollView, next: { $0?.enclosingScrollView }).prefix { $0 != nil }
+                .contains { ($0 as? TimelineScrollView)?.isCovered == true }
     }
     func syncCoveredCursor() {
         if effectivelyCovered {

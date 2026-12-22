@@ -502,7 +502,7 @@ enum MatrixMapping {
         let html = htmlBody(formatted)
         if html?.localizedCaseInsensitiveContains("data-mx-spoiler") == true { return "[Spoiler hidden]" }
         let rendered = MessageBodyRenderer.shared.render(body: body, formattedBody: html)
-        let text = MessageBodyRenderer.named(rendered.runs) { names[$0] }.map(\.text).joined()
+        let text = MessageBodyRenderer.named(MessageTable.asLines(rendered.runs)) { names[$0] }.map(\.text).joined()
         return rendered.usedPlainTextFallback ? DesktopMessageNotification.stripMarkdown(text) : text
     }
 

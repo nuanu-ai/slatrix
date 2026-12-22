@@ -76,7 +76,7 @@
     {"id": "composer.up-to-edit", "what": "Press ↑ in an empty composer to edit your last message.", "mac": "done", "android": "n/a: phone keyboards have no arrow keys"},
 
     {"id": "message.rich-text", "what": "Formatted messages show bold, italic, code, lists, quotes, links and spoilers.", "mac": "done", "android": "done"},
-    {"id": "message.tables", "what": "Tables show their columns, numbers lined up, and scroll sideways when they are wider than the message.", "mac": "missing", "android": "done"},
+    {"id": "message.tables", "what": "Tables show their columns, numbers lined up, and scroll sideways when they are wider than the message.", "mac": "done", "android": "done"},
     {"id": "message.large-emoji", "what": "A message of nothing but emoji shows them large.", "mac": "done", "android": "done"},
     {"id": "message.mention-pills", "what": "Mentions show as names in pills, with yours highlighted.", "mac": "done", "android": "done"},
     {"id": "message.matrix-links", "what": "Links to Matrix rooms, messages and people open in the app.", "mac": "done", "android": "done"},
