@@ -142,6 +142,46 @@ struct TimelineScrollPolicyTests {
             ) == nil)
     }
 
+    @Test(
+        "A trip within a screen eases the whole way, a longer one only its last stretch, from the side it came from",
+        arguments: [
+            (CGFloat(4_800), CGFloat(5_400), CGFloat(600)), (5_400, 5_350, -50), (5_400, 5_400, 0),
+            (4_799, 5_400, 160), (46_000, 200, -160),
+        ])
+    func glides(from: CGFloat, to: CGFloat, eased: CGFloat) {
+        #expect(Policy.glide(from: from, to: to, viewportHeight: 600) == eased)
+    }
+
+    @Test("In a pane shorter than the last stretch, a long trip never eases over more than a screen")
+    func glidesInShortPane() {
+        #expect(Policy.glide(from: 0, to: 5_000, viewportHeight: 100) == 100)
+    }
+
+    // capability: conversation.jump-to-message
+    @Test(
+        "A jump to a message wholly in view moves nothing; one cut off at an edge or out of view is centred",
+        arguments: [
+            // Against the header, and against the composer.
+            (Policy.RowFrame(id: "row", top: 1_000, height: 50), Policy.Position?.none),
+            (.init(id: "row", top: 1_550, height: 50), nil),
+            (.init(id: "row", top: 999, height: 50), .centered(rowID: "row")),
+            (.init(id: "row", top: 1_551, height: 50), .centered(rowID: "row")),
+            (.init(id: "row", top: 4_000, height: 50), .centered(rowID: "row")),
+            (.init(id: "row", top: 900, height: 900), .centered(rowID: "row")),
+        ])
+    func jumpLanding(row: Policy.RowFrame, position: Policy.Position?) {
+        let viewport = Viewport(top: 1_000, height: 600, contentHeight: 6_000)
+        #expect(Policy.landing(on: row, in: viewport) == position)
+    }
+
+    @Test("A linked message taller than the screen shows its start, not its middle")
+    func tallMessageShowsStart() {
+        let top = Policy.top(for: .centered(rowID: "tall"), contentHeight: 6_000, viewportHeight: 600) { _ in
+            Policy.RowFrame(id: "tall", top: 2_000, height: 1_000)
+        }
+        #expect(top == 2_000)
+    }
+
     // capability: conversation.unread-line
     @Test("A conversation resumed from its cache opens at its unread line, wherever the reader left off")
     func liveOpensAtUnread() {

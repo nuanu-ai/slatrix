@@ -191,6 +191,36 @@ struct TimelineHostedTests {
                 return true
             }
         }
+        /// How far below its place the screen shows each row right now, mid-animation too, and what is wrong with the
+        /// rows it shows: one not as tall as its content, a gap or an overlap between two, or a blank strip.
+        func drawn() -> (lag: CGFloat, faults: [String]) {
+            CATransaction.flush()
+            guard let clip = scrollView?.contentView, let pane = clip.layer?.presentation(),
+                let table = clip.documentView as? NSTableView
+            else { return (0, ["no layers"]) }
+            // What the reader sees: the pane between the header and the composer.
+            let window = CGRect(
+                x: pane.bounds.minX, y: pane.bounds.minY + TimelineHostedTests.insets.top, width: pane.bounds.width,
+                height: pane.bounds.height - TimelineHostedTests.insets.top - TimelineHostedTests.insets.bottom)
+            let rows = Self.views(in: table).compactMap { $0 as? TimelineCell }.compactMap {
+                cell -> (cell: TimelineCell, frame: CGRect)? in
+                guard let layer = cell.layer?.presentation() else { return nil }
+                return (cell, layer.convert(layer.bounds, to: pane))
+            }.filter { $0.frame.intersects(window) }.sorted { $0.frame.minY < $1.frame.minY }
+            var faults: [String] = []
+            var end = window.minY
+            for (cell, frame) in rows {
+                let id = cell.entry?.id ?? "-"
+                if frame.minY > end + 1 { faults.append("gap of \(frame.minY - end) over \(id)") }
+                if frame.minY < end - 1, end > window.minY { faults.append("\(id) overlaps by \(end - frame.minY)") }
+                if case .message = cell.entry?.kind, ceil(cell.height(width: frame.width)) != frame.height {
+                    faults.append("\(id) is \(frame.height) tall")
+                }
+                end = frame.maxY
+            }
+            if end < window.maxY - 1 { faults.append("blank under \(end) of \(window)") }
+            return (clip.bounds.minY - pane.bounds.minY, faults)
+        }
         var picture: NSImage? { Self.views(in: hosting).lazy.compactMap { ($0 as? MediaImageView)?.image }.first }
         var showsImage: Bool { Self.views(in: hosting).contains { ($0 as? NSImageView)?.image != nil } }
     }
@@ -1778,6 +1808,127 @@ struct TimelineHostedTests {
         harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-10")
         harness.layout()
         #expect(harness.top(of: "Message 10") != nil)
+    }
+
+    /// What the screen shows, frame by frame, from now until the rows are drawn in their places.
+    private func framesUntilStill(_ harness: Harness) async -> [(lag: CGFloat, faults: [String])] {
+        var frames: [(lag: CGFloat, faults: [String])] = []
+        _ = await eventually {
+            harness.layout()
+            frames.append(harness.drawn())
+            return frames.last?.lag == 0
+        }
+        return frames
+    }
+
+    /// Scrolls to the oldest message and presses "Jump to recent".
+    private func jumpToRecent(_ harness: Harness, from top: CGFloat = 0) async throws {
+        harness.scroll(toTop: top)
+        try #require(await eventually { !accessible("Jump to recent", in: harness.hosting).isEmpty })
+        let pill = try #require(accessible("Jump to recent", in: harness.hosting).first)
+        try #require(pill.accessibilityPerformPress?() == true)
+    }
+
+    // capability: conversation.jump-to-newest
+    @Test("Jump to recent from far up shows the newest rows in place at once and eases only the last stretch")
+    func jumpToRecentEasesLastStretch() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = Harness(
+            messages: busyConversation(200, roomID: Self.room.id, tag: UUID().uuidString), width: 760, height: 700)
+        defer { harness.close() }
+        await settle(harness) { harness.rowCount > 200 }
+        try await jumpToRecent(harness)
+        // In place before anything is drawn, whatever the screen still eases through.
+        #expect(abs(harness.distanceFromBottom) < 1)
+        let first = harness.drawn()
+        let frames = [first] + (await framesUntilStill(harness))
+        #expect(frames.flatMap(\.faults).isEmpty, "\(frames.filter { !$0.faults.isEmpty }.prefix(3))")
+        #expect(frames.allSatisfy { (0...160).contains($0.lag) }, "\(frames.map(\.lag))")
+        #expect(zip(frames, frames.dropFirst()).allSatisfy { $0.lag >= $1.lag }, "\(frames.map(\.lag))")
+        #expect(first.lag > 0, "It eases")
+        #expect(abs(harness.distanceFromBottom) < 1)
+    }
+
+    @Test(
+        "A scroll during a jump takes over from what the screen shows, and the jump pulls no further",
+        arguments: ["trackpad", "wheel"])
+    func scrollTakesOverJump(input: String) async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = Harness(
+            messages: busyConversation(200, roomID: Self.room.id, tag: UUID().uuidString), width: 760, height: 700)
+        defer { harness.close() }
+        await settle(harness) { harness.rowCount > 200 }
+        // The jump holds at its first frame.
+        harness.clip.layer?.speed = 0
+        try await jumpToRecent(harness)
+        let lag = harness.drawn().lag
+        try #require(lag > 1)
+        let scrollView = try #require(harness.scrollView)
+        if input == "wheel" {
+            let event = try #require(
+                CGEvent(
+                    scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 0, wheel2: 0, wheel3: 0))
+            scrollView.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+        } else {
+            NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+        }
+        defer { NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scrollView) }
+        #expect(harness.drawn().lag == 0)
+        #expect(abs(harness.distanceFromBottom - lag) <= 1)
+    }
+
+    // capability: conversation.jump-to-message
+    @Test("Jumping to a message already in view only highlights it")
+    func jumpInViewMovesNothing() async throws {
+        let harness = Harness(messages: Self.messages(0..<80))
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 78") != nil }
+        harness.scroll(toTop: harness.clip.bounds.minY - 900)
+        let seen = (0..<80).filter { index in
+            harness.cell(showing: "Message-\(index)").map { cell in
+                let row = cell.convert(cell.bounds, to: nil)
+                return row.maxY <= harness.headerBottom && row.minY >= harness.composerTop
+            } ?? false
+        }
+        let id = "Message-\(try #require(seen.first))"
+        let top = harness.clip.bounds.minY
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: id)
+        await settle(harness) { Self.highlighted(id, in: harness) }
+        #expect(Self.highlighted(id, in: harness))
+        #expect(harness.clip.bounds.minY == top)
+        #expect(harness.drawn().lag == 0)
+    }
+
+    @Test("A jump to an older message lands on it at once and eases in from the newer side")
+    func jumpToOlderEasesIn() async throws {
+        // Lists, whose heights the guess for a row not yet measured gets wrong.
+        let messages = Self.messages(0..<200).map {
+            var message = $0
+            message.formattedBody = "<ul>\(String(repeating: "<li>A point</li>", count: 6))</ul>"
+            return message
+        }
+        let harness = Harness(messages: messages, width: 760, height: 700)
+        defer { harness.close() }
+        await settle(harness) { harness.rowCount > 200 }
+        // Only what is on screen can ease.
+        try #require(harness.drawn().lag == 0)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: messages[40].eventID)
+        harness.layout()
+        let first = harness.drawn()
+        func middle() -> CGFloat? {
+            harness.cell(showing: messages[40].eventID).map { $0.convert($0.bounds, to: nil).midY }
+        }
+        let landed = try #require(middle())
+        #expect(abs(landed - (harness.composerTop + harness.headerBottom) / 2) <= 1)
+        // The highlight lands mid-ease, and so changes a row while the screen is still on its way.
+        let frames = [first] + (await framesUntilStill(harness))
+        #expect(frames.flatMap(\.faults).isEmpty, "\(frames.filter { !$0.faults.isEmpty }.prefix(3))")
+        #expect(frames.allSatisfy { (-160...0).contains($0.lag) }, "\(frames.map(\.lag))")
+        #expect(first.lag < 0, "It eases")
+        await settle(harness) { Self.highlighted(messages[40].eventID, in: harness) }
+        #expect(abs(try #require(middle()) - landed) < 0.5)
     }
 
     /// The pane closed and opened again, as from the replies bar, or moved between the side and the overlay.

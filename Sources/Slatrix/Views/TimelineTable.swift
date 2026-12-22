@@ -215,6 +215,7 @@ struct TimelineTable: NSViewRepresentable {
     /// How far ahead of the reader rows are measured, in screens, and how long one pass between frames may take.
     private static let ahead: CGFloat = 2
     private static let prefetchSlice = Duration.milliseconds(4)
+    private static let glideKey = "slatrix.glide"
     private static let spareCells = 20
     private static let recycledCells = 40
     private static var recycled: [TimelineCell] = []
@@ -254,9 +255,6 @@ struct TimelineTable: NSViewRepresentable {
     private var applying = false
     /// The reader's finger is on the trackpad, or its momentum and bounce are still running.
     private var liveScrolling = false
-    /// An animated "Jump to recent" scroll is in flight; mid-flight bounds changes must not settle and cancel it.
-    private var scrollToBottomToken: Int?
-    private var nextScrollToBottomToken = 0
     /// The host window is in a live resize drag.
     private var isLiveResizing = false
     /// Whether the reader moved the view since the table last put it somewhere.
@@ -305,7 +303,7 @@ struct TimelineTable: NSViewRepresentable {
         scrollView.onTile = { [weak self] in self?.viewportResized() }
         scrollView.onPointer = { [weak self] point in self?.pointerMoved(point) }
         scrollView.onLiveResize = { [weak self] active in self?.liveResizeChanged(active) }
-        scrollView.onUserScroll = { [weak self] in self?.scrollToBottomToken = nil }
+        scrollView.onUserScroll = { [weak self] in self?.stopGliding() }
         return scrollView
     }
 
@@ -331,7 +329,10 @@ struct TimelineTable: NSViewRepresentable {
             // Reported from inside the row's layout, perhaps under a pointer that has stopped moving.
             DispatchQueue.main.async { [weak self] in self?.placeTooltip() }
         }
-        configuration.scroller.bottom = { [weak self] in self?.scrollToBottom(animated: true) }
+        configuration.scroller.bottom = { [weak self] in
+            self?.glide(to: .bottom)
+            self?.afterScroll()
+        }
         configuration.scroller.anchor = { [weak self] in self?.screenAnchor() }
         // A jump that landed and went changes nothing; a new one goes again.
         if previous?.focusedEventID != configuration.focusedEventID
@@ -629,21 +630,24 @@ struct TimelineTable: NSViewRepresentable {
     /// where it is. Rows near the screen are measured ahead, between frames while idle.
     private func settle(keeping position: Policy.Position?) {
         defer { prefetchSoon() }
-        while true {
-            let shown = table.rows(in: scrollView.contentView.bounds)
-            let pending = IndexSet(
-                (Range(shown) ?? 0..<0).filter {
-                    let id = rows[$0].id
-                    return rows[$0].kind != .spacer && rows[$0].kind != .end
-                        && (known[id] == nil || knownWidth[id] != width)
-                })
-            guard !pending.isEmpty else { return }
-            let anchor = position ?? self.position(excluding: pending)
-            Performance.measure(.rowsMeasure, ["rows": pending.count]) { for row in pending { prepare(row) } }
-            noteHeights(pending)
-            updateSpacer()
-            scroll(to: anchor)
-        }
+        while measurePending(in: scrollView.contentView.bounds, keeping: position) {}
+    }
+
+    /// Measures the estimated or stale-width rows in `rect`. Returns false when there were none.
+    private func measurePending(in rect: NSRect, keeping position: Policy.Position?) -> Bool {
+        let pending = IndexSet(
+            (Range(table.rows(in: rect)) ?? 0..<0).filter {
+                let id = rows[$0].id
+                return rows[$0].kind != .spacer && rows[$0].kind != .end
+                    && (known[id] == nil || knownWidth[id] != width)
+            })
+        guard !pending.isEmpty else { return false }
+        let anchor = position ?? self.position(excluding: pending)
+        Performance.measure(.rowsMeasure, ["rows": pending.count]) { for row in pending { prepare(row) } }
+        noteHeights(pending)
+        updateSpacer()
+        scroll(to: anchor)
+        return true
     }
 
     private func prefetchSoon() {
@@ -827,9 +831,11 @@ struct TimelineTable: NSViewRepresentable {
         return rows[..<row].last { $0.anchorEventID != nil }?.anchorEventID ?? rows[row].anchorEventID
     }
 
-    private func position(excluding excluded: IndexSet = [], standIns: Bool = true) -> Policy.Position {
+    private func position(
+        excluding excluded: IndexSet = [], standIns: Bool = true, live: Bool? = nil
+    ) -> Policy.Position {
         Policy.position(
-            of: viewport, live: configuration?.live ?? true,
+            of: viewport, live: live ?? configuration?.live ?? true,
             visibleRows: visibleRows(excluding: excluded).prefix(standIns ? .max : 1).compactMap { frame(rows[$0].id) })
     }
 
@@ -1057,59 +1063,68 @@ struct TimelineTable: NSViewRepresentable {
         scrollView.reflectScrolledClipView(clip)
     }
 
-    /// Measures any unmeasured or stale-width rows in the trailing viewport at the bottom before animated scrolling so
-    /// the destination origin lands cleanly even right after a window resize.
-    private func prepareBottomWindow() {
-        guard width > 0, viewportHeight > 0, !rows.isEmpty else { return }
-        var covered: CGFloat = 0
-        var changed = IndexSet()
-        for row in rows.indices.reversed() {
-            switch rows[row].kind {
-            case .spacer: continue
-            case .end:
-                covered += tableView(table, heightOfRow: row)
-                continue
-            default: break
-            }
-            let id = rows[row].id
-            if known[id] == nil || knownWidth[id] != width {
-                if prepare(row) { changed.insert(row) }
-            }
-            covered += known[id] ?? tableView(table, heightOfRow: row)
-            if covered >= viewportHeight { break }
+    /// The view is where it belongs and what the screen shows is still easing into it.
+    private var gliding: Bool { table.easing != 0 }
+    private var glides = 0
+
+    /// Goes to `position` at once and eases the screen into it. Only the drawing lags: bounds and rows are final from
+    /// the first frame, so a change landing meanwhile still finds the reader's place.
+    private func glide(to position: Policy.Position) {
+        clearHover()
+        applying = true
+        stopGliding()
+        let start = self.position(live: false)
+        scroll(to: position)
+        settle(keeping: position)
+        if opened, Motion.jumpDuration > 0 {
+            // The rows it passes are measured first, which can change how far the start was.
+            repeat {
+                let viewport = viewport
+                let from = Policy.top(
+                    for: start, contentHeight: viewport.contentHeight, viewportHeight: viewport.height, frame: frame)
+                table.easing = Policy.glide(
+                    from: from ?? viewport.top, to: viewport.top, viewportHeight: viewport.height)
+            } while measurePending(in: table.visibleRect, keeping: position)
+            ease()
         }
-        if !changed.isEmpty {
-            noteHeights(changed)
-            table.tile()
-        }
+        applying = false
     }
 
-    private func scrollToBottom(animated: Bool) {
-        prepareBottomWindow()
-        let viewport = viewport
-        let top = max(0, viewport.contentHeight - viewport.height) - insets.top
-        let token: Int?
-        if animated {
-            nextScrollToBottomToken += 1
-            token = nextScrollToBottomToken
-            scrollToBottomToken = token
-        } else {
-            scrollToBottomToken = nil
-            token = nil
+    private func ease() {
+        guard abs(table.easing) >= 1, let layer = scrollView.contentView.layer else {
+            table.easing = 0
+            return
         }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = animated ? 0.15 : 0
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            scrollView.contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: top))
-        } completionHandler: { [weak self] in
+        let animation = CABasicAnimation(keyPath: "bounds.origin.y")
+        animation.isAdditive = true
+        animation.fromValue = -table.easing
+        animation.toValue = 0
+        animation.duration = Motion.jumpDuration
+        animation.timingFunction = Motion.curve
+        glides += 1
+        let glide = glides
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                let finished = token == nil || self.scrollToBottomToken == token
-                if self.scrollToBottomToken == token { self.scrollToBottomToken = nil }
-                self.scrollView.reflectScrolledClipView(self.scrollView.contentView)
-                if finished, self.opened { self.preservingPosition(keeping: .bottom) {} }
+                // A newer jump may be easing in its place.
+                guard let self, self.glides == glide else { return }
+                self.table.easing = 0
+                self.updateHover()
             }
         }
+        layer.add(animation, forKey: Self.glideKey)
+        CATransaction.commit()
+    }
+
+    /// The reader takes over: the view stays where the screen shows it.
+    private func stopGliding() {
+        let clip = scrollView.contentView
+        guard gliding, let layer = clip.layer else { return }
+        let shown = layer.presentation()?.bounds.minY ?? clip.bounds.minY
+        layer.removeAnimation(forKey: Self.glideKey)
+        table.easing = 0
+        clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: shown))
+        scrollView.reflectScrolledClipView(clip)
     }
 
     /// Conversations start at their composer: a spacer above short content keeps the newest message at the bottom.
@@ -1165,7 +1180,7 @@ struct TimelineTable: NSViewRepresentable {
 
     @objc private func liveScrollStarted() {
         liveScrolling = true
-        scrollToBottomToken = nil
+        stopGliding()
         clearHover()
     }
 
@@ -1189,9 +1204,7 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     @objc private func boundsChanged() {
-        guard !applying, scrollToBottomToken == nil, visible.size == NSSize(width: width, height: viewportHeight) else {
-            return
-        }
+        guard !applying, visible.size == NSSize(width: width, height: viewportHeight) else { return }
         // The reader moved: a linked message that has not loaded yet no longer takes over the view.
         pendingFocus = nil
         scrolledByReader = true
@@ -1212,14 +1225,13 @@ struct TimelineTable: NSViewRepresentable {
         closeGap()
         if let pendingFocus, let row = rows.first(where: { $0.anchorEventID == pendingFocus }) {
             landed()
-            scrolledByReader = false
-            applying = true
-            scroll(to: .centered(rowID: row.id))
-            settle(keeping: .centered(rowID: row.id))
-            applying = false
+            if let frame = frame(row.id), let position = Policy.landing(on: frame, in: viewport) {
+                scrolledByReader = false
+                glide(to: position)
+            }
             if !configuration.context.isThread { Performance.finishOnScreen(.roomOpen, ["rows": rows.count]) }
         }
-        if !liveScrolling && !isLiveResizing { updateHover() }
+        updateHover()
         let viewport = viewport
         let flags = (
             viewport.isAtBottom,
@@ -1407,6 +1419,9 @@ struct TimelineTable: NSViewRepresentable {
 
     // MARK: Hover
 
+    /// Rows pass under a pointer that isn't pointing at any of them.
+    private var movingRows: Bool { liveScrolling || isLiveResizing || gliding }
+
     private func clearHover() {
         pointer = nil
         tooltip.hide()
@@ -1422,7 +1437,7 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     private func pointerMoved(_ point: NSPoint?) {
-        if liveScrolling || isLiveResizing {
+        if movingRows {
             clearHover()
             return
         }
@@ -1448,7 +1463,7 @@ struct TimelineTable: NSViewRepresentable {
 
     /// Follows the pointer as rows move under it, and the hovered row as it changes.
     private func updateHover() {
-        guard let window = scrollView.window else { return }
+        guard let window = scrollView.window, !movingRows else { return }
         let point = window.mouseLocationOutsideOfEventStream
         let inside = scrollView.bounds.contains(scrollView.convert(point, from: nil))
         pointerMoved(inside ? point : nil)
@@ -1582,7 +1597,7 @@ final class TimelineScrollView: NSScrollView {
     var onTile: (() -> Void)?
     var onPointer: ((NSPoint?) -> Void)?
     var onLiveResize: ((Bool) -> Void)?
-    /// Fired on direct wheel input so discrete scroll wheels cancel an in-flight animated jump to recent.
+    /// Fired on direct wheel input, so a discrete scroll wheel takes over from a jump still easing in.
     var onUserScroll: (() -> Void)?
     private weak var observedWindow: NSWindow?
     /// True while a modal, drawer, or covering pane sits above this timeline.
@@ -1685,6 +1700,14 @@ final class TimelineToolbarView: NSHostingView<HoveredMessageToolbar?> {
 final class TimelineTableView: NSTableView {
     // Rows are messages, not selectable records; text inside them stays selectable.
     override var acceptsFirstResponder: Bool { false }
+
+    /// How far the screen still has to ease to where the view is. The table keeps only the rows in its visible part, and
+    /// until the ease ends that is also what the screen passes on the way.
+    var easing: CGFloat = 0
+    override var visibleRect: NSRect {
+        let visible = super.visibleRect
+        return easing == 0 ? visible : visible.union(visible.offsetBy(dx: 0, dy: -easing))
+    }
 }
 
 /// A row's cell. It answers for the row's context menu and VoiceOver actions, as SwiftUI's own modifiers would, without

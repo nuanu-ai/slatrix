@@ -121,6 +121,7 @@ Motion stays quiet and respects macOS Reduce Motion. Every token in `Motion` use
 - `Motion.overlay` (`120 ms` exponential ease-out): popovers, menus, toasts, hover toolbar entry, `ThreadRepliesBar` hover crossfade, `CodeBlockView` Copy feedback, composer focus lift, and floating jump pill (`6 pt` offset).
 - `Motion.content` (`120 ms` exponential ease-out): late-arriving images fading over placeholders, typing indicator updates, and composer height changes when edit, formatting, or attachment strips toggle.
 - `Motion.pane` (`150 ms` exponential ease-out): sidebar and side pane open/close transitions.
+- `Motion.jumpDuration` (`150 ms`, the same curve): Jump to recent and jumps to a message. The timeline is at its new place from the first frame and only the drawing eases in: all the way from within a screen, the last `160 pt` from farther. A message already in full view stays where it is and only lights up. One taller than the screen shows from its start.
 - `Motion.highlight` (`1 s` exponential ease-out): jump-to-message highlight fading out after landing.
 - Live typing in `ChannelHeader` renders through `ShimmerText` (a quiet breathing accent dot with a sweeping gradient mask), falling back to static text under Reduce Motion.
 

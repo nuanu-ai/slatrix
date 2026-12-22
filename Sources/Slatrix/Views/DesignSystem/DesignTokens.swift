@@ -185,7 +185,9 @@ enum Motion {
     }
     /// `overlay`'s length, for AppKit views; zero under Reduce Motion.
     static var overlayDuration: TimeInterval { reduced ? 0 : 0.12 }
-    /// Photos fading in over initials, scroll-to.
+    /// The timeline easing into the place it jumped to; zero under Reduce Motion.
+    static var jumpDuration: TimeInterval { reduced ? 0 : 0.15 }
+    /// Photos fading in over initials.
     static var content: Animation? { reduced ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.12) }
     /// A picture that was waited on since `start`: a late one fades in, a quick one is simply there.
     static func arrival(since start: ContinuousClock.Instant) -> Animation? {
