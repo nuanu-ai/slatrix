@@ -1,5 +1,9 @@
 package ai.nuanu.slatrix.core
 
+import org.junit.Assert.assertTrue
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -128,7 +132,7 @@ class MatrixThreadFeedTest {
     // capability: threads.feed
     @Test fun privateReceiptsSameMillisecondRepliesAndUnresolvableReceiptsRespectExactServerOrder() = runTest {
         val design = FeedRoom("!design:example.org", listOf(
-            // Joined only through a private thread receipt on `$priv-r1`.
+            // Read further privately than publicly.
             thread(root = event("\$priv", "@sam:example.org", 1u, "Private receipt thread"),
                 latest = event("\$priv-r1", "@mira:example.org", 50u, "Read privately")),
             // Thread receipt points to `$same-1` at t=50, while a newer reply `$same-2` arrived in the same millisecond.
@@ -138,9 +142,9 @@ class MatrixThreadFeedTest {
             thread(root = event("\$uncached", "@alex:example.org", 3u, "Uncached receipt test"),
                 latest = event("\$u1", "@sam:example.org", 50u, "Still unread")),
         ),
-            receipts = mapOf("\$same" to UserReceipt("\$same-1", Receipt(50u))),
+            receipts = mapOf("\$same" to UserReceipt("\$same-1", Receipt(50u)), "\$priv" to UserReceipt("\$priv-r0", Receipt(40u))),
             privateReceipts = mapOf("\$priv" to UserReceipt("\$priv-r1", Receipt(50u))),
-            eventTimestamps = mapOf("\$same-1" to 50u, "\$priv-r1" to 50u),
+            eventTimestamps = mapOf("\$same-1" to 50u, "\$priv-r0" to 40u, "\$priv-r1" to 50u),
         )
         design.unthreadedReceipt = UserReceipt("\$missing-event", Receipt(9_999u))
         val client = object : Client(NoHandle) {
@@ -231,6 +235,53 @@ class MatrixThreadFeedTest {
         offline = false
         feed.refresh()
         assertEquals(listOf("\$started"), feed.within { it.items.isNotEmpty() }.items.map { it.rootId })
+    }
+
+    // capability: threads.feed
+    @Test fun roomsThatFailedAreAskedAgainAFewAtATime() = runTest {
+        var offline = true
+        var asked = 0
+        val answer = CompletableDeferred<Unit>()
+        val rooms = (1..40).map { n ->
+            slowRoom("!room$n:example.org", listOf(thread(root = event("\$root$n", "@alex:example.org", 1u, "Ship it?"),
+                latest = event("\$reply$n", "@sam:example.org", n.toULong(), "Yes")))) {
+                check(!offline) { "Offline" }
+                asked++
+                answer.await()
+            }
+        }
+        val client = object : Client(NoHandle) {
+            override fun getRoom(roomId: String): Room? = rooms.firstOrNull { it.roomId == roomId }
+        }
+        val feed = MatrixThreadFeed(backgroundScope, client, "@alex:example.org",
+            rooms.map { RoomSummary(it.roomId, "room", false, "", UnreadBadge.None, "R", 0) }, work = StandardTestDispatcher(testScheduler))
+        feed.state.first { !it.loading }
+
+        offline = false
+        feed.refresh()
+        runCurrent()
+        assertTrue("$asked of 40 at once", asked in 1..<40)
+        answer.complete(Unit)
+        assertEquals(40, feed.state.first { it.items.size == 40 }.items.size)
+    }
+
+    // capability: threads.feed
+    @Test fun aReceiptWhoseMessageNeverComesHoldsBackNeitherTheFeedNorItsRoom() = runTest {
+        val design = object : FeedRoom("!design:example.org", listOf(
+            thread(root = event("\$started", "@alex:example.org", 1u, "Shall we ship?"),
+                latest = event("\$answer", "@sam:example.org", 50u, "Yes, Friday"))),
+            receipts = mapOf("\$started" to UserReceipt("\$gone", Receipt(40u)))) {
+            override suspend fun loadOrFetchEvent(eventId: String): TimelineEvent = awaitCancellation()
+        }
+        val client = object : Client(NoHandle) { override fun getRoom(roomId: String): Room = design }
+        val feed = MatrixThreadFeed(backgroundScope, client, "@alex:example.org",
+            listOf(RoomSummary(design.roomId, "design", false, "", UnreadBadge.None, "D", 0)),
+            work = StandardTestDispatcher(testScheduler))
+
+        withTimeout(60_000) {
+            feed.state.first { !it.loading }
+            assertEquals(listOf("\$started"), feed.state.first { it.items.isNotEmpty() }.items.map { it.rootId })
+        }
     }
 
     private suspend fun MatrixThreadFeed.within(ready: (ThreadFeedState) -> Boolean) =
