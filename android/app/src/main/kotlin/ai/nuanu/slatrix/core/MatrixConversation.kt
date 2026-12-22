@@ -295,10 +295,11 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     @Volatile private var holdsRoot = false
     private val lifetime = SupervisorJob(scope.coroutineContext[Job])
-    private val operations = CoroutineScope(work.limitedParallelism(1) + lifetime)
-    /** Thread replies waiting to be copied to the channel: they outlast the thread, and end with the session's [scope]. */
-    private val copies = SupervisorJob(scope.coroutineContext[Job])
-    private val copying = CoroutineScope(work + copies)
+    private val serial = work.limitedParallelism(1)
+    private val operations = CoroutineScope(serial + lifetime)
+    /** Picked files and thread replies' copies to the channel still going out: they outlast the conversation, and end with the session's [scope]. */
+    private val outgoing = SupervisorJob(scope.coroutineContext[Job])
+    private val sending = CoroutineScope(serial + outgoing)
     private val ownUserId = room.ownUserId()
     private val mutableState = MutableStateFlow(
         opening(this.root, openedWith = openedWith, cachedRows = cachedRows, ownUserId = ownUserId, listedRoot = listedRoot)
@@ -586,9 +587,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             stopped = true
             ready.completeExceptionally(CancellationException())
             updates.close()
-            // A reply waiting for its copy keeps the thread's timeline and room open until the copy goes.
-            copies.complete()
-            copies.invokeOnCompletion { shown?.close(); pending?.close(); room.close() }
+            // Files still being prepared and a reply waiting for its copy keep the timeline and room open until they go.
+            outgoing.complete()
+            outgoing.invokeOnCompletion { shown?.close(); pending?.close(); room.close() }
         }
     }
 
@@ -977,7 +978,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * replies that stay in the replied-to event's thread, so the copy goes out directly.
      */
     private fun copyToChannel(message: ComposerMessage, echo: SentEcho) {
-        copying.launch {
+        sending.launch {
             try {
                 val reply = echo.sent.await() ?: return@launch
                 room.sendRaw("m.room.message", ChannelCopy.content(message, reply))
@@ -1038,9 +1039,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         }
     }
 
-    /** Prepares and sends each in turn, so they arrive in the order picked; the copies go once uploaded. */
+    /** Prepares and sends each in turn, so they arrive in the order picked, even once the conversation has closed. */
     fun sendAttachments(attachments: List<suspend () -> OutgoingAttachment>) {
-        operations.launch {
+        sending.launch {
             for (prepare in attachments) {
                 val sent = quietly {
                     val attachment = prepare()
@@ -1070,6 +1071,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         java.io.File(attachment.path).parentFile?.deleteRecursively()
                     }
                 }
+                if (!lifetime.isActive) continue
                 if (sent == null) announce("Couldn’t send this file.") else showSend()
             }
         }

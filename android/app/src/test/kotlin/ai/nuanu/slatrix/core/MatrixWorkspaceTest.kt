@@ -296,6 +296,33 @@ class MatrixWorkspaceTest {
         }
     }
 
+    // capability: composer.attachments
+    @Test fun filesStillBeingPreparedGoOutThoughTheirConversationClosed() = runTest {
+        val client = WorkspaceClient()
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+        val alpha = workspaceRoom("!alpha:example.org", "Alpha")
+        workspace.open(alpha)
+        runCurrent()
+        val copied = CompletableDeferred<Unit>()
+        requireNotNull(workspace.selected.value?.conversation).sendAttachments(listOf(
+            { copied.await(); OutgoingAttachment("/cache/1/clip.mov", "clip.mov", "application/octet-stream", 1, null, null) },
+            { OutgoingAttachment("/cache/2/notes.pdf", "notes.pdf", "application/pdf", 1, null, null) },
+        ))
+        runCurrent()
+
+        // Something new arrived while the reader was away, so the kept conversation closes for a fresh one.
+        workspace.back()
+        workspace.open(alpha.copy(unread = UnreadBadge.Bold))
+        runCurrent()
+        copied.complete(Unit)
+        runCurrent()
+
+        assertEquals("/cache/1/clip.mov", client.files.tryReceive().getOrNull())
+        assertEquals("/cache/2/notes.pdf", client.files.tryReceive().getOrNull())
+        workspace.close()
+        assertTrue("The closed conversation lets go of its room once its files are queued", client.handles.all { it.uniffiIsDestroyed })
+    }
+
     // capability: conversation.jump-to-message
     // capability: activity.open-item
     @Test fun aJumpOpensTheChannelAtTheMessageAndAThreadReplyAtItsRoot() = runTest {
@@ -751,6 +778,8 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
     fun queue(update: RoomSendQueueUpdate) = queueListeners.forEach { it.onUpdate(update) }
     /** The content of events sent straight to a room, past its send queue. */
     val raw = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    /** The files handed to a room's send queue. */
+    val files = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     override suspend fun getRecentEmojis(): List<RecentEmoji> = emptyList()
     override fun getRoom(roomId: String): Room = object : Room(NoHandle) {
         override fun id(): String = roomId
@@ -773,6 +802,11 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
                     }
                 override suspend fun send(msg: RoomMessageEventContentWithoutRelation): SendHandle = object : SendHandle(NoHandle) {
                     override fun transactionId(): String = "txn"
+                }
+                override fun sendAttachment(params: UploadParameters, attachment: AttachmentKind): SendAttachmentJoinHandle {
+                    check(!uniffiIsDestroyed) { "Timeline object has already been destroyed" }
+                    files.trySend((params.source as UploadSource.File).filename)
+                    return object : SendAttachmentJoinHandle(NoHandle) { override suspend fun join() = Unit }
                 }
             } }
         }
