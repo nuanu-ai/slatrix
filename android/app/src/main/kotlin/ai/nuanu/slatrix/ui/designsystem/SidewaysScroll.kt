@@ -39,6 +39,7 @@ fun Modifier.scrollsSideways(): Modifier {
     val state = rememberScrollState()
     val fling = ScrollableDefaults.flingBehavior()
     val scope = rememberCoroutineScope()
+    val shade = SlatrixTheme.colors.textPrimary.copy(alpha = UiMetrics.EdgeShade)
     // The way the finger moves to see more.
     val onward = if (LocalLayoutDirection.current == LayoutDirection.Rtl) 1f else -1f
     return graphicsLayer {
@@ -46,8 +47,8 @@ fun Modifier.scrollsSideways(): Modifier {
     }.drawWithContent {
         drawContent()
         val reach = UiMetrics.EdgeFade.toPx()
-        fade(left = onward > 0, shown = 1f - (state.maxValue - state.value) / reach)
-        fade(left = onward < 0, shown = 1f - state.value / reach)
+        fade(shade, left = onward > 0, shown = 1f - (state.maxValue - state.value) / reach)
+        fade(shade, left = onward < 0, shown = 1f - state.value / reach)
     }.pointerInput(state, onward) {
         var flinging: Job? = null
         awaitEachGesture {
@@ -75,16 +76,15 @@ fun Modifier.scrollsSideways(): Modifier {
     }.horizontalScroll(state, enabled = false)
 }
 
-/** Fades one side of the content out, all the way while [shown] is 0 and not at all from 1. */
-private fun ContentDrawScope.fade(left: Boolean, shown: Float) {
+/** Fades one side of the content out into a [shade], all the way while [shown] is 0 and not at all from 1. */
+private fun ContentDrawScope.fade(shade: Color, left: Boolean, shown: Float) {
     if (shown >= 1f) return
     val reach = UiMetrics.EdgeFade.toPx()
     val edge = if (left) 0f else size.width
     val inside = if (left) reach else size.width - reach
-    drawRect(
-        Brush.horizontalGradient(0f to Color.Black, 1f to Color.Black.copy(alpha = shown.coerceAtLeast(0f)), startX = inside, endX = edge),
-        topLeft = Offset(if (left) 0f else inside, 0f),
-        size = Size(reach, size.height),
-        blendMode = BlendMode.DstIn,
-    )
+    val hidden = 1f - shown.coerceAtLeast(0f)
+    fun side(from: Color, to: Color, blendMode: BlendMode) = drawRect(Brush.horizontalGradient(0f to from, 1f to to, startX = inside, endX = edge),
+        Offset(if (left) 0f else inside, 0f), Size(reach, size.height), blendMode = blendMode)
+    side(Color.Black, Color.Black.copy(alpha = 1f - hidden), BlendMode.DstIn)
+    side(shade.copy(alpha = 0f), shade.copy(alpha = shade.alpha * hidden), BlendMode.SrcOver)
 }

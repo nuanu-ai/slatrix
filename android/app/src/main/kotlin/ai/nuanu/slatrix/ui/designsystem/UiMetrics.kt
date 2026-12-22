@@ -159,10 +159,14 @@ object UiMetrics {
     val TableCellVertical = 6.dp
     /** The widest a table's column gets before its text wraps. */
     val TableColumnMax = 240.dp
+    /** The narrowest a column of text gets to fit its table in the message, unless its text is shorter or a word longer. */
+    val TableColumnMin = 120.dp
     /** The longest a line of code runs before it wraps, short of what a text layout can measure. */
     val CodeLineMax = 2_000.dp
     /** How far content that scrolls sideways fades at the edge that hides more of it. */
     val EdgeFade = 24.dp
+    /** How strongly that edge is shaded, for a cut that falls where there is nothing to fade. */
+    const val EdgeShade = 0.16f
 }
 
 /** Defers reading [PaddingValues] until layout so animated bars never recompose the content behind them. */

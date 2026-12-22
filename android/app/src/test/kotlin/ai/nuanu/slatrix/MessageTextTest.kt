@@ -14,6 +14,7 @@ import android.app.Application
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
@@ -77,6 +78,19 @@ class MessageTextTest {
         assertNotNull("At its start the table leaves the swipe to the row", quoted)
     }
 
+    // capability: message.tables
+    @Test fun aTableWrapsItsTextToFitBeforeItScrolls() {
+        show("words", "<table><tr><th>Question</th><th>Answer</th></tr><tr><td>When</td>" +
+            "<td>On Monday after lunch, if the regression run is done by then and nobody finds a blocker</td></tr></table>")
+        val scroll = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange)).fetchSemanticsNode()
+        assertEquals("All of it fits", 0f, scroll.config[SemanticsProperties.HorizontalScrollAxisRange].maxValue())
+        val answer = layout("On Monday")
+        for (line in 1 until answer.lineCount) {
+            assertTrue("Between words", answer.layoutInput.text[answer.getLineEnd(line - 1) - 1].isWhitespace())
+        }
+        assertEquals("A short column keeps its line", 1, layout("Question").lineCount)
+    }
+
     // capability: message.rich-text
     @Test fun aLongLineOfCodeScrollsInsteadOfWrapping() {
         show("code", "<pre><code>val answer = computeSomethingLong(42, \"text\").orElseThrow()\nreturn</code></pre>")
@@ -98,6 +112,7 @@ class MessageTextTest {
         show("name", "Ask <a href=\"https://matrix.to/#/@max:example.org\">Maximilian Featherstonehaugh (Infrastructure)</a> now")
         val layout = layout("Maximilian")
         val text = layout.layoutInput.text.text
+        assertTrue("The name takes more than a line", layout.getLineForOffset(text.indexOf("Maximilian")) < layout.getLineForOffset(text.indexOf(")")))
         for (line in 1 until layout.lineCount) {
             val end = layout.getLineEnd(line - 1)
             assertTrue("\"${text.substring(0, end)}|${text.substring(end)}\" breaks inside a word", text[end - 1].isWhitespace())
