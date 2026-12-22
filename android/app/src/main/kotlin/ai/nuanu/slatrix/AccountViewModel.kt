@@ -63,7 +63,7 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
                         client = next
                         hold = next?.let(account::hold)
                         if (next != null) {
-                            val written = WrittenThreads.stored(application, "written-threads", state.userId)
+                            val written = WrittenThreads.stored(application, WrittenThreads.WRITTEN, state.userId)
                             val drafts = CarriedDrafts(WrittenThreads.stored(application, CarriedDrafts.THREADS, state.userId), account::claimDraft)
                             mutableWorkspace.value = MatrixWorkspace(scope, next, written = written, drafts = drafts)
                             mutableThreads.value = MatrixWorkspace(scope, next, written = written, drafts = drafts)

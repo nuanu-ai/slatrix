@@ -69,7 +69,8 @@ class MatrixAccount(
     private val oauthConfiguration: OAuthConfiguration,
     /** What an account leaves on the device beside its store. */
     private val files: List<File> = emptyList(),
-    private val clearAlerts: suspend () -> Unit = {},
+    /** Clears what else shows or keeps its words: alerts, reminders, searches. */
+    private val clearTraces: suspend () -> Unit = {},
     private val onSignOut: suspend (Client) -> Unit = {},
     /** What an expired session's store holds once its workspace has closed. */
     private val readLeft: suspend (Client) -> Left = { Left(emptyList(), 0) },
@@ -322,7 +323,11 @@ class MatrixAccount(
                 val stores = if (signingOut) rootDirectory.listFiles().orEmpty() else emptyArray()
                 val cleared = signingOut && runCatching { store.clear() }.isSuccess
                 // Before anyone else can sign in, and before a server that may be slow to answer.
-                if (cleared) clearDevice()
+                if (cleared) {
+                    // A workspace saves as it closes.
+                    signedIn?.holds?.joinAll()
+                    clearDevice()
+                }
                 if (signingOut) synchronized(lock) {
                     if (owner == generation) mutableState.value = if (cleared) AccountState.SignedOut
                         else AccountState.Failed("Couldn’t sign out.", canRetryRestore = true)
@@ -340,8 +345,9 @@ class MatrixAccount(
 
     /** With no session saved, nothing of an account stays on the device. */
     private suspend fun clearDevice() {
+        // First, since a process that dies among the files mustn't leave a reminder to show a message.
+        quietly { clearTraces() }
         (rootDirectory.listFiles().orEmpty().toList() + files).forEach { it.deleteRecursively() }
-        quietly { clearAlerts() }
     }
 
     private fun runOperation(restoring: Boolean = false, block: suspend (Long) -> Unit) {

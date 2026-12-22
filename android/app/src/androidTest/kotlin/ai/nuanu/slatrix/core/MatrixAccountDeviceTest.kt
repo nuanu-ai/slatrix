@@ -18,6 +18,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -387,8 +388,9 @@ class MatrixAccountDeviceTest {
         val directories = mutableListOf<File>()
         var cleanedUp: Client? = null
         val releaseCleanup = CompletableDeferred<Unit>()
+        val cleared = CompletableDeferred<Unit>()
         val download = File(directory, "media/account-a/b/report.pdf").apply { parentFile!!.mkdirs(); writeText("decrypted") }
-        val account = MatrixAccount(scope, store, File(directory, "matrix"), oauthConfiguration, listOf(File(directory, "media")), onSignOut = {
+        val account = MatrixAccount(scope, store, File(directory, "matrix"), oauthConfiguration, listOf(File(directory, "media")), clearTraces = { cleared.complete(Unit) }, onSignOut = {
             check(!client.loggedOut)
             cleanedUp = it
             releaseCleanup.await()
@@ -401,8 +403,12 @@ class MatrixAccountDeviceTest {
         account.restore()
         withTimeout(5_000) { account.state.first { it is AccountState.Connected } }
 
+        val workspace = account.hold(client)
         account.signOut()
+        assertNull("A closing workspace saves first", withTimeoutOrNull(500) { cleared.await() })
+        workspace.complete()
         withTimeout(5_000) { account.state.first { it is AccountState.SignedOut } }
+        assertTrue(cleared.isCompleted)
         assertNull(store.load())
         assertFalse("Nothing waits for the server", directories.first().exists() || download.exists())
         discoverServer(account)
@@ -487,13 +493,15 @@ class MatrixAccountDeviceTest {
         val left = listOf("matrix/9de7b914/keys", "media/account-a/b/report.pdf")
             .map { File(directory, it).apply { parentFile!!.mkdirs(); writeText("left") } }
         var alerts = true
+        var filesLast = false
         val account = MatrixAccount(scope, store, File(directory, "matrix"), oauthConfiguration, listOf(File(directory, "media")),
-            clearAlerts = { alerts = false }) { _, _, _, _, _ -> error("No client") }
+            clearTraces = { alerts = false; filesLast = left.all { it.exists() } }) { _, _, _, _, _ -> error("No client") }
         account.restore()
         withTimeout(5_000) { scope.coroutineContext[Job]!!.children.toList().joinAll() }
         assertEquals(AccountState.SignedOut, account.state.value)
         assertEquals(emptyList<File>(), left.filter { it.exists() })
         assertFalse(alerts)
+        assertTrue("A reminder goes before files that take a while", filesLast)
     }
 
     // capability: auth.sign-in
