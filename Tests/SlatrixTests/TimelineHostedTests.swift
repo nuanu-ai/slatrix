@@ -301,6 +301,13 @@ struct TimelineHostedTests {
                     [$0.layer, $0.superview?.layer].contains { $0?.animationKeys()?.isEmpty == false }
                 }.compactMap { $0.entry?.id })
         }
+        /// The rows drawn over what they showed before, by ID.
+        var fading: Set<String> {
+            layout()
+            return Set(
+                Self.views(in: clip).compactMap { $0 as? TimelineCell }
+                    .filter { $0.layer?.animation(forKey: kCATransition) != nil }.compactMap { $0.entry?.id })
+        }
         var still: Bool { travels().values.allSatisfy { $0.lag == 0 && $0.opacity == 1 } }
         var picture: NSImage? { Self.views(in: hosting).lazy.compactMap { ($0 as? MediaImageView)?.image }.first }
         var showsImage: Bool { Self.views(in: hosting).contains { ($0 as? NSImageView)?.image != nil } }
@@ -2165,6 +2172,20 @@ struct TimelineHostedTests {
         #expect(first["Message-38"]?.lag == 0)
         #expect(first["Message-39"]?.lag == 0)
         #expect(first.values.allSatisfy { $0.opacity == 1 })
+        #expect(await finish(harness))
+    }
+
+    @Test("A deleted message's words are gone at once while the rows around it slide")
+    func deletionClearsTheWords() async throws {
+        var messages = Self.messages(0..<40)
+        messages[37].body += "\nOne more line"
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        harness.service.messages[36].body = "Edited"
+        harness.service.messages[37].isRedacted = true
+        harness.hold(at: 0)
+        #expect(harness.travels()["Message-36"]?.lag != 0)
+        #expect(harness.fading == ["Message-36"])
         #expect(await finish(harness))
     }
 

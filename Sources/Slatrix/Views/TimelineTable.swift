@@ -1875,12 +1875,13 @@ extension TimelineEntry {
         }
     }
 
-    /// Whether something besides what animates by itself, the reactions and the highlight, differs in a message's row.
+    /// Whether something besides what animates by itself, the reactions and the highlight, differs in a message's row. What
+    /// was deleted is gone at once, not drawn under the words that say so.
     fileprivate func crosses(to next: TimelineEntry) -> Bool {
         guard case .message(var old) = kind, case .message(let new) = next.kind else { return false }
         old.message.reactions = new.message.reactions
         old.highlighted = new.highlighted
-        return old != new
+        return old != new && old.message.isRedacted == new.message.isRedacted
     }
 
     /// The space at a conversation's ends has no place of its own.
