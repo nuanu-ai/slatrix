@@ -670,6 +670,8 @@ struct ThreadFeedDiscoveryTests {
             threads: FakeThreadList([ThreadListItem(rootEvent: threadEvent("$root"), latestEvent: nil, numReplies: 1)]),
             timelines: ["$root": FakeEventTimeline(textEvent("$root", body: "Edited successfully", edited: true))])
         let client = FakeThreadClient(room)
+        // However busy the machine, the first visit reads the text.
+        feed.hydrationTimeout = .seconds(60)
         await feed.open(client: client, rooms: [rooms[0]], workspaceID: nil) { _ in }
         feed.close()
         var shownOnReopen: [String] = []

@@ -78,10 +78,11 @@ struct SearchHostedTests {
             }
         }
 
-        /// The frames of the window's scroll views and fields, which a menu pushing content down would move.
-        func layout() -> [CGRect] {
+        /// The frames of the window's scroll views and fields, which a menu pushing content down would move. The `bar`
+        /// itself makes room for its clear button.
+        func layout(besides bar: NSTextField) -> [CGRect] {
             hosting.layoutSubtreeIfNeeded()
-            return Self.views(in: hosting).filter { $0 is NSScrollView || $0 is NSTextField }.map {
+            return Self.views(in: hosting).filter { $0 is NSScrollView || $0 is NSTextField && $0 !== bar }.map {
                 $0.convert($0.bounds, to: nil)
             }
         }
@@ -126,12 +127,12 @@ struct SearchHostedTests {
         let harness = Harness()
         defer { harness.close() }
         let bar = try #require(await harness.field("Search Harbor"))
-        let layout = harness.layout()
+        let layout = harness.layout(besides: bar)
         let closed = harness.pixelsBelow(bar)
         harness.window.makeFirstResponder(bar)
         harness.type("de")
         #expect(await eventually { harness.pixelsBelow(bar) != closed })
-        #expect(harness.layout() == layout)
+        #expect(harness.layout(besides: bar) == layout)
     }
 
     @Test("A click on a conversation in the top bar's menu opens it")
