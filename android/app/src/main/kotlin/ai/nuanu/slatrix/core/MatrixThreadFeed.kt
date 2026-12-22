@@ -66,11 +66,12 @@ data class ThreadFeedState(val items: List<ThreadFeedItem> = emptyList(), val lo
 
 /**
  * The threads you're in across [rooms], newest activity first, as the Mac's Threads feed lists them. You're in a thread
- * you started, replied to last, or read. The feed lives as long as [scope], which closes every room's thread list.
+ * you started, wrote in, or read. The feed lives as long as [scope], which closes every room's thread list.
  */
 class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, private val userId: String, rooms: List<RoomSummary>,
     /** How long the feed waits for one room before it shows without it. */
-    private val roomMillis: Long = 5_000L, private val work: CoroutineDispatcher = Dispatchers.Default) {
+    private val roomMillis: Long = 5_000L, private val written: WrittenThreads = WrittenThreads(),
+    private val work: CoroutineDispatcher = Dispatchers.Default) {
     private val mutableState = MutableStateFlow(ThreadFeedState(loading = rooms.isNotEmpty()))
     val state: StateFlow<ThreadFeedState> = mutableState.asStateFlow()
     private val roomChannels = ConcurrentHashMap<String, Channel<Unit>>()
@@ -260,7 +261,10 @@ class MatrixThreadFeed(scope: CoroutineScope, private val client: Client, privat
             return threads.mapNotNull { thread ->
                 val latest = thread.latestEvent
                 val (threadIds, threadTimes) = resolveReceipts(ReceiptThread.Thread(thread.rootEvent.eventId))
-                if (!thread.rootEvent.isOwn && latest?.isOwn != true && threadIds.isEmpty()) return@mapNotNull null
+                if (latest?.isOwn == true) written.add(summary.id, thread.rootEvent.eventId)
+                if (!thread.rootEvent.isOwn && threadIds.isEmpty() && !written.contains(summary.id, thread.rootEvent.eventId)) {
+                    return@mapNotNull null
+                }
                 val key = summary.id to thread.rootEvent.eventId
                 if (latest != null) latestEventIds[key] = latest.eventId
                 val unread = if (latest == null || latest.isOwn) false else {

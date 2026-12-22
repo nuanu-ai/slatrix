@@ -59,6 +59,22 @@ class MatrixThreadFeedTest {
     }
 
     // capability: threads.feed
+    @Test fun aThreadYouWroteInStaysOnceSomeoneAnswers() = runTest {
+        val lunch = event("\$lunch", "@sam:example.org", 1u, "Lunch?")
+        val design = FeedRoom("!design:example.org", listOf(thread(root = lunch, latest = event("\$mine", "@alex:example.org", 50u, "Yes"))))
+        val client = object : Client(NoHandle) {
+            override fun getRoom(roomId: String): Room? = design.takeIf { it.roomId == roomId }
+        }
+        val feed = MatrixThreadFeed(backgroundScope, client, "@alex:example.org",
+            listOf(RoomSummary(design.roomId, "design", false, "", UnreadBadge.Bold, "D", 0)))
+        assertEquals(false, feed.state.first { !it.loading }.items.single().unread)
+
+        design.change(listOf(thread(root = lunch, latest = event("\$answer", "@sam:example.org", 70u, "Noon"))))
+        val answered = feed.state.first { it.items.firstOrNull()?.latest?.body != "Yes" }.items
+        assertEquals(listOf(true), answered.map { it.unread })
+    }
+
+    // capability: threads.feed
     @Test fun anUnthreadedRoomReceiptClearsThreadUnreadWithoutListingUnjoinedThreads() = runTest {
         val design = FeedRoom("!design:example.org", listOf(
             thread(root = event("\$started", "@alex:example.org", 1u, "Shall we ship?"),

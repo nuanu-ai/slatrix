@@ -1824,24 +1824,51 @@ class MatrixConversationTest {
         conversation.close()
     }
 
+    /** A message with a thread, as its channel holds it. */
+    private fun threadRoot(id: String, body: String, latestId: String, latestSender: String, latestAt: ULong,
+        sender: String = "@sam:example.org") =
+        conversationItem(id, "\$$id", body, sender = sender, editable = sender == "@me:example.org",
+            content = TimelineItemContent.MsgLike(MsgLikeContent(
+            MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent(body, null)), body, false, null)),
+            null, null,
+            object : ThreadSummary(NoHandle) {
+                override fun numReplies(): ULong = 2u
+                override fun latestEvent(): EmbeddedEventDetails = EmbeddedEventDetails.Ready(
+                    TimelineItemContent.MsgLike(MsgLikeContent(
+                        MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Reply", null)), "Reply", false, null)),
+                        null, null, null)),
+                    latestSender, ProfileDetails.Ready("Sam", false, null, null, null),
+                    latestAt, EventOrTransactionId.EventId(latestId))
+            })))
+
+    // capability: message.thread-summary
+    @Test fun aThreadYouWroteInHasItsAnswerUnread() = runTest {
+        val timeline = ConversationTimeline(listOf(threadRoot("t1", "Lunch?", "\$mine", "@me:example.org", 2_000u)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        conversation.state.first { it.rows.isNotEmpty() }
+        timeline.emit(listOf(TimelineDiff.Set(0u, threadRoot("t1", "Lunch?", "\$answer", "@sam:example.org", 3_000u))))
+        assertEquals(setOf("\$t1"), conversation.state.first { it.unreadThreadRoots.isNotEmpty() }.unreadThreadRoots)
+        conversation.close()
+    }
+
+    // capability: message.thread-summary
+    @Test fun aReplyWrittenInItsThreadStillCountsAfterARestart() = runTest {
+        var kept: String? = null
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(listOf(
+            conversationItem("t1", "\$t1", "Lunch?"), conversationItem("mine", "\$mine", "Yes", editable = true, sender = "@me:example.org")))),
+            threadRoot = "\$t1", written = WrittenThreads { kept = it })
+        thread.state.first { state -> state.rows.messages.any { it.eventId == "\$mine" } }
+        thread.close()
+
+        val channel = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(listOf(
+            threadRoot("t1", "Lunch?", "\$answer", "@sam:example.org", 3_000u),
+            threadRoot("t2", "Someone else's thread", "\$other", "@sam:example.org", 3_000u)))), written = WrittenThreads(kept))
+        assertEquals(setOf("\$t1"), channel.state.first { it.unreadThreadRoots.isNotEmpty() }.unreadThreadRoots)
+        channel.close()
+    }
+
     // capability: message.thread-summary
     @Test fun channelThreadRepliesTrackUnreadFromPublicAndPrivateReceiptsAndClearLocally() = runTest {
-        fun threadRoot(id: String, body: String, latestId: String, latestSender: String, latestAt: ULong,
-            sender: String = "@sam:example.org") =
-            conversationItem(id, "\$$id", body, sender = sender, editable = sender == "@me:example.org",
-                content = TimelineItemContent.MsgLike(MsgLikeContent(
-                MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent(body, null)), body, false, null)),
-                null, null,
-                object : ThreadSummary(NoHandle) {
-                    override fun numReplies(): ULong = 2u
-                    override fun latestEvent(): EmbeddedEventDetails = EmbeddedEventDetails.Ready(
-                        TimelineItemContent.MsgLike(MsgLikeContent(
-                            MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Reply", null)), "Reply", false, null)),
-                            null, null, null)),
-                        latestSender, ProfileDetails.Ready("Sam", false, null, null, null),
-                        latestAt, EventOrTransactionId.EventId(latestId))
-                })))
-
         val timeline = ConversationTimeline(listOf(
             threadRoot("t1", "Unread thread", "\$r1", "@sam:example.org", 2_000u),
             threadRoot("t2", "Own latest reply", "\$r2", "@me:example.org", 2_000u),

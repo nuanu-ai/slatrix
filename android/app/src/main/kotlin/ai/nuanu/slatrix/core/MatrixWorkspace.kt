@@ -62,7 +62,7 @@ private const val SNAPSHOT_ROWS = 30
 private const val THREAD_ROOT_KEY = "thread-root"
 
 class MatrixWorkspace(private val scope: CoroutineScope, private val client: Client,
-    private val work: CoroutineDispatcher = Dispatchers.Default) {
+    private val work: CoroutineDispatcher = Dispatchers.Default, val written: WrittenThreads = WrittenThreads()) {
     /** Read once a conversation needs it; the thread workspace shares the main one's. */
     val emojiHistory by lazy { EmojiHistory(scope, client, work) }
     private val mutableSelected = MutableStateFlow<OpenChannel?>(null)
@@ -132,7 +132,7 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                     val timeline = kept?.first?.also { it.revisit(requested.root, requested.openedWith, requested.listedRoot) }
                         ?: MatrixConversation(session, checkNotNull(conversationRoom),
                             requested.threadRoot, requested.at, requested.root, requested.resume, openedWith = requested.openedWith,
-                            listedRoot = requested.listedRoot, cachedRows = seeded.cachedRows, work = work)
+                            listedRoot = requested.listedRoot, cachedRows = seeded.cachedRows, written = written, work = work)
                     conversation = timeline
                     composer = MatrixComposer(scope, checkNotNull(composerRoom), requested.threadRoot, work, timeline::send)
                     if (generation.get() == token) {
@@ -257,7 +257,7 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                     runCatching { room.close() }
                     continue
                 }
-                val timeline = MatrixConversation(session, room, work = work)
+                val timeline = MatrixConversation(session, room, written = written, work = work)
                 val entry = roomId to (timeline to room)
                 warming = entry
                 var promoted = false

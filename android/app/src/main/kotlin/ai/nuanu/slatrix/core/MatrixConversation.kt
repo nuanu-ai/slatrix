@@ -290,6 +290,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     listedRoot: Boolean = false,
     /** Cached snapshot rows from a prior visit, held while the live timeline emits its first batch. */
     cachedRows: List<ConversationRow> = emptyList(),
+    private val written: WrittenThreads = WrittenThreads(),
     private val work: CoroutineDispatcher = Dispatchers.Default) {
     @Volatile private var target = at
     /** The event an unread conversation opened at; it places the New line until the SDK's marker arrives, this visit only. */
@@ -537,6 +538,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 if (reset || swapped || first != oldest) { oldest = first; blankPages = 0 }
                 holdsRoot = source.holds(threadRoot)
                 val nextRows = withRoot(rows)
+                if (threadRoot != null && nextRows.any { it is ConversationMessage && it.own && it.eventId != threadRoot }) {
+                    written.add(room.id(), threadRoot)
+                }
                 val needsAck = initialized && !swapped && hasNewReactionOrEdit(mutableState.value.rows, nextRows)
                 initialized = true
                 val jumpTarget = target
@@ -1486,6 +1490,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private fun scheduleThreadUnreadScan(candidates: Map<String, ThreadCandidate>, force: Boolean) {
         if (!force && candidates == lastScannedThreads) return
         lastScannedThreads = candidates
+        for ((rootId, candidate) in candidates) if (candidate.senderId == ownUserId) written.add(room.id(), rootId)
         val relevant = candidates.filterValues { it.senderId != ownUserId }
         if (relevant.isEmpty()) {
             threadUnreadGeneration.incrementAndGet()
@@ -1531,7 +1536,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             ) continue
             val (threadIds, threadTimes) = loadReceipts(ReceiptThread.Thread(rootId))
             // A thread you're not in stays quiet, as the Threads list leaves it out.
-            if (!candidate.ownRoot && threadIds.isEmpty()) continue
+            if (!candidate.ownRoot && threadIds.isEmpty() && !written.contains(room.id(), rootId)) continue
             if (ThreadUnreadPolicy.isSummaryUnread(
                     candidate.senderId, candidate.lastReplyAt, candidate.lastReplyEventId, me,
                     (unthreadedIds + threadIds).toSet(), unthreadedTimes + threadTimes, local?.first, local?.second,

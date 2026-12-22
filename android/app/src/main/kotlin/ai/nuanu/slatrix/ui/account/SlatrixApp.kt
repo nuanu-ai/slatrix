@@ -45,6 +45,7 @@ import ai.nuanu.slatrix.core.ConversationState
 import ai.nuanu.slatrix.core.ComposerState
 import ai.nuanu.slatrix.core.WorkspacePreferences
 import ai.nuanu.slatrix.core.WorkspaceRail
+import ai.nuanu.slatrix.core.WrittenThreads
 import ai.nuanu.slatrix.push.NotificationTarget
 import ai.nuanu.slatrix.push.LaterReminders
 import ai.nuanu.slatrix.push.NotificationText
@@ -265,7 +266,7 @@ internal fun SlatrixApp(
                 LaunchedEffect(rooms, threadRooms) {
                     val client = rooms?.client ?: return@LaunchedEffect
                     val list = threadRooms ?: return@LaunchedEffect
-                    val feed = MatrixThreadFeed(this, client, userId, list)
+                    val feed = MatrixThreadFeed(this, client, userId, list, written = workspace?.written ?: WrittenThreads())
                     activeThreadFeed = feed
                     try {
                         feed.state.collect { threadFeed = it }
