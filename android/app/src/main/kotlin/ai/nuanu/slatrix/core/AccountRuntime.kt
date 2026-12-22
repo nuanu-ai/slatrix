@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import org.matrix.rustcomponents.sdk.Client
 import org.matrix.rustcomponents.sdk.OAuthConfiguration
 
@@ -41,13 +42,15 @@ class AccountRuntime private constructor(application: Application) {
         OAuthConfiguration(clientName = "Slatrix", redirectUri = "$callbackScheme:/oauth/callback",
             clientUri = "https://github.com/nuanu-ai/slatrix", logoUri = null, tosUri = null, policyUri = null,
             staticRegistrations = emptyMap()),
-        File(application.cacheDir, "media"),
+        listOf(File(application.cacheDir, "media"), Outbox.directory(application)),
         onSignOut = { client ->
             application.getSystemService(NotificationManager::class.java).cancelAll()
             LaterReminders(application).sync(null, SavedList()) { "" to "" }
             PushRegistration(application).unregister(client, client.userId())
         },
         readDrafts = { client -> CarriedDrafts.read(client, WrittenThreads.stored(application, CarriedDrafts.THREADS, client.userId())) })
+    /** What waits to reach the send queues; it outlives each session, and the process. */
+    val outbox = Outbox(application)
     private val mutableIdentity = MutableStateFlow<IdentityVerification?>(null)
     val identity = mutableIdentity.asStateFlow()
     private val mutableRooms = MutableStateFlow<MatrixRooms?>(null)
@@ -77,6 +80,7 @@ class AccountRuntime private constructor(application: Application) {
                     pushRegistration = null
                     sending?.cancel()
                     sending = null
+                    val sends = outbox.session(next)
                     mutableIdentity.value?.close()
                     mutableRooms.value?.close()
                     mutableActivity.value?.close()
@@ -87,7 +91,8 @@ class AccountRuntime private constructor(application: Application) {
                     mutableRooms.value = next?.let {
                         val kept = application.getSharedPreferences("sending", Context.MODE_PRIVATE)
                         MatrixRooms(scope, it, online, network, refused = kept.getStringSet("refused", null).orEmpty(),
-                            saveRefused = { refused -> kept.edit { putStringSet("refused", refused) } }).also { rooms ->
+                            saveRefused = { refused -> kept.edit { putStringSet("refused", refused) } }, outgoing = outbox.waits).also { rooms ->
+                            outbox.resume(scope + checkNotNull(sends), it, (state as AccountState.Connected).userId, rooms.state, rooms.connection)
                             sending = scope.launch { SendWorker.follow(application, foreground, rooms.unsent) }
                             if (BuildConfig.PUSH_GATEWAY.isNotEmpty()) pushRegistration = scope.launch {
                                 PushRegistrationWorker.followConnection(application, rooms.connection)

@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import android.net.Uri
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
@@ -56,6 +57,7 @@ import org.matrix.rustcomponents.sdk.ReceiptType
 import org.matrix.rustcomponents.sdk.UserReceipt
 import org.matrix.rustcomponents.sdk.RefusedChange
 import org.matrix.rustcomponents.sdk.RefusedChangeKind
+import org.matrix.rustcomponents.sdk.SendHandle
 import org.matrix.rustcomponents.sdk.SendTarget
 import org.matrix.rustcomponents.sdk.Room
 import org.matrix.rustcomponents.sdk.TaskHandle
@@ -291,6 +293,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** Cached snapshot rows from a prior visit, held while the live timeline emits its first batch. */
     cachedRows: List<ConversationRow> = emptyList(),
     private val written: WrittenThreads = WrittenThreads(),
+    private val outbox: Outbox? = null,
+    /** What the account's session sends, which goes on when only its screen closes. */
+    sends: Job? = null,
     private val work: CoroutineDispatcher = Dispatchers.Default) {
     @Volatile private var target = at
     /** The event an unread conversation opened at; it places the New line until the SDK's marker arrives, this visit only. */
@@ -309,8 +314,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private val lifetime = SupervisorJob(scope.coroutineContext[Job])
     private val serial = work.limitedParallelism(1)
     private val operations = CoroutineScope(serial + lifetime)
-    /** Picked files and thread replies' copies to the channel still going out: they outlast the conversation, and end with the session's [scope]. */
-    private val outgoing = SupervisorJob(scope.coroutineContext[Job])
+    /** Picked files and thread replies' copies to the channel still going out: they outlast the conversation, and end with the account's session. */
+    private val outgoing = SupervisorJob(sends ?: scope.coroutineContext[Job])
     private val sending = CoroutineScope(serial + outgoing)
     /** Takes picked files while the conversation's own timeline is still opening, or when it can't open. */
     private var fileTimeline: Timeline? = null
@@ -945,15 +950,17 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 val echo = if (message.alsoToChannel && threadRoot != null && message.target !is ComposerTarget.Edit) {
                     SentEcho.watch(room)
                 } else null
+                var transaction: String? = null
+                fun follow(handle: SendHandle) { if (echo != null) echo.follow(handle.transactionId().also { transaction = it }) }
                 try {
                     content.use { raw ->
                         raw.withMentions(Mentions(message.mentions, message.mentionsRoom)).use { outgoing ->
                             when (val target = message.target) {
                                 is ComposerTarget.Reply ->
-                                    timeline.sendReply(outgoing, target.eventId).use { echo?.follow(it.transactionId()) }
+                                    timeline.sendReply(outgoing, target.eventId).use(::follow)
                                 is ComposerTarget.Edit ->
                                     timeline.edit(EventOrTransactionId.EventId(target.eventId), EditedContent.RoomMessage(outgoing))
-                                null -> timeline.send(outgoing).use { echo?.follow(it.transactionId()) }
+                                null -> timeline.send(outgoing).use(::follow)
                             }
                         }
                     }
@@ -961,7 +968,11 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                     echo?.cancel()
                     throw failure
                 }
-                echo?.let { copyToChannel(message, it) }
+                transaction?.let { id ->
+                    // Kept past the process, for the next one to send.
+                    quietly { outbox?.owe(ownUserId, OwedCopy(room.id(), id)) }
+                    copyToChannel(message, checkNotNull(echo), id)
+                }
                 currentCoroutineContext().ensureActive()
                 // Posting reads the conversation, as in Slack, even one marked unread on this visit; an edit isn't a post.
                 if (message.target !is ComposerTarget.Edit) {
@@ -1008,14 +1019,18 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * The channel's copy of a thread reply, sent once the reply has an event ID to quote. The send queue only takes
      * replies that stay in the replied-to event's thread, so the copy goes out directly.
      */
-    private fun copyToChannel(message: ComposerMessage, echo: SentEcho) {
+    private fun copyToChannel(message: ComposerMessage, echo: SentEcho, transaction: String) {
         sending.launch {
             try {
-                val reply = echo.sent.await() ?: return@launch
-                room.sendRaw("m.room.message", ChannelCopy.content(message, reply))
+                echo.sent.await()?.let { reply ->
+                    quietly { outbox?.owe(ownUserId, OwedCopy(room.id(), transaction, reply)) }
+                    room.sendRaw("m.room.message", ChannelCopy.content(message, reply))
+                }
+                outbox?.settle(ownUserId, transaction)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                quietly { outbox?.settle(ownUserId, transaction) }
                 if (lifetime.isActive) operations.launch { announce("Your reply is in the thread, but it couldn’t also be sent to the conversation.") }
             } finally {
                 echo.cancel()
@@ -1070,41 +1085,31 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         }
     }
 
-    /** Prepares and sends each in turn, so they arrive in the order picked, even once the conversation has closed. */
-    fun sendAttachments(attachments: List<suspend () -> OutgoingAttachment>) {
+    /** Sends the files picked with the system's pickers; the outbox keeps them until the send queue has them. */
+    fun attach(uris: List<Uri>) {
+        val outbox = outbox ?: return
         sending.launch {
-            for (prepare in attachments) {
-                val sent = quietly {
-                    val attachment = prepare()
-                    try {
-                        val params = UploadParameters(UploadSource.File(attachment.path), null, null, null, null,
-                            threadRoot?.let(::threadRelation))
-                        val size = attachment.size.toULong()
-                        val kind = if (attachment.mimeType.startsWith("video/")) VideoUpload.kind(attachment)
-                        else if (attachment.mimeType.startsWith("audio/")) {
-                            AttachmentKind.Audio(
-                                AudioInfo(attachment.durationMillis?.let(java.time.Duration::ofMillis), size, attachment.mimeType)
-                            )
-                        }
-                        else if (attachment.width != null && attachment.height != null) {
-                            val thumb = attachment.poster
-                            val thumbInfo = thumb?.let {
-                                ThumbnailInfo(it.height.toULong(), it.width.toULong(), "image/jpeg", it.size.toULong())
-                            }
-                            AttachmentKind.Image(
-                                ImageInfo(attachment.height.toULong(), attachment.width.toULong(), attachment.mimeType, size,
-                                    thumbInfo, null, null, if (attachment.animated) true else null),
-                                thumb?.let { UploadSource.File(it.path) })
-                        }
-                        else AttachmentKind.File(FileInfo(attachment.mimeType, size, null, null))
-                        timelineForFiles().sendAttachment(params, kind).use { it.join() }
-                    } finally {
-                        java.io.File(attachment.path).parentFile?.deleteRecursively()
-                    }
-                }
-                if (!lifetime.isActive) continue
-                if (sent == null) announce("Couldn’t send this file.") else showSend()
+            val picks = quietly { outbox.pick(ownUserId, room.id(), threadRoot, uris) } ?: return@launch announce("Couldn’t send this file.")
+            sendAttachments(picks.map { { outbox.prepare(it) } })
+        }
+    }
+
+    /** Prepares and sends each in turn, so they arrive in the order picked, even once the conversation has closed. */
+    internal fun sendAttachments(attachments: List<suspend () -> OutgoingAttachment>) {
+        sending.launch { if (outbox == null) queueFiles(attachments) else outbox.inTurn(room.id()) { queueFiles(attachments) } }
+    }
+
+    private suspend fun queueFiles(attachments: List<suspend () -> OutgoingAttachment>) {
+        for (prepare in attachments) {
+            val sent = quietly {
+                val attachment = prepare()
+                val queued = runCatching { timelineForFiles().queue(attachment, threadRoot) }
+                // A session that ended first leaves the file for when it is back.
+                if (queued.exceptionOrNull() !is CancellationException) java.io.File(attachment.path).parentFile?.deleteRecursively()
+                queued.getOrThrow()
             }
+            if (!lifetime.isActive) continue
+            if (sent == null) announce("Couldn’t send this file.") else showSend()
         }
     }
 
@@ -1848,3 +1853,28 @@ private fun attached(text: String, html: String?, attachment: MessageAttachment)
 
 private val ULong.long get() = coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
 private val ULong.int get() = coerceAtMost(Int.MAX_VALUE.toULong()).toInt()
+
+/** Hands [attachment] to the room's send queue, which keeps a copy of its own. */
+internal suspend fun Timeline.queue(attachment: OutgoingAttachment, threadRoot: String?) {
+    val params = UploadParameters(UploadSource.File(attachment.path), null, null, null, null,
+        threadRoot?.let(::threadRelation))
+    val size = attachment.size.toULong()
+    val kind = if (attachment.mimeType.startsWith("video/")) VideoUpload.kind(attachment)
+    else if (attachment.mimeType.startsWith("audio/")) {
+        AttachmentKind.Audio(
+            AudioInfo(attachment.durationMillis?.let(java.time.Duration::ofMillis), size, attachment.mimeType)
+        )
+    }
+    else if (attachment.width != null && attachment.height != null) {
+        val thumb = attachment.poster
+        val thumbInfo = thumb?.let {
+            ThumbnailInfo(it.height.toULong(), it.width.toULong(), "image/jpeg", it.size.toULong())
+        }
+        AttachmentKind.Image(
+            ImageInfo(attachment.height.toULong(), attachment.width.toULong(), attachment.mimeType, size,
+                thumbInfo, null, null, if (attachment.animated) true else null),
+            thumb?.let { UploadSource.File(it.path) })
+    }
+    else AttachmentKind.File(FileInfo(attachment.mimeType, size, null, null))
+    sendAttachment(params, kind).use { it.join() }
+}

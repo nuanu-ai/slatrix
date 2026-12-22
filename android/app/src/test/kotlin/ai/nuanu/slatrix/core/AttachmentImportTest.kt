@@ -20,6 +20,10 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowMediaMetadataRetriever
 import org.robolectric.shadows.util.DataSource
 
+private suspend fun prepared(context: Application, uri: Uri) = AttachmentImport(context).run {
+    describe(copy(uri, File(context.cacheDir, "attachments/1").apply { mkdirs() }))
+}
+
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(application = Application::class, sdk = [35])
@@ -28,7 +32,7 @@ class AttachmentImportTest {
 
     @Test fun aNameFromTheProviderCantReachOutsideTheUploadFolder() = runTest {
         Robolectric.setupContentProvider(NamingProvider::class.java, "picker.test")
-        val attachment = AttachmentImport(context).prepare(Uri.parse("content://picker.test/1"))
+        val attachment = prepared(context, Uri.parse("content://picker.test/1"))
         val folder = File(context.cacheDir, "attachments").canonicalFile
         assertEquals("evil.xml", File(attachment.path).name)
         assertTrue(File(attachment.path).canonicalPath.startsWith(folder.path + File.separator))
@@ -36,7 +40,7 @@ class AttachmentImportTest {
 
     @Test fun aFileThatCantBeReadLeavesNothingBehind() = runTest {
         val missing = Uri.fromFile(File(context.filesDir, "gone.png"))
-        assertTrue(runCatching { AttachmentImport(context).prepare(missing) }.isFailure)
+        assertTrue(runCatching { prepared(context, missing) }.isFailure)
         assertEquals(emptyList<String>(), File(context.cacheDir, "attachments").list().orEmpty().toList())
     }
 
@@ -44,7 +48,7 @@ class AttachmentImportTest {
     @Test fun aPickedImageIsCopiedForTheUploadWithItsNameTypeAndSize() = runTest {
         val picked = File(context.filesDir, "Beach day.png")
         picked.outputStream().use { Bitmap.createBitmap(30, 20, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
-        val attachment = AttachmentImport(context).prepare(Uri.fromFile(picked))
+        val attachment = prepared(context, Uri.fromFile(picked))
         assertEquals("Beach day.png", attachment.name)
         assertEquals("image/png", attachment.mimeType)
         assertEquals(30 to 20, attachment.width to attachment.height)
@@ -85,7 +89,7 @@ class VideoImportTest {
         }
         ShadowMediaMetadataRetriever.addFrame(source, 1_000_000L, sideways)
 
-        val video = AttachmentImport(context).prepare(uri)
+        val video = prepared(context, uri)
         assertEquals(1080 to 1920, video.width to video.height)
         assertEquals(4_000L, video.durationMillis)
         val poster = checkNotNull(video.poster)
@@ -104,7 +108,7 @@ class VideoImportTest {
         val source = copy
         ShadowMediaMetadataRetriever.addMetadata(source, MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, "640")
         ShadowMediaMetadataRetriever.addMetadata(source, MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT, "360")
-        val video = AttachmentImport(context).prepare(Uri.fromFile(picked))
+        val video = prepared(context, Uri.fromFile(picked))
         assertEquals(640 to 360, video.width to video.height)
         assertEquals(null, video.poster)
     }
@@ -112,7 +116,7 @@ class VideoImportTest {
     @Test fun anAudioFileResolvesMimeAndDuration() = runTest {
         val picked = File(context.filesDir, "memo.ogg").apply { writeBytes(ByteArray(256)) }
         ShadowMediaMetadataRetriever.addMetadata(copy, MediaMetadataRetriever.METADATA_KEY_DURATION, "9500")
-        val audio = AttachmentImport(context).prepare(Uri.fromFile(picked))
+        val audio = prepared(context, Uri.fromFile(picked))
         assertEquals("audio/ogg", audio.mimeType)
         assertEquals(9_500L, audio.durationMillis)
     }

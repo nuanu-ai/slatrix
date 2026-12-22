@@ -26,9 +26,6 @@ object ChannelCopy {
  * Follows the reader's message through its room's send queue to the server, for its event ID: the copy needs it, and
  * the send hands out only its transaction. It listens from before the send, so one confirmed at once is heard too, until
  * it [cancel]s.
- *
- * shortcut: the wait lives in memory, so a reply still queued when the app quits reaches its thread without its copy;
- * keep pending copies with the drafts if that turns out to matter.
  */
 internal class SentEcho private constructor() : SendQueueListener {
     /** The message's event ID once sent, or null if it never will be. */
@@ -36,6 +33,8 @@ internal class SentEcho private constructor() : SendQueueListener {
     private var transaction: String? = null
     /** What the queue said, by transaction, before the send handed out its own. */
     private val heard = mutableMapOf<String, String?>()
+    /** What the queue holds, by transaction, from its first answer on. */
+    private val queued = mutableSetOf<String>()
     private var handle: TaskHandle? = null
 
     @Synchronized override fun onUpdate(update: RoomSendQueueUpdate) {
@@ -43,6 +42,7 @@ internal class SentEcho private constructor() : SendQueueListener {
             val (id, eventId) = when (update) {
                 is RoomSendQueueUpdate.SentEvent -> update.transactionId to update.eventId
                 is RoomSendQueueUpdate.CancelledLocalEvent -> update.transactionId to null
+                is RoomSendQueueUpdate.NewLocalEvent -> { queued += update.transactionId; return }
                 else -> return
             }
             if (transaction == null) heard[id] = eventId else if (id == transaction) finish(eventId)
@@ -51,11 +51,13 @@ internal class SentEcho private constructor() : SendQueueListener {
         }
     }
 
-    /** The send's [transaction], as its handle names it. */
-    @Synchronized fun follow(transaction: String) {
+    /** The send's [transaction], as its handle names it; false when the queue has shown nothing of it. */
+    @Synchronized fun follow(transaction: String): Boolean {
         this.transaction = transaction
+        val known = transaction in heard || transaction in queued
         if (transaction in heard) finish(heard[transaction])
         heard.clear()
+        return known
     }
 
     /** For a message that never made it into the send queue, or a session that ended. */

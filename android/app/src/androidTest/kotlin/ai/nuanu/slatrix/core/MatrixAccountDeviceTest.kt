@@ -387,7 +387,7 @@ class MatrixAccountDeviceTest {
         var cleanedUp: Client? = null
         val releaseCleanup = CompletableDeferred<Unit>()
         val download = File(directory, "media/account-a/b/report.pdf").apply { parentFile!!.mkdirs(); writeText("decrypted") }
-        val account = MatrixAccount(scope, store, File(directory, "matrix"), oauthConfiguration, File(directory, "media"), onSignOut = {
+        val account = MatrixAccount(scope, store, File(directory, "matrix"), oauthConfiguration, listOf(File(directory, "media")), onSignOut = {
             check(!client.loggedOut)
             cleanedUp = it
             releaseCleanup.await()

@@ -26,14 +26,18 @@ data class OutgoingAttachment(val path: String, val name: String, val mimeType: 
     val width: Int?, val height: Int?, val durationMillis: Long? = null, val poster: VideoPoster? = null,
     val animated: Boolean = false)
 
-/** Copies what the system picker hands over into the app's cache, since its permission ends with the picker. */
+/** A picked file's copy, with the [name] and type its provider gave. */
+data class CopiedFile(val file: File, val name: String, val mimeType: String)
+
+/** Copies what the system picker hands over into the app, since its permission ends with the picker, and reads what its event says. */
 // The platform's ExifInterface reads a file's orientation correctly from API 24, the app's minimum.
 @SuppressLint("ExifInterface")
 class AttachmentImport(context: Context) {
     // Kept past the screen that picked, so the Activity isn't.
     private val context = context.applicationContext
 
-    suspend fun prepare(uri: Uri): OutgoingAttachment = withContext(Dispatchers.IO) {
+    /** Copies [uri] into [folder], its own, so the name stays the one people see and two picks of the same name don't collide. */
+    suspend fun copy(uri: Uri, folder: File): CopiedFile = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -58,16 +62,19 @@ class AttachmentImport(context: Context) {
             !extensionMime.isNullOrBlank() -> extensionMime
             else -> rawMime ?: "application/octet-stream"
         }
-        // Its own folder, so the name stays the one people see and two picks of the same name don't collide.
-        val folder = File(context.cacheDir, "attachments/${UUID.randomUUID()}").apply { mkdirs() }
-        // Only the last part of the provider's name, so it can't point outside the folder.
-        val copy = File(folder, File(name).name.ifBlank { "file" })
+        val copy = target(folder, name)
         try {
             checkNotNull(resolver.openInputStream(uri)).use { input -> copy.outputStream().use { input.copyTo(it) } }
         } catch (failure: Exception) {
             folder.deleteRecursively()
             throw failure
         }
+        CopiedFile(copy, name, mimeType)
+    }
+
+    suspend fun describe(copied: CopiedFile): OutgoingAttachment = withContext(Dispatchers.IO) {
+        val (copy, name, mimeType) = copied
+        val folder = checkNotNull(copy.parentFile)
         if (mimeType.startsWith("video/")) return@withContext video(copy, name, mimeType)
         if (mimeType.startsWith("audio/")) return@withContext audio(copy, name, mimeType)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -187,7 +194,12 @@ class AttachmentImport(context: Context) {
         }
     }
 
-    private companion object {
-        const val POSTER_QUALITY = 80
+    companion object {
+        private const val POSTER_QUALITY = 80
+        /** What [Outbox] keeps beside a picked file. */
+        const val RECORD = ".pick"
+
+        /** Only the last part of the provider's [name], so it can't point outside [folder]. */
+        fun target(folder: File, name: String) = File(folder, File(name).name.takeUnless { it.isBlank() || it.startsWith(RECORD) } ?: "file")
     }
 }

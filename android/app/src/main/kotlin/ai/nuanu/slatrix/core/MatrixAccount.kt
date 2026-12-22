@@ -62,8 +62,8 @@ class MatrixAccount(
     private val store: SessionStore,
     private val rootDirectory: File,
     private val oauthConfiguration: OAuthConfiguration,
-    /** Decrypted attachments, which sign-out deletes along with the stores. */
-    private val downloads: File? = null,
+    /** Decrypted attachments and what waits to be sent, which sign-out deletes along with the stores. */
+    private val files: List<File> = emptyList(),
     private val onSignOut: suspend (Client) -> Unit = {},
     /** The drafts in an expired session's store, to carry over when signing in again can't go on with it. */
     private val readDrafts: suspend (Client) -> List<KeptDraft> = { emptyList() },
@@ -311,7 +311,7 @@ class MatrixAccount(
                 }
                 oldAttempts.forEach { dispose(it) }
                 // A session that is still saved can restore into its store, so keep it.
-                if (cleared) (stores.toList() + listOfNotNull(downloads)).forEach { it.deleteRecursively() }
+                if (cleared) (stores.toList() + files).forEach { it.deleteRecursively() }
             }
         }
     }

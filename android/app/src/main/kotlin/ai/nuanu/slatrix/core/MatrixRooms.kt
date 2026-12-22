@@ -28,7 +28,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -157,7 +159,9 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
     private val presenceOf: suspend (String) -> String? = { serverPresence(client, it) },
     private val stalledSyncTimeoutMillis: Long = 20_000L, sendQuietMillis: Long = 120_000L,
     /** The messages the server had refused when the app last ran, and where to keep them for the next time. */
-    refused: Set<String> = emptySet(), saveRefused: (Set<String>) -> Unit = {}) {
+    refused: Set<String> = emptySet(), saveRefused: (Set<String>) -> Unit = {},
+    /** Whether something waits to reach the send queues. */
+    private val outgoing: Flow<Boolean> = flowOf(false)) {
     private val syncLock = Mutex()
     private val activeSync = MutableStateFlow<SyncService?>(null)
     private val mutableState = MutableStateFlow(RoomListState())
@@ -187,7 +191,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
     private var networkAvailable: Boolean? = null
     private val sendQueues = RoomSendQueues(client, connection, foreground, sendQuietMillis, refused, saveRefused)
     /** Whether anything you sent, in any conversation, still waits to go out. */
-    val unsent: Flow<Boolean> get() = sendQueues.unsent
+    val unsent: Flow<Boolean> = combine(sendQueues.unsent, outgoing) { queued, waits -> queued || waits }.distinctUntilChanged()
     val unsentCount: Int get() = sendQueues.unsentCount
     /** Deletions, edits and reactions the server refused, as they're cancelled out of the send queues. */
     val refusedChanges get() = sendQueues.undone
@@ -227,7 +231,10 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
     }
 
     /** Sends what still waits though the app is hidden; false when some of it needs another try. */
-    suspend fun finishSending(): Boolean = sendQueues.finish()
+    suspend fun finishSending(): Boolean {
+        outgoing.first { !it }
+        return sendQueues.finish()
+    }
 
     fun retry() { retries.trySend(Unit); spaceRequests.trySend(SpaceRequest.Rebuild) }
 

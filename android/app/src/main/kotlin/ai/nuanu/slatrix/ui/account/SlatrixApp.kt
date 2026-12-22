@@ -10,7 +10,6 @@ import androidx.compose.runtime.mutableStateMapOf
 import android.content.ActivityNotFoundException
 import ai.nuanu.slatrix.BuildConfig
 import ai.nuanu.slatrix.core.AccountState
-import ai.nuanu.slatrix.core.AttachmentImport
 import ai.nuanu.slatrix.core.ComposerTarget
 import ai.nuanu.slatrix.core.AndroidTheme
 import ai.nuanu.slatrix.core.AppearancePreferences
@@ -644,7 +643,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 onNeedPeople = { composer?.loadPeople() },
                 onMention = { start, end, candidate -> composer?.mention(start, end, candidate) },
                 onFormat = { start, end, kind, href -> composer?.format(start, end, kind, href) }, onAlsoToChannel = { composer?.alsoToChannel(it) },
-                onAttach = { uris -> conversation?.sendAttachments(uris.map { uri -> { AttachmentImport(context).prepare(uri) } }) },
+                onAttach = { uris -> conversation?.attach(uris) },
                 recentEmoji = messageActions.recent, onUseEmoji = { main?.emojiHistory?.use(it) }), { conversation?.loadNewer(it) },
             onShowNewest = { conversation?.showNewest() },
             // A quote doesn't know its parent's thread, so it asks before jumping.
