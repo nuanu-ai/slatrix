@@ -2337,7 +2337,7 @@ extension TimelineHostedTests {
         #expect(hovered(harness) == ["$Message-28"])
     }
 
-    enum Underneath: CaseIterable { case text, code, nothing }
+    enum Underneath: CaseIterable { case text, code, deleted, nothing }
 
     @Test(
         "A pointer resting past the row's edge keeps its buttons over empty space and gives way to what is there",
@@ -2347,9 +2347,11 @@ extension TimelineHostedTests {
         switch underneath {
         case .text: messages[28].body = String(repeating: "word ", count: 60)
         case .code: messages[28].formattedBody = "<pre><code>let x = 1</code></pre>"
+        case .deleted: messages[28].isRedacted = true
         case .nothing: break
         }
-        let harness = Harness(messages: messages, width: 900, height: 560)
+        // Narrow enough for the line a deleted message leaves to reach under the first button.
+        let harness = Harness(messages: messages, width: underneath == .deleted ? 420 : 900, height: 560)
         defer { harness.close() }
         await settle(harness) { harness.top(of: "Message 29") != nil }
         let shown = try await reachPastTheEdge(harness)

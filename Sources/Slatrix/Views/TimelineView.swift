@@ -951,6 +951,7 @@ struct MessageRow: View {
     @ViewBuilder private var messageText: some View {
         if message.isRedacted {
             Text(ChatMessage.deletedBody).italic().font(m.font(.reading)).foregroundStyle(colors.textSecondary)
+                .rowPart()
         } else {
             if message.kind == "m.room.encrypted" {
                 // One quiet line per message; the header offers the recovery key once for all of them.
