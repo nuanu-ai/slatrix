@@ -292,6 +292,20 @@ struct NativeMessageTextTests {
         #expect(at(10).x == 0 && text.attribute(.quoteBar, at: 10, effectiveRange: nil) == nil)
     }
 
+    @Test("A quote sits as far from the text under it as from the text over it")
+    func quoteSpacing() throws {
+        let body = MessageBodyRenderer().render(
+            body: "Intro\n\n> Quote\n\nOutro",
+            formattedBody: "<p>Intro</p><blockquote>Quote</blockquote><p>Outro</p>"
+        ).runs
+        let text = NativeSelectableMessageText.attributed(
+            body, fontSize: 14, textColor: .labelColor, linkColor: .systemBlue)
+        func space(after word: String) throws -> CGFloat {
+            try #require(style(text, at: (text.string as NSString).range(of: word).location)).paragraphSpacing
+        }
+        #expect(try space(after: "Quote") == space(after: "Intro"))
+    }
+
     @Test("A list item's wrapped lines start under its first word, not under its marker")
     func listLayout() throws {
         let item = String(repeating: "word ", count: 30)
@@ -729,7 +743,8 @@ struct NativeMessageTextTests {
         // Single-pass index scanning stays linear even on large non-ASCII code blocks.
         let large = String(repeating: "é 1\n", count: 12_000)
         let start = ContinuousClock.now
-        let highlighted = CodeSyntaxHighlighter.attributed(large, colors: colors, font: Metrics().codeFont)
+        let highlighted = CodeSyntaxHighlighter.attributed(
+            large, language: "swift", colors: colors, font: Metrics().codeFont)
         let elapsed = ContinuousClock.now - start
         #expect(String(highlighted.characters).count == large.count)
         #expect(elapsed < .seconds(2), "Syntax highlighting took \(elapsed)")

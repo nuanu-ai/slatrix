@@ -5,9 +5,13 @@ object UnreadLine {
     /** One timeline item as the line sees it: the SDK's read marker, or the remote message it shows and whether it's yours. */
     data class Mark(val readMarker: Boolean = false, val shown: String? = null, val own: Boolean = false)
 
-    /** The first shown message from someone else after the read marker, which the line goes above. */
-    fun first(marks: List<Mark>): String? {
-        val marker = marks.indexOfFirst { it.readMarker }
+    /**
+     * The first shown message from someone else after the read marker, which the line goes above. Until the marker
+     * arrives, [anchor], the event an unread conversation opened at, stands in for it.
+     */
+    fun first(marks: List<Mark>, anchor: String? = null): String? {
+        val marker = marks.indexOfFirst { it.readMarker }.takeIf { it >= 0 }
+            ?: marks.indexOfFirst { anchor != null && it.shown == anchor }
         if (marker < 0) return null
         return marks.subList(marker + 1, marks.size).firstOrNull { it.shown != null && !it.own }?.shown
     }

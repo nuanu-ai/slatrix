@@ -255,6 +255,8 @@ class MatrixActivity(private val userId: String, scope: CoroutineScope,
     /** Guards tombstones and serialized item mutations so an in-flight writer can never resurrect a deleted event. */
     private val stateLock = Any()
     private val removedIds = LinkedHashSet<String>()
+    /** How far each conversation, and each thread by its root, was read: a notification can come after its message was. */
+    private val readThrough = HashMap<Pair<String, String?>, Long>()
 
     val listener = object : SyncNotificationListener {
         override fun onNotification(notification: NotificationItem, roomId: String) {
@@ -373,6 +375,7 @@ class MatrixActivity(private val userId: String, scope: CoroutineScope,
     }
 
     fun markThreadRead(roomId: String, threadRoot: String, throughTimestamp: Long? = null) = synchronized(stateLock) {
+        if (throughTimestamp != null) readThrough.merge(roomId to threadRoot, throughTimestamp, ::maxOf)
         mutableItems.update { current ->
             current.map {
                 val withinCutoff = throughTimestamp == null || it.timestamp <= throughTimestamp
@@ -412,6 +415,7 @@ class MatrixActivity(private val userId: String, scope: CoroutineScope,
      * don't resurrect on a later mention while newer items and thread items stay untouched.
      */
     fun markRoomMessagesRead(roomId: String, throughTimestamp: Long? = null) = synchronized(stateLock) {
+        if (throughTimestamp != null) readThrough.merge(roomId to null, throughTimestamp, ::maxOf)
         mutableItems.update { current ->
             current.map {
                 val withinCutoff = throughTimestamp == null || it.timestamp <= throughTimestamp
@@ -730,6 +734,9 @@ class MatrixActivity(private val userId: String, scope: CoroutineScope,
         return false
     }
 
+    private fun readEarlierLocked(item: ActivityItem) =
+        readThrough[item.roomId to item.threadRoot]?.let { item.timestamp <= it } == true
+
     private fun scrubReactionLocked(item: ActivityItem): ActivityItem =
         if (item.kind == ActivityKind.Reaction && item.reactedTo != null && "${item.roomId} ${item.eventId}" in removedIds) {
             item.copy(reactedTo = null)
@@ -766,6 +773,7 @@ class MatrixActivity(private val userId: String, scope: CoroutineScope,
                         if (merged.unread) reconcileRooms += merged.roomId
                     }
                 } else {
+                    val item = if (readEarlierLocked(item)) item.copy(unread = false) else item
                     byId[item.id] = item
                     changed = true
                     if (item.unread) reconcileRooms += item.roomId
@@ -786,7 +794,7 @@ class MatrixActivity(private val userId: String, scope: CoroutineScope,
                 val previous = current.firstOrNull { it.id == item.id }
                 // A second delivery whose lookup failed keeps the text and thread root the first found.
                 val merged = scrubReactionLocked(item.copy(
-                    unread = previous?.unread ?: item.unread,
+                    unread = previous?.unread ?: (item.unread && !readEarlierLocked(item)),
                     reactedTo = item.reactedTo ?: previous?.reactedTo,
                     threadRoot = item.threadRoot ?: previous?.threadRoot,
                     receiptEventId = item.receiptEventId ?: previous?.receiptEventId,
@@ -798,13 +806,13 @@ class MatrixActivity(private val userId: String, scope: CoroutineScope,
     }
 }
 
-private sealed interface EventContentRead {
+internal sealed interface EventContentRead {
     data class Ready(val content: TimelineEventContent) : EventContentRead
     data object Redacted : EventContentRead
     data object Failed : EventContentRead
 }
 
-private fun readEventContent(event: TimelineEvent): EventContentRead = try {
+internal fun readEventContent(event: TimelineEvent): EventContentRead = try {
     EventContentRead.Ready(event.content())
 } catch (error: ClientException.Generic) {
     if (error.msg == "Failed to get original content") EventContentRead.Redacted else EventContentRead.Failed

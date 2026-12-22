@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 
@@ -61,7 +62,7 @@ internal fun ThreadCopyQuote(origin: ThreadOrigin?, late: Boolean, onOpen: ((Str
 private fun QuoteLines(enabled: Boolean, late: Boolean, label: String, onOpen: () -> Unit, lines: @Composable () -> Unit) {
     val colors = SlatrixTheme.colors
     Row(Modifier.then(if (late) Modifier.fillMaxWidth(UiMetrics.LateQuoteShare) else Modifier).height(IntrinsicSize.Min).padding(top = UiMetrics.LineGap, bottom = UiMetrics.GapTiny)
-        .clickable(enabled = enabled, onClickLabel = label, onClick = onOpen),
+        .clip(MaterialTheme.shapes.extraSmall).clickable(enabled = enabled, onClickLabel = label, onClick = onOpen),
         horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall)) {
         Box(Modifier.width(UiMetrics.QuoteBar).fillMaxHeight().background(colors.quoteBar, MaterialTheme.shapes.extraSmall))
         Column { lines() }

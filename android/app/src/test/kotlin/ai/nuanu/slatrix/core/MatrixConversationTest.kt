@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -80,18 +81,95 @@ class MatrixConversationTest {
         conversation.close()
     }
 
-    @Test fun aFailedReadReceiptStaysQuietAndALaterReadRetries() = runTest {
+    @Test fun aReadReceiptTheNetworkLostGoesOutLaterByItself() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
-        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        val room = ConversationRoom(timeline)
+        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
         conversation.state.first { it.rows.messages.isNotEmpty() }
         timeline.receiptFailure = IllegalStateException("Offline")
 
-        assertFalse(conversation.markRead("\$one"))
-        assertNull(conversation.state.value.error)
+        val read = async { conversation.markRead("\$one") }
+        runCurrent()
+        assertNull("It stays quiet", conversation.state.value.error)
         timeline.receiptFailure = null
-        assertTrue(conversation.markRead("\$one"))
-        assertEquals(ReceiptType.READ to "\$one", timeline.receipts.receive())
+        assertTrue(read.await())
+        assertFalse(room.markedUnread)
         conversation.close()
+    }
+
+    // capability: conversation.read
+    @Test fun leavingTheConversationDoesNotCallBackItsReadReceipt() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
+        val room = ConversationRoom(timeline)
+        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
+        conversation.state.first { it.rows.messages.isNotEmpty() }
+        val sending = CompletableDeferred<Unit>().also { timeline.receiptSending = it }
+
+        val screen = launch { conversation.markRead("\$one") }
+        runCurrent()
+        screen.cancel()
+        sending.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(room.markedUnread)
+        conversation.close()
+    }
+
+    // capability: conversation.mark-unread
+    @Test fun markingUnreadDropsAReadThatStillWaitsForTheNetwork() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
+        val room = ConversationRoom(timeline)
+        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
+        conversation.state.first { it.rows.messages.isNotEmpty() }
+        timeline.receiptFailure = IllegalStateException("Offline")
+        launch { conversation.markRead("\$one") }
+        runCurrent()
+
+        assertTrue(conversation.markUnread())
+        // Marking unread leaves the conversation, which ends the visit's hold.
+        conversation.clearVisit()
+        timeline.receiptFailure = null
+        advanceUntilIdle()
+        assertTrue(room.markedUnread)
+        conversation.close()
+    }
+
+    // capability: conversation.read
+    @Test fun aReadThatWaitsForTheNetworkLeavesWhatCameAfterItUnread() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("stable-1", "\$one", "Hello")))
+        val room = ConversationRoom(timeline)
+        val conversation = MatrixConversation(backgroundScope, room, work = StandardTestDispatcher(testScheduler))
+        conversation.state.first { it.rows.messages.isNotEmpty() }
+        timeline.receiptFailure = IllegalStateException("Offline")
+        val read = async { conversation.markRead("\$one") }
+        runCurrent()
+
+        val edited = TimelineItemContent.MsgLike(MsgLikeContent(
+            MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Hello, all", null)), "Hello, all", true, null)),
+            null, null, null))
+        timeline.emit(listOf(TimelineDiff.Set(0u, conversationItem("stable-1", "\$one", "Hello, all", content = edited))))
+        timeline.receiptFailure = null
+        assertFalse(read.await())
+        assertTrue(room.markedUnread)
+        assertTrue(timeline.receipts.tryReceive().isFailure)
+        conversation.close()
+    }
+
+    // capability: conversation.read
+    @Test fun markingTheChannelUnreadLeavesItsThreadsReadsAlone() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("root", "\$root", "Plan?"), conversationItem("reply", "\$reply", "Friday")))
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = StandardTestDispatcher(testScheduler))
+        val channel = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(emptyList())),
+            work = StandardTestDispatcher(testScheduler))
+        thread.state.first { state -> state.rows.messages.any { it.eventId == "\$reply" } }
+        timeline.receiptFailure = IllegalStateException("Offline")
+        val read = async { thread.markRead("\$reply") }
+        runCurrent()
+
+        assertTrue(channel.markUnread())
+        timeline.receiptFailure = null
+        assertTrue(read.await())
+        thread.close()
+        channel.close()
     }
 
     // capability: conversation.read
@@ -517,8 +595,8 @@ class MatrixConversationTest {
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
         val state = conversation.state.first { it.rows.isNotEmpty() }
         assertEquals(listOf(
-            MessageReaction("👍", 2, true, listOf("@mira:example.org", "@me:example.org")),
-            MessageReaction("🎉", 1, false, listOf("@sam:example.org")),
+            MessageReaction("👍", 2, true, listOf("@mira:example.org", "@me:example.org"), 1_700_000_000_000L),
+            MessageReaction("🎉", 1, false, listOf("@sam:example.org"), 1_700_000_000_000L),
         ), state.rows.messages.single().reactions)
         assertEquals("@me:example.org", state.ownUserId)
         conversation.close()
@@ -1527,6 +1605,31 @@ class MatrixConversationTest {
         conversation.close()
     }
 
+    // capability: conversation.unread-line
+    @Test fun anUnreadConversationWithoutItsReadMarkerYetHasItsNewLineForThatVisitOnly() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"), conversationItem("next", "\$next", "Unread")))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), at = "\$old", resume = true)
+        assertEquals("\$next", conversation.state.first { !it.loading }.firstUnread)
+
+        conversation.clearVisit()
+        assertNull("Read by then", conversation.state.first { it.firstUnread == null }.firstUnread)
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("later", "\$later", "Later"))))
+        assertNull(conversation.state.first { it.rows.messages.size == 3 }.firstUnread)
+        conversation.close()
+    }
+
+    // capability: conversation.jump-to-message
+    @Test fun aSecondJumpToTheSameMessageLandsAgain() = runTest {
+        val conversation = MatrixConversation(backgroundScope,
+            ConversationRoom(ConversationTimeline(listOf(conversationItem("one", "\$one", "Hello")))), at = "\$one")
+        assertFalse(conversation.state.first { it.highlight == "\$one" }.landed)
+        conversation.landed()
+        assertTrue(conversation.state.value.landed)
+        assertTrue(conversation.show("\$one"))
+        assertFalse(conversation.state.value.landed)
+        conversation.close()
+    }
+
     @Test fun anUnreadConversationWhoseReadMarkerIsOnAThreadReplyOpensLive() = runTest {
         // Around a thread reply the SDK shows only its thread, so the channel stays live, as on the Mac.
         val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
@@ -1721,40 +1824,76 @@ class MatrixConversationTest {
         conversation.close()
     }
 
+    /** A message with a thread, as its channel holds it. */
+    private fun threadRoot(id: String, body: String, latestId: String, latestSender: String, latestAt: ULong,
+        sender: String = "@sam:example.org") =
+        conversationItem(id, "\$$id", body, sender = sender, editable = sender == "@me:example.org",
+            content = TimelineItemContent.MsgLike(MsgLikeContent(
+            MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent(body, null)), body, false, null)),
+            null, null,
+            object : ThreadSummary(NoHandle) {
+                override fun numReplies(): ULong = 2u
+                override fun latestEvent(): EmbeddedEventDetails = EmbeddedEventDetails.Ready(
+                    TimelineItemContent.MsgLike(MsgLikeContent(
+                        MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Reply", null)), "Reply", false, null)),
+                        null, null, null)),
+                    latestSender, ProfileDetails.Ready("Sam", false, null, null, null),
+                    latestAt, EventOrTransactionId.EventId(latestId))
+            })))
+
+    // capability: message.thread-summary
+    @Test fun aThreadYouWroteInHasItsAnswerUnread() = runTest {
+        val timeline = ConversationTimeline(listOf(threadRoot("t1", "Lunch?", "\$mine", "@me:example.org", 2_000u)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline))
+        conversation.state.first { it.rows.isNotEmpty() }
+        timeline.emit(listOf(TimelineDiff.Set(0u, threadRoot("t1", "Lunch?", "\$answer", "@sam:example.org", 3_000u))))
+        assertEquals(setOf("\$t1"), conversation.state.first { it.unreadThreadRoots.isNotEmpty() }.unreadThreadRoots)
+        conversation.close()
+    }
+
+    // capability: message.thread-summary
+    @Test fun aReplyWrittenInItsThreadStillCountsAfterARestart() = runTest {
+        var kept: String? = null
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(listOf(
+            conversationItem("t1", "\$t1", "Lunch?"), conversationItem("mine", "\$mine", "Yes", editable = true, sender = "@me:example.org")))),
+            threadRoot = "\$t1", written = WrittenThreads { kept = it })
+        thread.state.first { state -> state.rows.messages.any { it.eventId == "\$mine" } }
+        thread.close()
+
+        val channel = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(listOf(
+            threadRoot("t1", "Lunch?", "\$answer", "@sam:example.org", 3_000u),
+            threadRoot("t2", "Someone else's thread", "\$other", "@sam:example.org", 3_000u)))), written = WrittenThreads(kept))
+        assertEquals(setOf("\$t1"), channel.state.first { it.unreadThreadRoots.isNotEmpty() }.unreadThreadRoots)
+        channel.close()
+    }
+
     // capability: message.thread-summary
     @Test fun channelThreadRepliesTrackUnreadFromPublicAndPrivateReceiptsAndClearLocally() = runTest {
-        fun threadRoot(id: String, body: String, latestId: String, latestSender: String, latestAt: ULong) =
-            conversationItem(id, "\$$id", body, content = TimelineItemContent.MsgLike(MsgLikeContent(
-                MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent(body, null)), body, false, null)),
-                null, null,
-                object : ThreadSummary(NoHandle) {
-                    override fun numReplies(): ULong = 2u
-                    override fun latestEvent(): EmbeddedEventDetails = EmbeddedEventDetails.Ready(
-                        TimelineItemContent.MsgLike(MsgLikeContent(
-                            MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Reply", null)), "Reply", false, null)),
-                            null, null, null)),
-                        latestSender, ProfileDetails.Ready("Sam", false, null, null, null),
-                        latestAt, EventOrTransactionId.EventId(latestId))
-                })))
-
         val timeline = ConversationTimeline(listOf(
             threadRoot("t1", "Unread thread", "\$r1", "@sam:example.org", 2_000u),
             threadRoot("t2", "Own latest reply", "\$r2", "@me:example.org", 2_000u),
             threadRoot("t3", "Privately read", "\$r3", "@sam:example.org", 2_000u),
             threadRoot("t4", "Same-ms unread", "\$r4-new", "@sam:example.org", 2_000u),
+            threadRoot("t5", "Someone else's thread", "\$r5", "@sam:example.org", 2_000u),
+            threadRoot("t6", "Your thread", "\$r6", "@sam:example.org", 2_000u, sender = "@me:example.org"),
         ))
         val room = ConversationRoom(timeline)
         // Unresolvable unthreaded receipt with huge client time must NOT clear any unread thread.
         room.receipts[ReceiptType.READ to ReceiptThread.Unthreaded] = UserReceipt("\$missing", Receipt(9_999u))
+        room.receipts[ReceiptType.READ to ReceiptThread.Thread("\$t3")] = UserReceipt("\$r3-old", Receipt(1_000u))
+        room.eventTimestamps["\$r3-old"] = 1_000u
         room.receipts[ReceiptType.READ_PRIVATE to ReceiptThread.Thread("\$t3")] = UserReceipt("\$r3", Receipt(2_000u))
         room.receipts[ReceiptType.READ to ReceiptThread.Thread("\$t4")] = UserReceipt("\$r4-old", Receipt(2_000u))
+        // Reading a thread joins it, privately too, as in the Threads list; $t5 was never opened.
+        room.receipts[ReceiptType.READ_PRIVATE to ReceiptThread.Thread("\$t1")] = UserReceipt("\$r1-old", Receipt(1_000u))
+        room.eventTimestamps["\$r1-old"] = 1_000u
         room.eventTimestamps["\$r3"] = 2_000u
         room.eventTimestamps["\$r4-old"] = 2_000u
 
         val conversation = MatrixConversation(backgroundScope, room)
         try {
             val loaded = withContext(Dispatchers.Default) {
-                withTimeout(2_000) { conversation.state.first { it.unreadThreadRoots == setOf("\$t1", "\$t4") } }
+                withTimeout(2_000) { conversation.state.first { it.unreadThreadRoots == setOf("\$t1", "\$t4", "\$t6") } }
             }
             val byId = loaded.rows.messages.associateBy { it.eventId }
             assertEquals(true, byId.getValue("\$t1").shownThread?.unread)
@@ -1767,7 +1906,7 @@ class MatrixConversationTest {
                 withTimeout(2_000) { conversation.state.first { "\$t1" !in it.unreadThreadRoots } }
             }
             assertEquals(false, afterOne.rows.messages.single { it.eventId == "\$t1" }.shownThread?.unread)
-            assertEquals(setOf("\$t4"), afterOne.unreadThreadRoots)
+            assertEquals(setOf("\$t4", "\$t6"), afterOne.unreadThreadRoots)
 
             val snapshot = conversation.snapshotThreads()
             // A newer reply arriving on `$t4` after the snapshot must keep its unread dot when the snapshot applies.
@@ -1781,7 +1920,10 @@ class MatrixConversationTest {
             }
             conversation.markAllLocalThreadsRead(snapshot)
             conversation.markLocalThreadRead("\$t4", "\$r4-old", 2_000L)
-            assertEquals("Newer reply after snapshot stays unread", setOf("\$t4"), conversation.state.value.unreadThreadRoots)
+            val afterSnapshot = withContext(Dispatchers.Default) {
+                withTimeout(2_000) { conversation.state.first { "\$t6" !in it.unreadThreadRoots } }
+            }
+            assertEquals("Newer reply after snapshot stays unread", setOf("\$t4"), afterSnapshot.unreadThreadRoots)
 
             val freshSnapshot = conversation.snapshotThreads()
             conversation.markAllLocalThreadsRead(freshSnapshot)
@@ -2119,6 +2261,7 @@ private class JumpRoom(private val live: Timeline, private val around: Timeline,
     val receipts = mutableMapOf<Pair<ReceiptType, ReceiptThread>, UserReceipt>()
     val eventTimestamps = mutableMapOf<String, ULong>()
     var receiptFailure: Exception? = null
+    override fun id(): String = "!design:example.org"
     override suspend fun loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String): UserReceipt? {
         receiptFailure?.let { throw it }
         return receipts[receiptType to thread]
@@ -2143,7 +2286,7 @@ private class JumpRoom(private val live: Timeline, private val around: Timeline,
     }
 }
 
-private class ConversationRoom(private val value: Timeline) : Room(NoHandle) {
+internal class ConversationRoom(private val value: Timeline) : Room(NoHandle) {
     /** The server's list of the room's threads, newest activity first. */
     var threads = emptyList<ThreadListItem>()
     val receipts = mutableMapOf<Pair<ReceiptType, ReceiptThread>, UserReceipt>()
@@ -2210,7 +2353,7 @@ private class SentHandle(private val transaction: String) : SendHandle(NoHandle)
     override fun transactionId(): String = transaction
 }
 
-private class ConversationTimeline(private val cached: List<TimelineItem>) : Timeline(NoHandle) {
+internal class ConversationTimeline(private val cached: List<TimelineItem>) : Timeline(NoHandle) {
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<TimelineListener>()
     val page = CompletableDeferred<Boolean>()
     val pageStarted = CompletableDeferred<Unit>()
@@ -2275,6 +2418,8 @@ private class ConversationTimeline(private val cached: List<TimelineItem>) : Tim
         return try { page.await() } finally { pageCancelled.complete(Unit) }
     }
     var receiptFailure: Exception? = null
+    /** Holds a receipt on its way until it completes. */
+    var receiptSending: CompletableDeferred<Unit>? = null
     override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) {
         receiptFailure?.let { throw it }
         receipts.send(receiptType to eventId)
@@ -2284,6 +2429,7 @@ private class ConversationTimeline(private val cached: List<TimelineItem>) : Tim
     var unshownLatest: String? = null
     override suspend fun markAsRead(receiptType: ReceiptType) {
         receiptFailure?.let { throw it }
+        receiptSending?.await()
         receipts.send(receiptType to checkNotNull(unshownLatest ?: held.lastOrNull { it != null }))
     }
     private fun eventIdOf(item: TimelineItem) = (item.asEvent()?.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId
@@ -2319,7 +2465,7 @@ private class ConversationTimeline(private val cached: List<TimelineItem>) : Tim
     }
 }
 
-private class ConversationContent(val type: MessageType) : RoomMessageEventContentWithoutRelation(NoHandle) {
+internal class ConversationContent(val type: MessageType) : RoomMessageEventContentWithoutRelation(NoHandle) {
     var mentions: Mentions? = null
     override fun withMentions(mentions: Mentions): RoomMessageEventContentWithoutRelation {
         this.mentions = mentions
