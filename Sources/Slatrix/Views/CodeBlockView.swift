@@ -372,7 +372,7 @@ struct CodeBlockView: View {
         .clipShape(shape)
         .overlay(alignment: .topTrailing) {
             if language == nil {
-                CodeCopyButton(code: code, messageID: messageID, cardHovered: true, onCopy: onCopy)
+                CodeCopyButton(code: code, messageID: messageID, cardHovered: true, alignment: .center, onCopy: onCopy)
                     .background(colors.overlay, in: RoundedRectangle(cornerRadius: m(6)))
                     .overlay(RoundedRectangle(cornerRadius: m(6)).strokeBorder(colors.border, lineWidth: 1))
                     .focused($copyFocused)
@@ -389,6 +389,7 @@ private struct CodeCopyButton: View {
     let code: String
     let messageID: String?
     let cardHovered: Bool
+    var alignment = Alignment.trailing
     let onCopy: (String) -> Void
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
@@ -401,6 +402,7 @@ private struct CodeCopyButton: View {
             horizontalPadding: m(7),
             verticalPadding: m.sp2,
             restForeground: cardHovered ? appearance.colors.textSecondary : appearance.colors.textTertiary,
+            alignment: alignment,
             helpText: "Copy code",
             copiedAccessibilityLabel: "Copied code",
             action: { onCopy(code) }
@@ -445,6 +447,8 @@ struct CopyFeedbackButton: View {
     var verticalPadding: CGFloat
     var restForeground: Color? = nil
     var disabled = false
+    /// Where the shorter "Copy" sits in the room kept for "Copied".
+    var alignment = Alignment.trailing
     let helpText: String
     let copiedAccessibilityLabel: String
     let action: () -> Void
@@ -465,7 +469,7 @@ struct CopyFeedbackButton: View {
             copyGeneration += 1
         } label: {
             // Keep both labels in one ZStack so Copy → Copied never widens the button or wraps the bar.
-            ZStack(alignment: .trailing) {
+            ZStack(alignment: alignment) {
                 label(symbol: "doc.on.doc", title: "Copy", semibold: false)
                     .foregroundStyle(hovering ? colors.textPrimary : resting)
                     .opacity(copied ? 0 : 1)
