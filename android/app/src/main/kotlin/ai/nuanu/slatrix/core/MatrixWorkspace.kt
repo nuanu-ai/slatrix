@@ -220,9 +220,14 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
 
     fun back() = select(null)
 
-    /** Reads [open] through [eventId], then runs [onRead], also when that takes until after the reader left. */
-    fun read(open: OpenChannel, eventId: String, onRead: () -> Unit) {
-        session.launch { if (open.conversation?.markRead(eventId) == true) onRead() }
+    /**
+     * Reads [open] through [eventId], then says how far that went, for its alerts, Activity and thread dots to clear as
+     * far and no farther. The receipt can take until after the reader left, and newer messages come meanwhile.
+     */
+    fun read(open: OpenChannel, eventId: String, onRead: (throughTimestamp: Long) -> Unit) {
+        val conversation = open.conversation ?: return
+        val message = conversation.state.value.rows.lastOrNull { (it as? ConversationMessage)?.eventId == eventId } as? ConversationMessage
+        session.launch { if (message != null && conversation.markRead(eventId)) onRead(message.timestamp) }
     }
 
     /**

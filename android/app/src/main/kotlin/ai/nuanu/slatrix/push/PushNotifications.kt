@@ -11,7 +11,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.service.notification.StatusBarNotification
 import ai.nuanu.slatrix.MainActivity
 import ai.nuanu.slatrix.R
 import ai.nuanu.slatrix.core.EventContentRead
@@ -64,12 +63,6 @@ class PushNotifications(private val context: Context) {
      * its thread [threadRoot], or with no room every one. Reading a channel doesn't read its threads.
      */
     fun clearMessages(roomId: String? = null, threadRoot: String? = null, throughTimestamp: Long? = null) =
-        clear(messages(roomId, threadRoot, throughTimestamp))
-
-    fun clear(alerts: List<StatusBarNotification>) = alerts.forEach { manager.cancel(it.tag, it.id) }
-
-    /** The message alerts showing now that [clearMessages] would clear. */
-    fun messages(roomId: String? = null, threadRoot: String? = null, throughTimestamp: Long? = null): List<StatusBarNotification> =
         manager.activeNotifications.filter { active ->
             val extras = active.notification.extras
             val alertThread = extras?.getString(THREAD_ID)
@@ -78,7 +71,7 @@ class PushNotifications(private val context: Context) {
                 (roomId == null || active.tag == roomId) &&
                 (roomId == null || alertThread == threadRoot) &&
                 (throughTimestamp == null || alertTime <= 0L || alertTime <= throughTimestamp)
-        }
+        }.forEach { manager.cancel(it.tag, it.id) }
 
     /** Clears what [read] covers: a room you left keeps nothing, its threads' alerts included. */
     fun clearRead(read: ReadRoom) =
