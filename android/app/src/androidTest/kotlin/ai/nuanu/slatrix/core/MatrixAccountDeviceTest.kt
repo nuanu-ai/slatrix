@@ -463,6 +463,23 @@ class MatrixAccountDeviceTest {
         assertEquals(next.authenticatedSession, store.load()?.session)
     }
 
+    @Test fun anExpiredSessionSaysSoUntilItsTokenIsRefreshed() = runBlocking {
+        lateinit var session: ClientSessionDelegate
+        val client = AuthClient()
+        val account = MatrixAccount(scope, store, File(directory, "matrix"), oauthConfiguration) { _, _, _, _, delegate ->
+            session = delegate
+            client
+        }
+        discoverServer(account)
+        account.signIn("alice", "password")
+        withTimeout(5_000) { account.state.first { it is AccountState.Connected } }
+
+        client.delegate!!.didReceiveAuthError(isSoftLogout = true)
+        assertEquals("Your session expired. Sign out, then sign in again.", (account.state.value as AccountState.Connected).warning)
+        session.saveSessionInKeychain(client.authenticatedSession.copy(accessToken = "refreshed-access"))
+        assertNull((account.state.value as AccountState.Connected).warning)
+    }
+
     @Test fun aTokenRefreshedWhileSignInFinishesIsTheOneSaved() = runBlocking {
         var delegate: ClientSessionDelegate? = null
         val refreshed = AuthClient().authenticatedSession.copy(accessToken = "refreshed-access", refreshToken = "refreshed-refresh")

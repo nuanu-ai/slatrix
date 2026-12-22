@@ -99,6 +99,8 @@ class SessionStore(context: Context) {
         requireDirectory()
         file.delete()
         if (hasFile()) throw IOException("Saved session could not be removed")
+        // The next session makes its own key; one that is damaged would refuse it forever.
+        try { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias) } catch (_: Exception) { }
     }
 
     private fun requireDirectory() {
