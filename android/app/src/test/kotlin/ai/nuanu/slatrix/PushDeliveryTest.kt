@@ -15,6 +15,9 @@ import ai.nuanu.slatrix.push.PushRegistrationWorker
 import ai.nuanu.slatrix.push.SendWorker
 import ai.nuanu.slatrix.core.ConnectionState
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -87,6 +90,23 @@ class PushDeliveryTest {
         } finally {
             following.cancel()
         }
+    }
+
+    // capability: composer.send
+    @Test fun aBackgroundDeliveryEndsWithItsAccountOrWhenItsTimeIsUp() = runTest {
+        val client = object : Client(NoHandle) {}
+        val signedIn = MutableStateFlow<Client?>(client)
+        val rooms = MutableStateFlow<ai.nuanu.slatrix.core.MatrixRooms?>(null)
+        val delivery = backgroundScope.async { SendWorker.finish(60_000, { client }, signedIn, rooms) }
+        runCurrent()
+        assertFalse(delivery.isCompleted)
+        signedIn.value = null
+        assertTrue("What waited went with the account", delivery.await())
+
+        signedIn.value = client
+        assertFalse("Its rooms never came up", SendWorker.finish(60_000, { client }, signedIn, rooms))
+        assertFalse("Nor did the session", SendWorker.finish(60_000, { awaitCancellation() }, signedIn, rooms))
+        assertTrue("Signed out", SendWorker.finish(60_000, { null }, signedIn, rooms))
     }
 
     // capability: notifications.alert
