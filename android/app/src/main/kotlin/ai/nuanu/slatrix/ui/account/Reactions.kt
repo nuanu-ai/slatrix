@@ -76,20 +76,19 @@ import androidx.compose.ui.text.font.FontWeight
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-internal fun Reactions(reactions: List<MessageReaction>, own: Boolean, me: String?, names: Map<String, String>, modifier: Modifier,
+internal fun Reactions(reactions: List<MessageReaction>, settled: MutableSet<String>, own: Boolean, me: String?, names: Map<String, String>, modifier: Modifier,
     onToggle: ((String) -> Unit)?, onShowWho: () -> Unit) {
     val colors = SlatrixTheme.colors
     val context = LocalContext.current
-    val mounted = remember { reactions.mapTo(mutableSetOf()) { it.key } }
     val haptics = LocalHapticFeedback.current
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapTiny, if (own) Alignment.End else Alignment.Start),
         verticalArrangement = Arrangement.spacedBy(UiMetrics.GapTiny)) {
         for (reaction in reactions) {
             key(reaction.key) {
-                val existed = remember { reaction.key in mounted }
+                val existed = remember { reaction.key in settled }
                 val scale = remember { Animatable(if (existed) 1f else 0.85f) }
                 LaunchedEffect(Unit) {
-                    mounted += reaction.key
+                    settled += reaction.key
                     if (!existed) {
                         if (coroutineContext.isMotionReduced(context)) scale.snapTo(1f)
                         else scale.animateTo(1f, Motion.chip(Motion.UnitThreshold))

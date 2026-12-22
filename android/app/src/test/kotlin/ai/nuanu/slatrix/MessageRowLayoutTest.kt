@@ -79,7 +79,7 @@ class MessageRowLayoutTest {
     private data class Case(val content: String = "ok", val width: Int = 320, val scale: Float = 1f, val rtl: Boolean = false,
         val clock: Locale = Locale.US, val who: String = "named", val quote: String = "none", val replies: Int = 0, val marked: Boolean = false,
         val state: MessageSendState = MessageSendState.Sent, val seen: Boolean = false, val reactions: Int = 0,
-        /** The quote that took the place of one still loading. */
+        /** The quote that took the place of one still loading, or one that seemed gone. */
         val arrived: String? = null)
 
     private val source = TestMediaSource("mxc://example.org/file")
@@ -155,7 +155,7 @@ class MessageRowLayoutTest {
                 key(shown.copy(state = MessageSendState.Sent, seen = false, reactions = 0, arrived = null)) {
                     Box(Modifier.width(shown.width.dp).testTag("row").wrapContentHeight(Alignment.Top, unbounded = true)) {
                         LiveMessageRow(message(shown), true, false, shown.who != "nameless", null, emptyMap(), { _, key -> reacted += key }, { reacted += "who" }, {}, { _, _ -> }, {},
-                            { _, _, _, _ -> awaitCancellation() }, videos, false, {}, {}, {}, { origin.await() }, {}, false, pinned = shown.marked, saved = shown.marked) {}
+                            { _, _, _, _ -> awaitCancellation() }, videos, false, {}, {}, {}, { origin.await() }, {}, false, pinned = shown.marked, saved = shown.marked) { _, _ -> }
                     }
                 }
             }
@@ -273,7 +273,7 @@ class MessageRowLayoutTest {
     /** Few cases that still put every value of each property beside every value of each other. */
     private fun pairs(): List<Case> {
         val properties = listOf(contents, listOf(280, 320, 360, 411, 600), listOf(0.85f, 1f, 1.15f, 1.5f, 2f), listOf(false, true), listOf(Locale.US, Locale.UK, spain),
-            listOf("yours", "named", "long name", "grouped", "nameless"), listOf("none", "short", "long", "loading", "thread"), listOf(0, 1, 12), listOf(false, true))
+            listOf("yours", "named", "long name", "grouped", "nameless"), listOf("none", "short", "long", "loading", "unavailable", "thread"), listOf(0, 1, 12), listOf(false, true))
         val open = properties.indices.flatMap { a -> (a + 1 until properties.size).flatMap { b ->
             properties[a].indices.flatMap { x -> properties[b].indices.map { y -> (a to x) to (b to y) } } } }.toMutableSet()
         val cases = mutableListOf<Case>()
@@ -302,7 +302,7 @@ class MessageRowLayoutTest {
             fun later(what: String, next: Measured) {
                 found += problems(case, next) + moved(plain, next).map { "$what: $it" }
             }
-            if (case.quote == "loading") for (quote in listOf("short", "long", "unavailable")) later("a $quote quote arrives", measure(case.copy(arrived = quote)))
+            if (case.quote == "loading" || case.quote == "unavailable") for (quote in listOf("short", "long", "unavailable") - case.quote) later("a $quote quote arrives", measure(case.copy(arrived = quote)))
             // Half turn out copies of a thread's reply, half ordinary quotes.
             if (case.quote == "thread") {
                 origin.complete(ThreadOrigin("\$t", "The first message of a thread, longer than any bubble is wide on a phone").takeIf { index % 2 == 0 })

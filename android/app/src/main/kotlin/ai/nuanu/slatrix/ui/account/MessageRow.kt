@@ -27,7 +27,6 @@ import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -39,6 +38,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -83,6 +83,9 @@ import kotlin.math.roundToInt
 /** How far a bubble gives under a finger held on it. */
 private const val HeldScale = 0.98f
 
+/** How long after a long press the bubble waits for what it holds to answer it first. */
+private const val AnswerMillis = 32L
+
 internal fun timeLabel(timestamp: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(timestamp))
 
 /**
@@ -97,18 +100,22 @@ internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, af
     onPerson: (String) -> Unit, loadThreadOrigin: suspend (String) -> ThreadOrigin?, onReply: ((ConversationMessage) -> Unit)?,
     /** Brought forward over the message sheet, on a shadow. */
     lifted: Boolean,
+    /** The row this is a copy of kept a width for its quote. */
+    lateQuote: Boolean = false,
     pinned: Boolean = false, saved: Boolean = false,
     /** How strongly the bubble is lit after a jump to it, from 0 to 1; read as it draws. */
     highlight: () -> Float = { 0f },
-    /** Opens the message sheet, with where the row's top is in the window. */
-    onMenu: (y: Float) -> Unit) {
+    /** Opens the message sheet, with where the row's top is in the window and whether its quote keeps a width of its own. */
+    onMenu: (y: Float, lateQuote: Boolean) -> Unit) {
     val colors = SlatrixTheme.colors
     val failed = message.sendState == MessageSendState.Failed
     val deleted = message.kind == MessageKind.Deleted
     val own = message.own
     // Where the row is matters only to a press, so nothing follows it as it scrolls.
     val place = remember { object { var row: LayoutCoordinates? = null } }
-    fun menu() = onMenu(place.row?.takeIf { it.isAttached }?.positionInWindow()?.y ?: 0f)
+    // What isn't there on the first frame may still come, a quote that seems gone too.
+    val late = remember(message.id) { lateQuote || message.repliedToThread || message.replyTo?.state.let { it != null && it != ReplyPreview.State.Ready } }
+    fun menu() = onMenu(place.row?.takeIf { it.isAttached }?.positionInWindow()?.y ?: 0f, late)
     val haptics = LocalHapticFeedback.current
     // A swipe right replies, as in a messenger: the bubble follows the finger, a circular reply pill pops with accent tint
     // and a haptic tick at the threshold, and release springs home; read in graphicsLayer/draw so dragging never recomposes.
@@ -158,8 +165,8 @@ internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, af
     // What a deleted message said fades first, in place; then the bubble takes its new size.
     var emptied by remember(message.id) { mutableStateOf(deleted) }
     val said = remember(message.id) { object { var message = message } }
-    if (!deleted) said.message = message
     val fading = deleted && !emptied
+    if (!fading) said.message = message
     val shown = if (fading) said.message else message
     val fade = remember(message.id) { Animatable(1f) }
     LaunchedEffect(message.id, deleted) {
@@ -167,29 +174,29 @@ internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, af
         emptied = deleted
         fade.snapTo(1f)
     }
+    // The reactions a message came with stay still; those added later spring in.
+    val settled = remember(message.id) { message.reactions.mapTo(mutableSetOf()) { it.key } }
     val strength = if (fading) fade::value else null
     val give = remember(message.id) { Animatable(1f) }
     val openMenu by rememberUpdatedState(::menu)
     val menuHaptics by rememberUpdatedState { haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
-    // An attachment answers a long press itself, so a press on one is not the bubble's to answer again.
-    val press = remember(message.id) { object { var onAttachment = false } }
-    val onAttachmentPress = remember(press) { { press.onAttachment = true } }
+    // A picture or a file answers a long press itself, tick and all, and then the bubble doesn't again.
+    val press = remember(message.id) { object { var answered = false } }
     val bubble = @Composable { Bubble(shown, named, me, names, onOpenThread, onOpenReplies, onOpenReply, loadPicture, videos, opening, onOpenFile, onView,
-        onPerson, loadThreadOrigin, ::menu, onAttachmentPress, shape, pinned, saved, strength, Modifier.pointerInput(message.id, failed) {
-            detectHold(claim = !failed, onDown = { press.onAttachment = false }, onNear = { near ->
+        onPerson, loadThreadOrigin, { press.answered = true; menu() }, late, shape, pinned, saved, strength, Modifier.pointerInput(message.id, failed) {
+            detectHold(claim = !failed, onDown = { press.answered = false }, onNear = { near ->
                 swipes.launch {
                     if (near && !coroutineContext.isMotionReduced(context)) give.animateTo(HeldScale, Motion.hold())
                     else if (!near) give.animateTo(1f, Motion.snappy(Motion.UnitThreshold))
                 }
-            }) { if (!press.onAttachment) { menuHaptics(); openMenu() } }
+            }) { if (!press.answered) { menuHaptics(); openMenu() } }
         }.graphicsLayer { scaleX = give.value; scaleY = give.value }
             .then(if (lifted) Modifier.lift(shape) else Modifier)
             .bubble(shape, if (own) colors.accentFill else colors.bubbleIn, if (own) Color.Transparent else colors.bubbleEdge)
-            .highlighted(shape, colors.highlight, over = shown.attachment?.kind.let { it == MessageAttachment.Kind.Image || it == MessageAttachment.Kind.Video }, highlight)) }
+            .highlighted(shape, (if (own) colors.onFill else colors).bubbleHighlight, colors.highlight.copy(alpha = 1f), highlight)) }
     MessageParts(own, named, Modifier.graphicsLayer { translationX = drag.value }
         // Only a failed message answers a tap, as in Slack; any message opens its menu on a long press, with a tick.
-        .then(if (failed) Modifier.combinedClickable(onClickLabel = "Message actions", onLongClickLabel = "Message actions",
-            onLongClick = ::menu, onClick = ::menu)
+        .then(if (failed) Modifier.clickable(onClickLabel = "Message actions", onClick = ::menu).semantics { onLongClick("Message actions") { menu(); true } }
         else Modifier.pointerInput(message.id) { detectTapGestures(onLongPress = { menuHaptics(); openMenu() }) }
             .semantics(mergeDescendants = true) { onLongClick("Message actions") { menu(); true } })
         .padding(top = when {
@@ -207,7 +214,7 @@ internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, af
         bubble = { if (own) OnAccentFill(bubble) else bubble() },
         reactions = {
             if (shown.kind != MessageKind.Deleted && shown.reactions.isNotEmpty())
-                Reactions(shown.reactions, own, me, names, Modifier.faded(strength), onReact?.let { react -> { key: String -> react(message, key) } }) { onShowReactions(message) }
+                Reactions(shown.reactions, settled, own, me, names, Modifier.faded(strength), onReact?.let { react -> { key: String -> react(message, key) } }) { onShowReactions(message) }
         })
     }
 }
@@ -245,7 +252,7 @@ private fun MessageParts(own: Boolean, named: Boolean, modifier: Modifier, side:
 private fun Bubble(message: ConversationMessage, named: Boolean, me: String?, names: Map<String, String>, onOpenThread: ((String) -> Unit)?,
     onOpenReplies: ((String, Int) -> Unit)?, onOpenReply: (String) -> Unit, loadPicture: PictureLoader, videos: VideoPlayback, opening: Boolean,
     onOpenFile: (ConversationMessage) -> Unit, onView: (tile: Pair<Int, Int>) -> Unit, onPerson: (String) -> Unit,
-    loadThreadOrigin: suspend (String) -> ThreadOrigin?, onMenu: () -> Unit, onAttachmentPress: () -> Unit, shape: CornerBasedShape, pinned: Boolean, saved: Boolean,
+    loadThreadOrigin: suspend (String) -> ThreadOrigin?, onMenu: () -> Unit, late: Boolean, shape: CornerBasedShape, pinned: Boolean, saved: Boolean,
     /** How much of what it holds still shows, while a deleted message's words leave. */
     strength: (() -> Float)?, modifier: Modifier) = Box(modifier) {
     val colors = SlatrixTheme.colors
@@ -264,7 +271,6 @@ private fun Bubble(message: ConversationMessage, named: Boolean, me: String?, na
             if (!message.own && !message.grouped && named) Text(message.senderName, Modifier.clip(MaterialTheme.shapes.extraSmall).clickable(role = Role.Button) { onPerson(message.senderId) },
                 style = MaterialTheme.typography.labelLarge, color = colors.person(message.colorIndex), maxLines = 1, overflow = TextOverflow.Ellipsis)
             message.replyTo.takeUnless { deleted }?.let { reply ->
-                val late = remember(message.id) { message.repliedToThread || reply.state == ReplyPreview.State.Loading }
                 // A copy of a thread reply names its thread, and turns out an ordinary quote if its reply isn't in one.
                 var origin by remember(message.id) { mutableStateOf<ThreadOrigin?>(null) }
                 var notInThread by remember(message.id) { mutableStateOf(false) }
@@ -276,16 +282,7 @@ private fun Bubble(message: ConversationMessage, named: Boolean, me: String?, na
                 else ReplyQuote(reply, late) { onOpenReply(reply.eventId) }
             }
         },
-        attachment = {
-            attachment?.let {
-                Box(Modifier.pointerInput(onAttachmentPress) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        onAttachmentPress()
-                    }
-                }) { Attachment(it, loadPicture, videos, opening, { onOpenFile(message) }, onMenu, onView) }
-            }
-        },
+        attachment = { attachment?.let { Attachment(it, loadPicture, videos, opening, { onOpenFile(message) }, onMenu, onView) } },
         body = { if (body) MessageBody(message, colors.textBody, me, names, onPerson) },
         time = {
             Box(Modifier.drawBehind {
@@ -388,7 +385,8 @@ private suspend fun PointerInputScope.detectHold(claim: Boolean, onDown: () -> U
         if (!stays(viewConfiguration.longPressTimeoutMillis - Motion.HoldMillis)) return@awaitEachGesture
         near = true
         onNear(true)
-        if (!stays(Motion.HoldMillis.toLong())) return@awaitEachGesture
+        // A moment more than what the bubble holds takes, so whatever answers a long press itself has.
+        if (!stays(Motion.HoldMillis + AnswerMillis)) return@awaitEachGesture
         onHold()
         do {
             val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -399,14 +397,19 @@ private suspend fun PointerInputScope.detectHold(claim: Boolean, onDown: () -> U
     }
 }
 
-private fun Modifier.faded(strength: (() -> Float)?) = if (strength == null) this else graphicsLayer { alpha = strength() }
+/** What is leaving at [strength], which no longer answers a tap. */
+private fun Modifier.faded(strength: (() -> Float)?) = if (strength == null) this else graphicsLayer { alpha = strength() }.pointerInput(Unit) {
+    awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } }
+}
 
-/** Lights the bubble in its own [shape], behind its text but over a picture, which would hide it. */
-private fun Modifier.highlighted(shape: Shape, color: Color, over: Boolean, strength: () -> Float) = drawWithContent {
+/** Lights the bubble in its own [shape]: a [tint] behind its text, and a [rim] over what it holds, which a picture can't hide. */
+private fun Modifier.highlighted(shape: Shape, tint: Color, rim: Color, strength: () -> Float) = drawWithContent {
     val light = strength()
-    if (over) drawContent()
-    if (light > 0f) drawOutline(shape.createOutline(size, layoutDirection, this), color, alpha = light)
-    if (!over) drawContent()
+    if (light == 0f) return@drawWithContent drawContent()
+    val outline = shape.createOutline(size, layoutDirection, this)
+    drawOutline(outline, tint, alpha = light)
+    drawContent()
+    drawOutline(outline, rim, alpha = light, style = Stroke(UiMetrics.LineGap.toPx()))
 }
 
 /** When a message was sent and, on yours, how far it got or that it didn't; yours keeps room for either, so no state moves the bubble. */

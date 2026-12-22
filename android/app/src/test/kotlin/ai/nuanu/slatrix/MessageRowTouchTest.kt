@@ -12,18 +12,16 @@ import ai.nuanu.slatrix.core.ReplyPreview
 import ai.nuanu.slatrix.core.RoomSummary
 import ai.nuanu.slatrix.core.UnreadBadge
 import ai.nuanu.slatrix.ui.account.LiveChannelScreen
-import ai.nuanu.slatrix.ui.account.LiveMessageRow
 import ai.nuanu.slatrix.ui.account.MessageActions
-import ai.nuanu.slatrix.ui.account.rememberVideoPlayback
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.provider.Settings
 import android.view.View
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
@@ -40,7 +38,9 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -69,23 +69,29 @@ class MessageRowTouchTest {
     private var actions by mutableStateOf(MessageActions())
     private val opened = mutableListOf<String>()
     private val felt = mutableListOf<HapticFeedbackType>()
+    private var jumpTo: String? = null
+    private lateinit var root: View
+    private var bubble = 0
 
     private fun show() = compose.setContent {
+        root = LocalView.current
         CompositionLocalProvider(
             LocalUriHandler provides object : UriHandler { override fun openUri(uri: String) { opened += uri } },
             LocalHapticFeedback provides object : HapticFeedback { override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) { felt += hapticFeedbackType } },
         ) {
             SlatrixTheme {
                 LiveChannelScreen(RoomSummary("!room:example.org", "design", false, "", UnreadBadge.None, "D", 0),
-                    ConversationState(listOf(message), "@you:example.org", loading = false, hasMore = false), ComposerState(loading = false),
+                    ConversationState(listOf(message), "@you:example.org", loading = false, hasMore = false, highlight = jumpTo), ComposerState(loading = false),
                     {}, {}, {}, {}, {}, {}, {}, {}, actions = actions, onOpenMessage = { opened += "parent" }, onPerson = { opened += it },
-                    onOpenThread = {}, onOpenReplies = { _, _ -> opened += "thread" })
+                    onOpenThread = {}, onOpenReplies = { _, _ -> opened += "thread" },
+                    onOpenFile = { opened += it.name; null })
             }
         }
     }
 
     /** The open message sheet shows its message a second time, over the first. */
     private fun text(part: String) = compose.onAllNodes(hasText(part, substring = true), useUnmergedTree = true).onFirst()
+    private fun pixels() = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also { root.draw(Canvas(it)) }
     private fun left(part: String) = text(part).fetchSemanticsNode().boundsInRoot.left
 
     // capability: message.reply
@@ -103,6 +109,18 @@ class MessageRowTouchTest {
         compose.waitForIdle()
         assertEquals("The swipe still quotes the message, as it is now", changed, quoted)
         assertEquals("and the bubble is back where it was", rest, left("The build is green"), 1f)
+    }
+
+    @Test fun aBubbleWhoseMessageIsDeletedMidSwipeComesHome() {
+        actions = MessageActions(onQuote = {})
+        show()
+        val rest = left("The build is green")
+        text("The build is green").performTouchInput { down(center); repeat(8) { moveBy(Offset(16f, 0f)) } }
+        compose.runOnIdle { }
+        assertTrue("It follows the finger", left("The build is green") > rest + 50)
+        compose.runOnIdle { message = message.copy(kind = MessageKind.Deleted) }
+        compose.waitForIdle()
+        assertEquals(rest, left("This message was deleted."), 1f)
     }
 
     @Test fun aLongPressAnywhereInABubbleOpensItsMenuAndATapStillOpensWhatIsUnderIt() {
@@ -141,6 +159,59 @@ class MessageRowTouchTest {
         text("a.md").performTouchInput { longClick() }
         compose.onNodeWithText("Reply in thread").assertIsDisplayed()
         assertEquals(listOf(HapticFeedbackType.LongPress), felt)
+    }
+
+    @Test fun aLongPressOnAFailedMessageOpensItsMenuOnce() {
+        message = message.copy(own = true, eventId = null, transactionId = "t", sendState = MessageSendState.Failed, canRetry = true)
+        show()
+        text("The build is green").performTouchInput { longClick() }
+        compose.onNodeWithText("Delete message").assertIsDisplayed()
+        assertEquals(listOf(HapticFeedbackType.LongPress), felt)
+    }
+
+    // What an attachment holds may take a press without a long press of its own.
+    @Test fun aLongPressOnAWaveformOrOnOpenInAnotherAppOpensTheMenu() {
+        message = message.copy(body = "voice.ogg", kind = MessageKind.Attachment, attachment = MessageAttachment(MessageAttachment.Kind.Audio, "voice.ogg", "audio/ogg",
+            24_000, null, null, TestMediaSource("mxc://example.org/voice"), durationMillis = 15_000, waveform = listOf(120, 600, 900, 300), isVoice = true))
+        show()
+        fun holds(node: () -> SemanticsNodeInteraction) {
+            node().performTouchInput { longClick() }
+            compose.onNodeWithText("Reply in thread").assertIsDisplayed()
+            assertEquals(listOf(HapticFeedbackType.LongPress), felt)
+            Espresso.pressBack()
+            compose.waitForIdle()
+            felt.clear()
+        }
+        holds { compose.onAllNodesWithContentDescription("Playback position", useUnmergedTree = true).onFirst() }
+        text("Voice message").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Open in another app", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        holds { text("Open in another app") }
+        assertEquals("and letting go opens nothing", emptyList<String>(), opened)
+        text("Open in another app").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("voice.ogg"), opened)
+    }
+
+    // The row knows its quote came late and reserved a width for it; the copy starts with the quote there.
+    @Test fun theBubbleLiftedOverTheMenuIsAsWideAsItsRow() {
+        val quote = ReplyPreview("\$q", ReplyPreview.State.Loading)
+        message = message.copy(body = "ok", replyTo = quote)
+        show()
+        compose.runOnIdle { message = message.copy(replyTo = quote.copy(state = ReplyPreview.State.Ready, senderName = "Sam", body = "Ship it?")) }
+        compose.waitForIdle()
+        val edge = left("ok").toInt() - 6
+        val y = text("ok").fetchSemanticsNode().boundsInRoot.center.y.toInt()
+        /** How far the bubble's fill runs unbroken, anywhere up the screen but for what spans it all. */
+        fun width() = pixels().let { shown ->
+            (0 until shown.height).map { row -> (edge until shown.width).takeWhile { shown.getPixel(it, row) == bubble }.size }.filter { edge + it < shown.width - 40 }.max()
+        }
+        bubble = pixels().getPixel(edge, y)
+        val rest = width()
+        text("ok").performTouchInput { longClick() }
+        compose.onNodeWithText("Reply in thread").assertIsDisplayed()
+        compose.waitForIdle()
+        assertTrue("A copy of the message is up", rest > 100)
+        assertEquals(rest, width())
     }
 
     @Test fun aHoldGoesOnWhileItsMessageChanges() {
@@ -186,6 +257,19 @@ class MessageRowTouchTest {
         assertEquals(rest, width(), 0.5f)
     }
 
+    @Test fun aNewReactionSpringsInTheFirstOneToo() {
+        val party = MessageReaction("🎉", 128, false, emptyList())
+        compose.mainClock.autoAdvance = false
+        show()
+        compose.mainClock.advanceTimeBy(500)
+        fun width() = text("128").fetchSemanticsNode().boundsInRoot.width
+        compose.runOnUiThread { message = message.copy(reactions = listOf(party)); Snapshot.sendApplyNotifications() }
+        compose.mainClock.advanceTimeBy(32)
+        val early = width()
+        compose.mainClock.advanceTimeBy(1_000)
+        assertTrue("$early grows to ${width()}", early < width() * 0.95f)
+    }
+
     @Test fun aReactionsCountRollsToTheNext() {
         message = message.copy(reactions = listOf(MessageReaction("🎉", 128, false, emptyList())))
         compose.mainClock.autoAdvance = false
@@ -199,15 +283,27 @@ class MessageRowTouchTest {
     }
 
     // capability: message.deleted
-    @Test fun aDeletedMessageFadesBeforeItsBubbleShrinks() {
-        message = message.copy(body = "One\nTwo\nThree")
+    @Test fun aDeletedMessageFadesInPlaceAndAnswersNothingBeforeItsBubbleShrinks() {
+        message = message.copy(body = "", formattedBody = "One<br>Two<br><a href=\"https://example.org/report\">Three</a>")
         compose.mainClock.autoAdvance = false
         show()
         compose.mainClock.advanceTimeBy(500)
         val before = text("Three").fetchSemanticsNode().boundsInRoot
+        /** How far the darkest of its pixels is from the bubble around it. */
+        fun ink(): Int {
+            val shown = pixels()
+            val bubble = Color.red(shown.getPixel(before.left.toInt() - 6, before.center.y.toInt()))
+            return (before.left.toInt() until before.left.toInt() + 60).maxOf { x -> (before.bottom.toInt() - 40 until before.bottom.toInt()).maxOf { y ->
+                bubble - Color.red(shown.getPixel(x, y)) } }
+        }
+        val full = ink()
         compose.runOnUiThread { message = message.copy(kind = MessageKind.Deleted); Snapshot.sendApplyNotifications() }
-        compose.mainClock.advanceTimeBy(48)
+        compose.mainClock.advanceTimeBy(64)
         assertEquals("What it said goes first, in place", before, text("Three").fetchSemanticsNode().boundsInRoot)
+        val half = ink()
+        assertTrue("$half of $full is left", half in full / 10..full * 9 / 10)
+        text("Three").performTouchInput { click(percentOffset(.1f, .85f)) }
+        assertEquals("A tap on what is leaving", emptyList<String>(), opened)
         compose.mainClock.advanceTimeBy(200)
         text("Three").assertDoesNotExist()
         text("This message was deleted.").assertExists()
@@ -237,25 +333,19 @@ class MessageRowTouchTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithText("1m ago", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    @Test fun aHighlightLightsTheBubbleAndNothingAroundIt() {
-        lateinit var root: View
-        var strength by mutableFloatStateOf(0f)
-        compose.setContent {
-            root = LocalView.current
-            SlatrixTheme {
-                LiveMessageRow(message, true, false, false, null, emptyMap(), null, {}, null, null, {}, { _, _, _, _ -> null },
-                    rememberVideoPlayback { error("Nothing plays here") }, false, {}, {}, {}, { null }, null, false, highlight = { strength }) {}
-            }
-        }
-        fun pixels() = compose.runOnIdle { Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also { root.draw(Canvas(it)) } }
-        val dark = pixels()
-        strength = 1f
-        val lit = pixels()
+    @Test fun aJumpLightsTheBubbleAndNothingAroundIt() {
+        jumpTo = "\$m"
+        compose.mainClock.autoAdvance = false
+        show()
+        compose.mainClock.advanceTimeBy(500)
         val words = text("The build is green").fetchSemanticsNode().boundsInRoot
+        val lit = pixels()
+        compose.mainClock.advanceTimeBy(5_000)
+        val dark = pixels()
         fun changed(x: Float, y: Float) = dark.getPixel(x.toInt(), y.toInt()) != lit.getPixel(x.toInt(), y.toInt())
-        assertTrue("The bubble lights up", changed(words.left - 4, words.center.y))
+        assertTrue("The bubble lights up", changed(words.left - 6, words.center.y))
         assertFalse("The room beside it stays", changed(root.width - 4f, words.center.y))
-        assertFalse("and so does the gap above it", changed(words.center.x, 4f))
+        assertFalse("and so does the gap above it", changed(words.center.x, words.top - 60))
     }
 
     // capability: message.pin
@@ -263,8 +353,11 @@ class MessageRowTouchTest {
     @Test fun aPinnedOrSavedMessageSaysSoByItsTime() {
         show()
         compose.onNodeWithContentDescription("Pinned", useUnmergedTree = true).assertDoesNotExist()
-        compose.runOnIdle { actions = MessageActions(pinned = setOf("\$m"), saved = setOf("\$m")) }
+        compose.runOnIdle { actions = MessageActions(pinned = setOf("\$m")) }
         compose.onNodeWithContentDescription("Pinned", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Saved for later", useUnmergedTree = true).assertDoesNotExist()
+        compose.runOnIdle { actions = MessageActions(saved = setOf("\$m")) }
+        compose.onNodeWithContentDescription("Pinned", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("Saved for later", useUnmergedTree = true).assertIsDisplayed()
     }
 }
