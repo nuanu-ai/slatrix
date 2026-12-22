@@ -2571,7 +2571,12 @@ internal class ConversationTimeline(private val cached: List<TimelineItem>) : Ti
     val sendResults = Channel<Result<SendHandle>>(Channel.UNLIMITED)
     val retried = Channel<EventOrTransactionId>(Channel.UNLIMITED)
     val aborted = Channel<EventOrTransactionId>(Channel.UNLIMITED)
-    override suspend fun retrySend(itemId: EventOrTransactionId, target: SendTarget): Boolean { retried.send(itemId); return true }
+    var onRetry: suspend () -> Unit = {}
+    override suspend fun retrySend(itemId: EventOrTransactionId, target: SendTarget): Boolean {
+        retried.send(itemId)
+        onRetry()
+        return true
+    }
     override suspend fun abortSend(itemId: EventOrTransactionId, target: SendTarget): Boolean { aborted.send(itemId); return true }
     val reactions = Channel<Pair<EventOrTransactionId, String>>(Channel.UNLIMITED)
     var reactionAdded = true

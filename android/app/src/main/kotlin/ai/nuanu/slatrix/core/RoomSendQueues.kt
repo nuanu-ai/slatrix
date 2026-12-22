@@ -235,8 +235,12 @@ internal class RoomSendQueues(private val client: Client, private val connection
                             // One refused while the queues were held is heard only now.
                             abortRefused()
                             if (!retried && listening.isCompleted) {
-                                retrying?.cancel()
-                                retrying = launch { retried = retryRejected() }
+                                val before = retrying
+                                retrying = launch {
+                                    // Stopped halfway and begun again, it would send the same edit twice.
+                                    before?.join()
+                                    if (!retried) retried = retryRejected()
+                                }
                             }
                         }
                     }
