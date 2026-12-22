@@ -1,0 +1,39 @@
+{
+  "about": "Where a reader stands in a conversation once they leave its newest message: the count on the button back to the newest, and the way back after following a quote. A timeline is a list of event IDs, oldest first: \"own:\" before one is your own message, \"deleted:\" a deleted one and \"notice:\" a system notice. What a reader has seen is one mark, the newest message they have had on screen, and everything above it counts as seen.",
+  "opens": [
+    { "name": "A read conversation opens with everything seen", "messages": ["$a", "$b"], "line": null, "seen": "$b" },
+    { "name": "An unread one has seen what is above its New line", "messages": ["$a", "own:$b", "$c", "$d"], "line": "$c", "seen": "$b" },
+    { "name": "With nothing above the New line, nothing is seen", "messages": ["$a", "$b"], "line": "$a", "seen": null }
+  ],
+  "shows": [
+    { "name": "Seeing a newer message moves the mark to it", "messages": ["$a", "$b", "$c", "$d"], "seen": "$a", "onScreen": ["$b", "$c"], "now": "$c" },
+    { "name": "Scrolling up leaves the mark where it was", "messages": ["$a", "$b", "$c"], "seen": "$c", "onScreen": ["$a"], "now": "$c" },
+    { "name": "The first message on screen starts the mark", "messages": ["$a", "$b"], "seen": null, "onScreen": ["$a"], "now": "$a" },
+    { "name": "A mark that isn't loaded waits until it is", "messages": ["$a", "$b", "$c"], "seen": "$later", "onScreen": ["$a"], "now": "$later" },
+    { "name": "At the newest message everything is seen", "messages": ["$a", "$b"], "seen": "$gone", "onScreen": ["$b"], "now": "$b" }
+  ],
+  "count": [
+    { "name": "Nothing new shows no count", "messages": ["$a", "$b"], "seen": "$b", "count": null },
+    { "name": "Messages from others below the mark count", "messages": ["$a", "$b", "$c"], "seen": "$a", "count": 2 },
+    { "name": "Your own messages, deleted ones and notices don't count", "messages": ["$a", "own:$b", "deleted:$c", "notice:$d", "$e"], "seen": "$a", "count": 1 },
+    { "name": "Only your own below shows no count", "messages": ["$a", "own:$b"], "seen": "$a", "count": null },
+    { "name": "With nothing seen, all of them count", "messages": ["$a", "$b"], "seen": null, "count": 2 },
+    { "name": "A mark that isn't loaded shows no count rather than a wrong one", "messages": ["$a", "$b"], "seen": "$gone", "count": null },
+    { "name": "Loaded around an older message, the newest aren't known, so there is no count", "messages": ["$a", "$b"], "seen": "$a", "around": true, "count": null }
+  ],
+  "aboutBack": "The way back leads to the message whose quote was followed. A step is \"follow\", that message as the quoted one shows; \"show\", the messages on screen, with \"newest\" when the conversation's newest is among them; \"use\", the way back taken; or \"open\", a message opened any other way.",
+  "back": [
+    { "name": "There is no way back before a quote is followed", "steps": [{ "show": ["$a"] }], "back": null },
+    { "name": "A followed quote leads back to the reply", "steps": [{ "follow": "$reply" }, { "show": ["$quoted"] }], "back": "$reply" },
+    { "name": "Reading on around the quoted message keeps it", "steps": [{ "follow": "$reply" }, { "show": ["$quoted"] }, { "show": ["$older"] }], "back": "$reply" },
+    { "name": "Once taken it is gone", "steps": [{ "follow": "$reply" }, { "show": ["$quoted"] }, { "use": true }], "back": null },
+    { "name": "A quote within a quote leads back one at a time", "steps": [{ "follow": "$reply" }, { "follow": "$quoted" }], "back": "$quoted" },
+    { "name": "Then to the first", "steps": [{ "follow": "$reply" }, { "follow": "$quoted" }, { "use": true }], "back": "$reply" },
+    { "name": "With the reply still on screen there is nowhere to go back to", "steps": [{ "follow": "$reply" }, { "show": ["$quoted", "$reply"] }], "back": null },
+    { "name": "Scrolling back to the first reply ends the ways back after it too", "steps": [{ "follow": "$reply" }, { "follow": "$quoted" }, { "show": ["$reply"] }], "back": null },
+    { "name": "Scrolling back to the second reply keeps the first", "steps": [{ "follow": "$reply" }, { "follow": "$quoted" }, { "show": ["$quoted"] }], "back": "$reply" },
+    { "name": "The newest message ends it", "steps": [{ "follow": "$reply" }, { "follow": "$quoted" }, { "show": ["$last"], "newest": true }], "back": null },
+    { "name": "Opening a message any other way ends it", "steps": [{ "follow": "$reply" }, { "open": true }], "back": null },
+    { "name": "Following the same quote twice leads back once", "steps": [{ "follow": "$reply" }, { "follow": "$reply" }, { "use": true }], "back": null }
+  ]
+}
