@@ -18,13 +18,33 @@ import Observation
 
     var pendingAgents: [SavedAgent] {
         savedAgents.filter { agent in
-            agent.phase != .configured || !services.contains { $0.user?.id == agent.userID }
+            agent.phase != .configured || !services.contains { $0.user?.id == agent.userID && !needsSignIn($0) }
         }
     }
 
-    func isAgent(_ service: MatrixService) -> Bool {
-        savedAgents.contains { $0.phase == .configured && $0.userID == service.user?.id }
+    /// The open account's window has its own way to sign in again.
+    private func needsSignIn(_ service: MatrixService) -> Bool { service.sessionExpired && service !== current }
+
+    /// Whether signing an agent in would clear a session that ended or didn't open.
+    func replacesSession(_ agent: SavedAgent) -> Bool {
+        services.first { $0.credentials.slot == agent.slot }?.agentStoreID == nil
+            && (try? credentials.scoped(to: agent.slot).load()).map { agent.accepts($0.userId) } == true
     }
+
+    /// The accounts the window can show. An agent whose session didn't open isn't one: the window would ask for its
+    /// password, and only Accounts & Agents has that.
+    var switchable: [MatrixService] {
+        services.filter { service in
+            service.user != nil || service === current
+                || !savedAgents.contains { $0.slot == service.credentials.slot }
+        }
+    }
+
+    func agent(for service: MatrixService) -> SavedAgent? {
+        savedAgents.first { $0.phase == .configured && $0.userID == service.user?.id }
+    }
+
+    func isAgent(_ service: MatrixService) -> Bool { agent(for: service) != nil }
 
     enum SettingsAccount {
         case signedIn(MatrixService)
@@ -39,7 +59,7 @@ import Observation
                 $0.credentials.slot == agent.slot && $0.user?.id == agent.userID
             }) {
                 let service = signedIn.remove(at: index)
-                if agent.phase == .configured { return (agent.id, .signedIn(service)) }
+                if agent.phase == .configured, !needsSignIn(service) { return (agent.id, .signedIn(service)) }
             } else if agent.phase == .configured,
                 let index = signedIn.firstIndex(where: { $0.user?.id == agent.userID })
             {
@@ -126,6 +146,7 @@ import Observation
             try updateAgent(agent)
             return nil
         case .rejected(let message):
+            // The first request can still go through after a retry's sign-in failed, and then only this password fits.
             if !retry { try updateAgent(agent, remove: true) }
             throw MatrixServiceError.request(message)
         case .registered(let id):
@@ -136,15 +157,26 @@ import Observation
         }
     }
 
-    func resumeAgent(_ id: UUID, retryRegistration: Bool = false) async throws -> MatrixService? {
+    func resumeAgent(_ id: UUID) async throws -> MatrixService? {
         let lease = try beginSetup()
         defer { try? lease.close() }
         guard !creatingAgent, !current.isPreview, let agent = pendingAgents.first(where: { $0.id == id })
         else { throw MatrixServiceError.signedOut }
         creatingAgent = true
         defer { creatingAgent = false }
-        if agent.phase == .unconfirmed && retryRegistration { return try await register(agent, retry: true) }
-        return try await connect(agent)
+        guard agent.phase == .unconfirmed else { return try await connect(agent) }
+        // The lost answer hides whether the account exists. Only its own password can tell.
+        do { return try await connect(agent) } catch let error as MatrixServiceError {
+            guard var agent = savedAgents.first(where: { $0.id == id }) else { throw error }
+            switch error {
+            case .wrongPassword: return try await register(agent, retry: true)
+            case .awaitingApproval:
+                agent.phase = .approval
+                try updateAgent(agent)
+                return nil
+            default: throw error
+            }
+        }
     }
 
     private func connect(_ saved: SavedAgent) async throws -> MatrixService {
@@ -155,24 +187,20 @@ import Observation
             agent.slot = UUID().uuidString
             try updateAgent(agent)
         }
-        let service: MatrixService
-        if let existing = services.first(where: { $0.credentials.slot == agent.slot }) {
-            service = existing
-        } else {
-            let credentials = self.credentials.scoped(to: agent.slot)
-            service = MatrixService(credentials: credentials, storeRoots: roots)
-            if try credentials.load() != nil {
-                await service.restore()
-            } else {
-                try await service.login(
-                    homeserver: agent.form.homeserver, username: agent.form.username,
-                    password: agent.password, acceptUser: agent.accepts)
-            }
-            if service.user != nil { services.append(service) }
+        let existing = services.first { $0.credentials.slot == agent.slot }
+        let service = existing ?? MatrixService(credentials: credentials.scoped(to: agent.slot), storeRoots: roots)
+        // A session that ended or didn't open can't be revived, so the password starts a new one in its place.
+        if service.agentStoreID == nil {
+            if existing != nil { try await service.logoutLocally() }
+            try await service.login(
+                homeserver: agent.form.homeserver, username: agent.form.username, password: agent.password,
+                acceptUser: agent.accepts)
         }
+        if existing == nil { services.append(service) }
         guard let user = service.user, agent.accepts(user.id), let storeID = service.agentStoreID else {
             throw MatrixServiceError.request("Couldn’t restore the agent. Try again.")
         }
+        sign(service, for: agent)
         // Signing back in must never restore revoked privileges.
         guard agent.phase != .configured else { return service }
         if agent.phase != .registered {
@@ -190,6 +218,11 @@ import Observation
         agent.phase = .configured
         try updateAgent(agent)
         return service
+    }
+
+    /// Runs beside the setup, which doesn't depend on it, and again at every launch until it succeeds.
+    private func sign(_ service: MatrixService, for agent: SavedAgent) {
+        Task { try? await service.signDevice(password: agent.password) }
     }
 
     var senderName: String? {
@@ -229,10 +262,18 @@ import Observation
         select(previous)
     }
 
-    func signedOut(_ service: MatrixService, signingInAgain: Bool = false) {
-        guard service === current, service.status == .signedOut, !service.sessionCleanupPending,
-            let other = services.first(where: { $0 !== service && $0.user != nil })
-        else { return }
+    /// `agent` is whose expired session it was, if an agent's.
+    func signedOut(_ service: MatrixService, signingInAgain: Bool = false, agent: SavedAgent? = nil) {
+        guard service === current, service.status == .signedOut, !service.sessionCleanupPending else { return }
+        // Only Slatrix knows an agent's password, so its sign-in form can't be left to the person.
+        if signingInAgain, let agent {
+            Task {
+                do { _ = try await resumeAgent(agent.id) } catch {
+                    service.errorMessage = MatrixService.safeError(error)
+                }
+            }
+        }
+        guard let other = services.first(where: { $0 !== service && $0.user != nil }) else { return }
         if signingInAgain { previous = other } else { select(other) }
     }
 
@@ -283,6 +324,9 @@ import Observation
             current.errorMessage = MatrixService.safeError(error)
         }
         do { savedAgents = try credentials.agents() } catch { current.errorMessage = MatrixService.safeError(error) }
+        for agent in savedAgents where agent.phase == .configured {
+            if let service = services.first(where: { $0.user?.id == agent.userID }) { sign(service, for: agent) }
+        }
         restored = true
     }
 

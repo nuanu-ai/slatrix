@@ -5,6 +5,8 @@ extension NSAttributedString.Key {
     static let quoteBar = NSAttributedString.Key("SlatrixQuoteBar")
     /// The fill behind a code block's lines, which `PillLayoutManager` draws.
     static let codeBlock = NSAttributedString.Key("SlatrixCodeBlock")
+    /// On the line break that ends a paragraph, `true`.
+    static let paragraphEnd = NSAttributedString.Key("SlatrixParagraphEnd")
 }
 
 /// Slack's blocks, shared by messages and the composer: a quote indents past a grey bar, a list item's wrapped lines
@@ -17,8 +19,13 @@ enum MessageBlocks {
     static func codePadding(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.5 }
     /// Line spacing for reading text (~21 pt lines at the 14 pt reading size), shared by timeline and composer.
     static func readingLineSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.27 }
-    /// Space after an explicit paragraph break (`\n`) on non-code paragraphs, distinct from soft-wrapped lines.
-    static func paragraphSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.25 }
+    /// Space after a list item, a heading, or the last line before one or before a quote's edge.
+    static func blockSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.25 }
+    /// Space after a line break (`\n`) in prose, just past a wrapped line's.
+    static func lineBreakSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.1 }
+    /// Height of the blank line between two paragraphs of prose, which with the line break before it leaves less room
+    /// than there is between two messages.
+    static func blankLine(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.3 }
 
     /// h1 and h2 on the macOS title sizes, and h3 to h6 a step above the reading size, scaled from `fontSize`, the
     /// reading size at the current zoom.
@@ -48,7 +55,7 @@ enum MessageBlocks {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = lineSpacing
         if !code {
-            style.paragraphSpacing = paragraphSpacing(fontSize)
+            style.paragraphSpacing = list > 0 ? blockSpacing(fontSize) : lineBreakSpacing(fontSize)
             style.lineBreakStrategy = .pushOut
         }
         let indent =
@@ -60,6 +67,48 @@ enum MessageBlocks {
         if code { style.tailIndent = -codePadding(fontSize) }
         if heading { style.paragraphSpacingBefore = fontSize * Metrics().sp8 / TextRole.reading.points }
         return style
+    }
+
+    /// Whether the line starting at `index` is prose, in a quote or not, rather than a list item, heading or code.
+    private static func isProse(_ text: NSAttributedString, at index: Int, fontSize: CGFloat) -> Bool {
+        let attributes = text.attributes(at: index, effectiveRange: nil)
+        let indent = (attributes[.paragraphStyle] as? NSParagraphStyle)?.headIndent ?? 0
+        return attributes[.codeBlock] == nil && indent == (attributes[.quoteBar] == nil ? 0 : quoteIndent(fontSize))
+            // Only a heading's text is larger than the reading size.
+            && ((attributes[.font] as? NSFont)?.pointSize ?? 0) <= fontSize
+    }
+
+    /// Sets how far apart the lines in `range` sit, leaving code to `padCodeBlocks`. In prose a line break is a small
+    /// step past a wrapped line and a paragraph a larger one; lists, headings and a quote's edges have `blockSpacing`.
+    static func spaceLines(_ text: NSMutableAttributedString, in range: NSRange, fontSize: CGFloat) {
+        let string = text.string as NSString
+        string.enumerateSubstrings(
+            in: string.paragraphRange(for: range), options: [.byParagraphs, .substringNotRequired]
+        ) { _, _, line, _ in
+            guard line.length > 0, text.attribute(.codeBlock, at: line.location, effectiveRange: nil) == nil,
+                let style =
+                    (text.attribute(.paragraphStyle, at: line.location, effectiveRange: nil)
+                    as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
+            else { return }
+            let next = NSMaxRange(line)
+            let quoted = { text.attribute(.quoteBar, at: $0, effectiveRange: nil) != nil }
+            let spacing =
+                if !isProse(text, at: line.location, fontSize: fontSize)
+                    || next < text.length && !isProse(text, at: next, fontSize: fontSize)
+                {
+                    blockSpacing(fontSize)
+                } else if text.attribute(.paragraphEnd, at: next - 1, effectiveRange: nil) != nil
+                    || next < text.length && quoted(line.location) != quoted(next)
+                {
+                    lineBreakSpacing(fontSize) + blankLine(fontSize)
+                } else {
+                    lineBreakSpacing(fontSize)
+                }
+            // An unchanged line must not count as edited, or the caret jumps to its end.
+            guard style.paragraphSpacing != spacing else { return }
+            style.paragraphSpacing = spacing
+            text.addAttribute(.paragraphStyle, value: style, range: line)
+        }
     }
 
     /// Shrinks each blank line between paragraphs to a small gap, as Slack spaces them, keeping the text as written so
@@ -75,10 +124,15 @@ enum MessageBlocks {
                     (text.attribute(.paragraphStyle, at: enclosing.location, effectiveRange: nil)
                     as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
             else { return }
+            let next = NSMaxRange(enclosing)
+            let prose =
+                isProse(text, at: enclosing.location, fontSize: fontSize)
+                && (next >= text.length || isProse(text, at: next, fontSize: fontSize))
+            let height = prose ? blankLine(fontSize) : fontSize * 0.5
             style.lineSpacing = 0
             style.paragraphSpacing = 0
-            style.minimumLineHeight = fontSize * 0.5
-            style.maximumLineHeight = fontSize * 0.5
+            style.minimumLineHeight = height
+            style.maximumLineHeight = height
             text.addAttribute(.paragraphStyle, value: style, range: enclosing)
         }
     }

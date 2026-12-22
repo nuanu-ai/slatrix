@@ -1,6 +1,7 @@
 package ai.nuanu.slatrix.core
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -638,6 +639,119 @@ class MatrixRoomsTest {
         }
     }
 
+    // capability: composer.send
+    @Test fun whatStillWaitsGoesOutWhileTheAppIsHidden() = runTest {
+        val client = RoomsClient(emptyList())
+        client.queued = listOf("offline" to "!a:example.org")
+        client.onSend = { client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.SentEvent("offline", "\$sent")) }
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false))
+        rooms.unsent.first { it }
+
+        assertTrue(rooms.finishSending())
+        assertFalse(rooms.unsent.first())
+        rooms.close()
+    }
+
+    // capability: composer.send
+    @Test fun aMessageThatHasntGoneOutByTheTimeTheQueuesGoQuietNeedsAnotherTry() = runTest {
+        val client = RoomsClient(emptyList())
+        client.queued = listOf("stalled" to "!a:example.org")
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false), sendQuietMillis = 1)
+        assertFalse(rooms.finishSending())
+        rooms.close()
+    }
+
+    // capability: composer.send
+    @Test fun whatWaitsBehindARefusedMessageIsNoWorkUntilThatOneIsSentAgain() = runTest {
+        val client = RoomsClient(emptyList())
+        client.queued = listOf("refused" to "!a:example.org", "behind" to "!a:example.org")
+        client.onSend = {
+            client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.SendError(
+                "refused", QueueWedgeError.GenericApiError("403"), false))
+        }
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false))
+        assertTrue(rooms.finishSending())
+        assertFalse(rooms.unsent.first())
+
+        client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.RetryEvent("refused"))
+        assertTrue(rooms.unsent.first())
+        rooms.close()
+    }
+
+    // capability: composer.send
+    @Test fun whatWaitsBehindARefusedDeletionGoesOnceThatIsTakenBack() = runTest {
+        val client = RoomsClient(emptyList())
+        val room = refusedDeletion.roomId
+        client.queued = listOf("deletion" to room, "behind" to room)
+        client.onSend = {
+            client.wedged.value = listOf(refusedDeletion)
+            client.queueUpdates?.onUpdate(room, RoomSendQueueUpdate.SendError("deletion", QueueWedgeError.GenericApiError("403"), false))
+        }
+        val taking = CompletableDeferred<Unit>()
+        val taken = CompletableDeferred<Unit>()
+        client.onAbort = { taking.complete(Unit); taken.await() }
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false))
+        val sending = async { rooms.finishSending() }
+        taking.await()
+        assertTrue(rooms.unsent.first())
+
+        taken.complete(Unit)
+        client.queueUpdates?.onUpdate(room, RoomSendQueueUpdate.CancelledLocalEvent("deletion"))
+        client.queueUpdates?.onUpdate(room, RoomSendQueueUpdate.SentEvent("behind", "\$sent"))
+        assertTrue(sending.await())
+        assertFalse(rooms.unsent.first())
+        rooms.close()
+    }
+
+    // capability: composer.send
+    @Test fun aRefusedMessageSentAgainWhileItsRefusalSettlesIsWork() = runTest {
+        val client = RoomsClient(emptyList())
+        client.queued = listOf("refused" to "!a:example.org")
+        val looks = Channel<Unit>()
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false))
+        rooms.unsent.first { it }
+        client.lookedOffline.first { it }
+        client.onAbort = { looks.send(Unit); looks.receive() }
+        fun refuse(transaction: String, room: String) {
+            // Taking back a deletion in a room of its own is what keeps the look under way.
+            client.wedged.value = listOf(RefusedChange("!c:example.org", "\$refused", RefusedChangeKind.REDACTION))
+            client.queueUpdates?.onUpdate(room, RoomSendQueueUpdate.SendError(transaction, QueueWedgeError.GenericApiError("403"), false))
+        }
+        refuse("refused", "!a:example.org")
+        looks.receive()
+        client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.RetryEvent("refused"))
+        looks.send(Unit)
+        client.wedged.first { it.isEmpty() }
+
+        // The next look for refused changes starts once this one has settled.
+        refuse("other", "!b:example.org")
+        looks.receive()
+        client.queueUpdates?.onUpdate("!b:example.org", RoomSendQueueUpdate.CancelledLocalEvent("other"))
+        assertTrue(rooms.unsent.first())
+        rooms.close()
+    }
+
+    // capability: composer.send
+    @Test fun aMessageRefusedBeforeTheAppRestartedIsStillNoWork() = runTest {
+        val kept = MutableStateFlow(emptySet<String>())
+        val before = RoomsClient(emptyList())
+        before.queued = listOf("refused" to "!a:example.org")
+        before.onSend = {
+            before.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.SendError(
+                "refused", QueueWedgeError.GenericApiError("403"), false))
+        }
+        val first = MatrixRooms(backgroundScope, before, foreground = MutableStateFlow(false), saveRefused = { kept.value = it })
+        assertTrue(first.finishSending())
+        withContext(Dispatchers.Default) { withTimeout(5_000) { kept.first { it.isNotEmpty() } } }
+        first.close()
+
+        // The SDK gives it back as any other unsent message, and doesn't try it again.
+        val after = RoomsClient(emptyList()).apply { queued = before.queued }
+        val second = MatrixRooms(backgroundScope, after, foreground = MutableStateFlow(false), sendQuietMillis = 1, refused = kept.value)
+        assertTrue(second.finishSending())
+        second.close()
+    }
+
     // capability: people.presence
     @Test fun aDirectMessageShowsTheOtherPersonsDotOnceConnected() = runTest {
         val avery = roomInfo("!dm:example.org", "Avery", direct = true)
@@ -1031,22 +1145,35 @@ private class RoomsClient(var cached: List<Room>) : Client(NoHandle) {
         }
     }
     @Volatile var queueUpdates: SendQueueRoomUpdateListener? = null
+    /** What waits in the send queues since before, by transaction and room. */
+    var queued = emptyList<Pair<String, String>>()
     /** Changes the server refused, still at the head of their rooms' send queues. */
     val wedged = MutableStateFlow(emptyList<RefusedChange>())
     /** Whether the app has looked for refused changes while the send queues were held, and once they ran. */
     val lookedOffline = MutableStateFlow(false)
     val lookedOnline = MutableStateFlow(false)
+    /** Holds back the answer about [wedged]. */
+    var onAbort: suspend () -> Unit = {}
     override suspend fun abortRefusedChanges(): List<RefusedChange> {
+        if (wedged.value.isNotEmpty()) onAbort()
         (if (sendQueuesEnabled.value) lookedOnline else lookedOffline).value = true
         return wedged.getAndUpdate { emptyList() }
     }
     override suspend fun subscribeToSendQueueUpdates(listener: SendQueueRoomUpdateListener): TaskHandle {
         queueUpdates = listener
+        // As the SDK does before it returns.
+        queued.forEach { (transaction, room) -> listener.onUpdate(room, RoomSendQueueUpdate.NewLocalEvent(transaction)) }
         return RoomsHandle()
     }
     val sendQueuesEnabled = MutableStateFlow(false)
     var resumeSending: suspend () -> Unit = {}
-    override suspend fun enableAllSendQueues(enable: Boolean) { resumeSending(); sendQueuesEnabled.value = enable }
+    /** What the queues do once they run, after the call that woke them, as in the SDK. */
+    var onSend: () -> Unit = {}
+    override suspend fun enableAllSendQueues(enable: Boolean) {
+        resumeSending()
+        sendQueuesEnabled.value = enable
+        if (enable) CoroutineScope(Dispatchers.Default).launch { onSend() }
+    }
     var spaces: SpaceService = RoomsSpaces()
     override suspend fun spaceService(): SpaceService = spaces
     val services = Channel<SyncService>(Channel.UNLIMITED)

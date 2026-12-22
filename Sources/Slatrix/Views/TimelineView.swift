@@ -65,6 +65,8 @@ struct TimelineView: View {
     @State private var layout = TimelineLayoutCache()
     @State private var rowContext = TimelineRowContext()
     @State private var scroller = TimelineScroller()
+    /// What "Today", "Yesterday" and "Last reply" are counted to; moves on when the day does.
+    @State private var now = Date()
     private struct ThreadOlderState: Equatable {
         var thread: Bool
         var hasOlder: Bool
@@ -229,6 +231,9 @@ struct TimelineView: View {
             }
             .animation(Motion.overlay, value: jumpVisible)
         }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)
+        ) { _ in now = Date() }
         .task(id: turnsLive) {
             guard turnsLive else { return }
             await matrix.goLive { scroller.screenAnchorEventID }
@@ -330,14 +335,15 @@ struct TimelineView: View {
             messages, firstUnreadEventID: thread ? nil : matrix.firstUnreadEventID,
             unreadAnchor: unreadAnchor, me: matrix.user?.id,
             groups: appearance.density != .compact, threadRootEventID: thread ? threadRootID : nil,
-            repliesLine: thread ? matrix.threadRepliesLine : nil)
+            repliesLine: thread ? matrix.threadRepliesLine : nil, now: now)
         let failures = matrix.displayedSendFailures()
         let waitingToReconnect = matrix.suppressesRecoverableSendFailures
         let externalFailure = matrix.hasExternalSendFailure(in: room.id, visibleIDs: Set(messages.map(\.eventID)))
         let showOlder = thread ? (hasOlder && showThreadOlder) : hasOlder
         let olderBusy = thread ? (loadingOlder || showThreadOlder) : loadingOlder
         let inputs = TimelineLayoutCache.EntryInputs(
-            rows: rows, hasOlder: showOlder, reachedStart: reachedStart, reading: !thread && matrix.timelineLoading,
+            rows: rows, now: now, hasOlder: showOlder, reachedStart: reachedStart,
+            reading: !thread && matrix.timelineLoading,
             openFailed: !thread && matrix.openState == .failed,
             hasNewer: hasNewer,
             loadingHistory: olderBusy, welcome: welcome,
@@ -430,7 +436,8 @@ struct TimelineView: View {
                                 sendBusy: !pending.isEmpty && pending.contains(key) || sendActions.contains(message.id),
                                 seenBy: seen[row.id],
                                 mediaCollapsed: !collapsed.isEmpty && collapsed.contains(message.eventID),
-                                unreadReplies: !unreadThreads.isEmpty && unreadThreads.contains(message.eventID)))))
+                                unreadReplies: !unreadThreads.isEmpty && unreadThreads.contains(message.eventID),
+                                repliesDay: message.lastReply == nil ? nil : Calendar.current.startOfDay(for: now)))))
             }
         }
         if showOlder {
@@ -594,7 +601,7 @@ struct TimelineView: View {
 /// conversation opens, so reading does not move the line and nothing arriving while it's open adds one. An unread
 /// conversation that opens before its read marker takes the line from the fully-read event it opened at.
 @MainActor final class TimelineLayoutCache {
-    private var input: (messages: [ChatMessage], unread: String?, groups: Bool, repliesLine: Int?)?
+    private var input: (messages: [ChatMessage], unread: String?, groups: Bool, repliesLine: Int?, now: Date)?
     private var rows: [TimelineLayout.Row] = []
     private var unreadBoundary: String?
     private var opened = false
@@ -605,6 +612,7 @@ struct TimelineView: View {
     /// Everything a timeline's entries show besides the rows; the timeline redraws for many changes that touch none.
     struct EntryInputs: Equatable {
         var rows: [TimelineLayout.Row]
+        var now: Date
         var hasOlder: Bool
         var reachedStart: Bool
         var reading: Bool
@@ -638,7 +646,7 @@ struct TimelineView: View {
     /// A cache serves one timeline, so `threadRootEventID` never changes under it.
     func rows(
         _ messages: [ChatMessage], firstUnreadEventID: String?, unreadAnchor: String? = nil, me: String? = nil,
-        groups: Bool, threadRootEventID: String? = nil, repliesLine: Int? = nil
+        groups: Bool, threadRootEventID: String? = nil, repliesLine: Int? = nil, now: Date
     ) -> [TimelineLayout.Row] {
         if !opened, !messages.isEmpty {
             if openedNewestEventID == nil {
@@ -670,14 +678,14 @@ struct TimelineView: View {
             }
         }
         if let input, input.groups == groups, input.unread == unreadBoundary, input.repliesLine == repliesLine,
-            input.messages == messages
+            input.now == now, input.messages == messages
         {
             return rows
         }
         rows = TimelineLayout.rows(
             messages, unreadBoundaryEventID: unreadBoundary, groups: groups, threadRootEventID: threadRootEventID,
-            repliesLine: repliesLine, now: Date(), calendar: .current, locale: .current)
-        input = (messages, unreadBoundary, groups, repliesLine)
+            repliesLine: repliesLine, now: now, calendar: .current, locale: .current)
+        input = (messages, unreadBoundary, groups, repliesLine, now)
         return rows
     }
 }
@@ -753,17 +761,26 @@ struct MessageRow: View {
     private var gutterTime: String {
         TimelineLayout.gutterTime(message.timestamp, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
     }
+    private var fullTime: String {
+        TimelineLayout.fullTime(message.timestamp, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
+    }
+    private var topInset: CGFloat {
+        Self.topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
+    }
     var body: some View {
+        // The bands leave out the extra space above a new sender, so they reach as far over the content as under it.
+        let gapAbove = topInset - Self.topInset(m, grouped: true, compact: compact)
         layout
             .conversationRow(m, isThread: isThread)
             .background {
                 // A cell shows another message after a scroll; that one's highlight starts afresh, never fading in.
                 colors.jumpHighlight.opacity(highlighted ? 1 : 0)
                     .animation(highlighted ? nil : Motion.highlight, value: highlighted).id(message.id)
+                    .padding(.top, gapAbove)
             }
             // Full-bleed opaque hover band across the pane so cards never sit inside a nested box and wallpaper never
             // bleeds through.
-            .background(hovered ? colors.rowHover : .clear)
+            .background { if hovered { colors.rowHover.padding(.top, gapAbove) } }
             .contentShape(Rectangle())
     }
     private var compactGutter: CGFloat { m(42) }
@@ -773,27 +790,32 @@ struct MessageRow: View {
         let gutter = m(ConversationGrid.gap(thread: isThread))
         return content(gutter: gutter)
             .padding(.horizontal, m.conversationInset(thread: isThread))
-            .padding(.top, Self.topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment))
-            // Grouping can change as history arrives. Keep the text the same distance from the next row.
-            .padding(.bottom, m.sp2)
+            .padding(.top, topInset)
+            .padding(.bottom, Self.bottomInset(m))
     }
-    @ViewBuilder private func pin(gutter: CGFloat, gap: CGFloat) -> some View {
-        // The gap stays clear of avatars, timestamps and text without adding a line when pins arrive.
+    /// Pinned and saved, after the time on a header and in the gutter of a row without one, where they come and go
+    /// without moving anything.
+    @ViewBuilder private var marks: some View {
         if isPinned {
-            Image(systemName: "pin.fill").resizable().scaledToFit()
-                .frame(width: gap, height: m.lineHeight(.subheadline))
-                .foregroundStyle(colors.textSecondary)
+            Image(systemName: "pin.fill").font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
+                // The needle hangs below the line and would make a header taller.
+                .frame(height: m.nsFont(.subheadline).pointSize)
                 .help("Pinned").accessibilityLabel("Pinned")
-                .padding(.leading, gutter)
-                .padding(.top, m.sp2)
+        }
+        if isSaved {
+            Image(systemName: "bookmark.fill").font(m.font(.subheadline)).foregroundStyle(colors.accent)
+                .help("Saved for later").accessibilityLabel("Saved for later")
         }
     }
-    /// The space above a row's first line, which the hover toolbar may hang into.
+    /// The space above a row's first line, which the hover toolbar may hang into. With `bottomInset`, more than a
+    /// blank line leaves between two paragraphs of one message, and more again above a new sender.
     static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
-        if compact { return grouped ? 0 : m.sp2 }
-        if !grouped { return m.sp12 }
-        return followsAttachment ? m.sp12 : m(5)
+        if compact { return m(5) }
+        return grouped && !followsAttachment ? m(6) : m(13)
     }
+    /// The same under every row: grouping can change as history arrives, and the text keeps its distance from the
+    /// next row.
+    static func bottomInset(_ m: Metrics) -> CGFloat { m(5) }
     @ViewBuilder private func content(gutter: CGFloat) -> some View {
         if compact {
             VStack(alignment: .leading, spacing: m.sp2) {
@@ -804,30 +826,24 @@ struct MessageRow: View {
                     Text(gutterTime)
                         .font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
                         .foregroundStyle(colors.textTertiary)
+                        .help(fullTime)
+                        .overlay(alignment: .leading) {
+                            HStack(spacing: m.sp2) {
+                                if let status = effectiveWaitStatus {
+                                    SendingClock(sentAt: message.timestamp, status: status)
+                                }
+                                marks
+                            }
+                            .fixedSize()
+                            .frame(width: 0, alignment: .trailing)
+                            .offset(x: -m.sp4)
+                        }
                         .frame(width: compactGutter, alignment: .trailing)
                         .padding(.top, m.sp2)
-                        .help(time)
                     VStack(alignment: .leading, spacing: m.sp2) {
                         compactBody
                     }.frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.trailing, isThread ? m(4) : 0)
-                }
-                .overlay(alignment: .topLeading) { pin(gutter: compactGutter, gap: compactGap) }
-                .overlay(alignment: .topLeading) {
-                    if isSaved || effectiveWaitStatus != nil {
-                        HStack(spacing: m.sp2) {
-                            if let status = effectiveWaitStatus {
-                                SendingClock(since: message.timestamp, status: status)
-                            }
-                            if isSaved {
-                                Image(systemName: "bookmark.fill").font(m.font(.subheadline))
-                                    .foregroundStyle(colors.accent)
-                            }
-                        }
-                        .fixedSize()
-                        .frame(width: 0, alignment: .trailing)
-                        .offset(x: -m(4), y: m.sp2)
-                    }
                 }
                 .overlay(alignment: .topTrailing) {
                     if let seen, !pendingSend {
@@ -848,10 +864,19 @@ struct MessageRow: View {
                     Text(hovered ? gutterTime : "").font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
                         .fixedSize()
                         .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
+                        .help(fullTime)
                         .frame(width: m.avatar, alignment: .trailing)
                         .overlay(alignment: .trailing) {
-                            if grouped, !hovered, let status = effectiveWaitStatus {
-                                SendingClock(since: message.timestamp, status: status)
+                            if grouped {
+                                HStack(spacing: m.sp4) {
+                                    if let status = effectiveWaitStatus {
+                                        SendingClock(sentAt: message.timestamp, status: status)
+                                    }
+                                    marks
+                                }
+                                .fixedSize()
+                                // Hidden rather than gone, or the clock would count its delay again after a hover.
+                                .opacity(hovered ? 0 : 1)
                             }
                         }
                         .padding(.top, m.sp2)
@@ -876,16 +901,13 @@ struct MessageRow: View {
                                 .help("View \(message.senderName)’s profile").accessibilityLabel(message.senderName)
                             Text(time).font(m.font(.subheadline)).monospacedDigit()
                                 .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
-                                .lineLimit(1).layoutPriority(1)
+                                .lineLimit(1).layoutPriority(1).help(fullTime)
                             if let seen, !pendingSend {
                                 ReadTicks(read: seen.read).help(seen.tooltip ?? "")
                             }
-                            if isSaved {
-                                Image(systemName: "bookmark.fill").font(m.font(.subheadline))
-                                    .foregroundStyle(colors.accent)
-                            }
+                            marks
                             if let status = effectiveWaitStatus {
-                                SendingClock(since: message.timestamp, status: status, showsBlockedLabel: true)
+                                SendingClock(sentAt: message.timestamp, status: status, showsBlockedLabel: true)
                             }
                         }
                     }
@@ -894,7 +916,6 @@ struct MessageRow: View {
                     if !message.isRedacted { messageExtras }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            .overlay(alignment: .topLeading) { pin(gutter: m.avatar, gap: gutter) }
         }
     }
     @ViewBuilder private var compactBody: some View {
@@ -903,7 +924,7 @@ struct MessageRow: View {
                 messageID: message.id, body: message.body, formattedBody: message.formattedBody,
                 edited: message.isEdited, senderName: message.senderName, onOpenSender: actions.openProfile,
                 menuCommands: actions.menu
-            ).opacity(pendingSend || pendingMutation ? 0.5 : 1)
+            )
         } else {
             Button {
                 actions.openProfile?()
@@ -919,18 +940,16 @@ struct MessageRow: View {
     @ViewBuilder private var messageText: some View {
         if message.isRedacted {
             Text(ChatMessage.deletedBody).italic().font(m.font(.reading)).foregroundStyle(colors.textSecondary)
-                .opacity(pendingMutation ? 0.5 : 1)
         } else {
             if message.kind == "m.room.encrypted" {
                 // One quiet line per message; the header offers the recovery key once for all of them.
                 Label(message.body, systemImage: "lock").font(m.font(.body)).italic()
                     .foregroundStyle(colors.textSecondary)
             } else if message.showsMessageBody {
-                // Slack draws a message that hasn't reached the server lighter, and nothing else.
                 NativeMessageBody(
                     messageID: message.id, body: message.body, formattedBody: message.formattedBody,
                     edited: message.isEdited, menuCommands: actions.menu
-                ).opacity(pendingSend || pendingMutation ? 0.5 : 1)
+                )
             }
             if message.isEdited && (!message.showsMessageBody || message.kind == "m.room.encrypted") {
                 Text("(edited)").font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
@@ -1026,6 +1045,9 @@ struct SystemNoticeRow: View {
     private var gutterTime: String {
         TimelineLayout.gutterTime(message.timestamp, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
     }
+    private var fullTime: String {
+        TimelineLayout.fullTime(message.timestamp, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
+    }
 
     var body: some View {
         let memberNames = Dictionary(mentions.members.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
@@ -1037,9 +1059,9 @@ struct SystemNoticeRow: View {
                     Text(gutterTime)
                         .font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
                         .foregroundStyle(colors.textTertiary)
+                        .help(fullTime)
                         .frame(width: m(42), alignment: .trailing)
                         .padding(.top, m(1))
-                        .help(time)
                     noticeText(segments: segments, includeTime: false)
                 }
                 .padding(.vertical, m.sp2)
@@ -1051,7 +1073,7 @@ struct SystemNoticeRow: View {
                         .frame(width: m.avatar, alignment: .trailing)
                         .padding(.top, m(2))
                         .accessibilityHidden(true)
-                    noticeText(segments: segments, includeTime: true)
+                    noticeText(segments: segments, includeTime: true).help(fullTime)
                 }
                 .padding(.vertical, m(5))
             }
@@ -1126,22 +1148,26 @@ struct SystemNoticeRow: View {
     }
 }
 
-/// Slack's clock for a send still going after a few seconds. Lives inline on the header or gutter so a wait-status
-/// transition never changes the row's height.
+/// Slack's clock for a send, edit or deletion still going after a few seconds. Lives inline on the header or gutter so
+/// a wait-status transition never changes the row's height.
 private struct SendingClock: View {
-    let since: Date
+    let sentAt: Date
     let status: SendWaitStatus
     var showsBlockedLabel = false
     @State private var shown: Bool
+    @State private var appeared = Date()
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
 
-    init(since: Date, status: SendWaitStatus, showsBlockedLabel: Bool = false) {
-        self.since = since
+    /// An edit or deletion starts long after its message was sent, as the clock joins the row.
+    private var since: Date { status.isChange ? appeared : sentAt }
+
+    init(sentAt: Date, status: SendWaitStatus, showsBlockedLabel: Bool = false) {
+        self.sentAt = sentAt
         self.status = status
         self.showsBlockedLabel = showsBlockedLabel
         // A message that has been sending a while, or is waiting on reconnect or an earlier failure, shows at once.
-        _shown = State(initialValue: status.showsImmediately || Self.shows(since))
+        _shown = State(initialValue: status.showsImmediately || !status.isChange && Self.shows(sentAt))
     }
 
     private static func shows(_ since: Date) -> Bool {

@@ -32,6 +32,13 @@ final class FakeHomeserver: @unchecked Sendable {
     /// How many single events clients asked for.
     var eventFetches: Int { queue.sync { fetchedEvents } }
     private var sent: [String: String] = [:]
+    /// Accounts whose registration this server has seen, answered or not.
+    private var registrations: [String] = []
+    private func attempts(_ username: String) -> Int { registrations.count { $0 == username } }
+    private var deviceKeys: [String: Any]?
+    private var identityPassword: String?
+    /// The password that authorized the account's cross-signing keys; nil until the server has them.
+    var crossSigningPassword: String? { queue.sync { identityPassword } }
     private var dropped: String?
     private var replayed = false
     var retriedDroppedSend: Bool { queue.sync { replayed } }
@@ -126,10 +133,17 @@ final class FakeHomeserver: @unchecked Sendable {
             body["inhibit_login"] as? Bool == true, let auth = body["auth"] as? [String: String],
             auth["type"] == "m.login.dummy", let username = body["username"] as? String
         {
+            registrations.append(username)
             switch username {
+            // The server took "lost" but its answer went missing. It never took the first "interrupted", and took the
+            // first "late" only by the time of the second.
+            case "lost",
+                "interrupted" where attempts(username) == 1, "late" where attempts(username) == 1:
+                return (502, [:])
+            case "late": return (400, ["errcode": "M_USER_IN_USE"])
+            case "refused": return (400, ["errcode": "M_UNKNOWN", "error": "Refused"])
             case "waiting", "waiting2": return (403, ["errcode": "ORG.MATRIX.MSC3866_USER_AWAITING_APPROVAL"])
             case "taken": return (400, ["errcode": "M_USER_IN_USE"])
-            case "interrupted": return (502, [:])
             default:
                 if auth["session"] == "challenge" { return (200, ["user_id": "@\(username):localhost"]) }
                 return (401, ["flows": [["stages": ["m.login.dummy"]]], "session": "challenge"])
@@ -143,11 +157,36 @@ final class FakeHomeserver: @unchecked Sendable {
         if method == "POST", path.hasSuffix("/login") {
             let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
             let identifier = body?["identifier"] as? [String: String]
-            let id = identifier?["user"] == "waiting" ? "@waiting:localhost" : "@me:localhost"
+            let user = identifier?["user"] ?? ""
+            if ["interrupted", "late"].contains(user), attempts(user) < 2 {
+                return (403, ["errcode": "M_FORBIDDEN", "error": "No such account"])
+            }
+            let id = ["waiting", "lost", "interrupted", "late"].contains(user) ? "@\(user):localhost" : "@me:localhost"
             return (200, ["access_token": "test", "user_id": id, "device_id": "TEST"])
         }
         if method == "POST", path.hasSuffix("/logout") { return (200, [:]) }
         if method == "PUT", path.hasSuffix("/displayname") { return (200, [:]) }
+        if method == "POST", path.hasSuffix("/keys/upload") {
+            let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
+            deviceKeys = body?["device_keys"] as? [String: Any] ?? deviceKeys
+            return (200, ["one_time_key_counts": ["signed_curve25519": 50]])
+        }
+        if method == "POST", path.hasSuffix("/keys/query") {
+            guard let keys = deviceKeys, let user = keys["user_id"] as? String,
+                let device = keys["device_id"] as? String
+            else { return (200, ["device_keys": [:]]) }
+            return (200, ["device_keys": [user: [device: keys]]])
+        }
+        if method == "PUT", path.contains("/account_data/") { return (200, [:]) }
+        if method == "POST", path.hasSuffix("/keys/device_signing/upload") {
+            let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
+            guard body?["master_key"] != nil, let auth = body?["auth"] as? [String: Any],
+                let password = auth["password"] as? String
+            else { return (401, ["flows": [["stages": ["m.login.password"]]], "params": [:], "session": "identity"]) }
+            identityPassword = password
+            return (200, [:])
+        }
+        if method == "POST", path.hasSuffix("/keys/signatures/upload") { return (200, ["failures": [:]]) }
         if path.hasSuffix("/sync") {
             syncCount += 1
             if rejectsToken { return (401, ["errcode": "M_UNKNOWN_TOKEN", "error": "Revoked"]) }

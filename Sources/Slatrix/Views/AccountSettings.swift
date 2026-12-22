@@ -16,6 +16,7 @@ struct AccountSettings<CurrentActions: View>: View {
     @State private var pendingID: UUID?
     @State private var copiedRequest: String?
     @State private var forgetting: SavedAgent?
+    @State private var confirming: SavedAgent?
     @State private var joining: String?
     @State private var joinByAddress = false
 
@@ -49,7 +50,7 @@ struct AccountSettings<CurrentActions: View>: View {
                             try accounts.save(next, for: selected)
                         }.id(store)
                     } else {
-                        Text("Agent access unavailable").foregroundStyle(colors.textSecondary)
+                        Text(unavailable(selected)).foregroundStyle(colors.textSecondary)
                     }
                     if selected === accounts.current { currentActions() }
                 } else {
@@ -120,6 +121,15 @@ struct AccountSettings<CurrentActions: View>: View {
                         matrix: selected, kind: .join, onCreated: { _, _, _ in }, onClose: { joinByAddress = false })
                 }
             }
+            .modal(item: $confirming) { agent in
+                let warning = SignOutWarning.agentSession
+                ConfirmModal(
+                    title: warning.title, message: warning.message, action: warning.action,
+                    onConfirm: {
+                        confirming = nil
+                        resume(agent)
+                    }, onCancel: { confirming = nil })
+            }
             .modal(item: $forgetting) { agent in
                 ConfirmModal(
                     title: "Forget the password for \(agent.registrationAddress)?",
@@ -134,6 +144,8 @@ struct AccountSettings<CurrentActions: View>: View {
                     }, onCancel: { forgetting = nil })
             }
     }
+
+    private func resume(_ agent: SavedAgent) { run { try await accounts.resumeAgent(agent.id) } }
 
     private func run(_ operation: @escaping @MainActor () async throws -> MatrixService?) {
         error = nil
@@ -223,8 +235,7 @@ struct AccountSettings<CurrentActions: View>: View {
         case .approval:
             Text("Ask your admin to approve this account and invite it to the workspace.")
             copyRequest(agent.approvalRequest)
-        case .unconfirmed:
-            Text("Check whether the account exists before retrying registration.")
+        case .unconfirmed: EmptyView()
         case .configured:
             Text("Sign in with the saved password. You can enable agent access after signing in.")
         case .registered:
@@ -232,21 +243,22 @@ struct AccountSettings<CurrentActions: View>: View {
         }
         Text("CLI identity · \(agent.form.alias)").font(m.font(.caption)).foregroundStyle(colors.textSecondary)
         HStack(spacing: m.sp12) {
-            if agent.phase == .unconfirmed {
-                Button("Retry Registration") {
-                    run { try await accounts.resumeAgent(agent.id, retryRegistration: true) }
-                }.buttonStyle(.secondary)
-            }
             Spacer()
             DelayedProgress(active: accounts.creatingAgent).frame(width: m.sp16)
-            Button(resumeTitle(agent)) { run { try await accounts.resumeAgent(agent.id) } }.buttonStyle(.primary)
+            Button(resumeTitle(agent)) {
+                if accounts.replacesSession(agent) { confirming = agent } else { resume(agent) }
+            }.buttonStyle(.primary)
         }
+    }
+
+    private func unavailable(_ service: MatrixService) -> String {
+        service.sessionExpired ? "Session expired" : "Agent access unavailable"
     }
 
     private func resumeTitle(_ agent: SavedAgent) -> String {
         switch agent.phase {
         case .approval: "Check Again"
-        case .unconfirmed: "Check Registration"
+        case .unconfirmed: "Try Again"
         case .registered: "Finish Setup"
         case .configured: "Sign In"
         }
@@ -351,7 +363,7 @@ struct AccountSettings<CurrentActions: View>: View {
                     Text("\(channels) · \(counts.writable) can send")
                 }
             } else if accounts.isAgent(service) {
-                Text(service.agentStoreID == nil ? "Agent access unavailable" : "Agent access off")
+                Text(service.agentStoreID == nil ? unavailable(service) : "Agent access off")
             }
         }.font(m.font(.caption)).foregroundStyle(colors.textSecondary)
     }

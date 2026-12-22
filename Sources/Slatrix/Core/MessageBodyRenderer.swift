@@ -32,6 +32,9 @@ struct MessageBodyRun: Hashable, Sendable {
     var block = MessageBlock()
     /// A list item's "• " or "3. ".
     var marker = false
+    /// The line break at a `<p>`'s edge, which leaves the room a blank line does. Only the Mac draws it, so the
+    /// shared cases leave it out.
+    var endsParagraph = false
 }
 
 struct RenderedMessageBody: Sendable {
@@ -449,7 +452,9 @@ final class MessageBodyRenderer: @unchecked Sendable {
         var containsSpoilers = false
         var lastCharacter: Character? { runs.last?.text.last }
 
-        mutating func append(_ value: String, context: Context, literal: Bool = false) throws {
+        mutating func append(
+            _ value: String, context: Context, literal: Bool = false, endsParagraph: Bool = false
+        ) throws {
             var normalized = ""
             var previous = lastCharacter
             for character in value {
@@ -468,9 +473,10 @@ final class MessageBodyRenderer: @unchecked Sendable {
             guard outputUnits <= MessageBodyRenderer.maximumOutputUnits else { throw ParseFailure.limit }
             let run = MessageBodyRun(
                 text: normalized, style: context.style, link: context.link, mention: context.mention,
-                block: context.block, marker: context.marker)
+                block: context.block, marker: context.marker, endsParagraph: endsParagraph)
             if let last = runs.indices.last, !run.marker, !runs[last].marker, runs[last].style == run.style,
-                runs[last].link == run.link, runs[last].mention == run.mention, runs[last].block == run.block
+                runs[last].link == run.link, runs[last].mention == run.mention, runs[last].block == run.block,
+                runs[last].endsParagraph == run.endsParagraph
             {
                 runs[last].text += normalized
             } else {
@@ -479,7 +485,7 @@ final class MessageBodyRenderer: @unchecked Sendable {
         }
 
         /// A line break belongs to the line it ends, so a quote's or code block's lines stay one block.
-        mutating func newline(force: Bool = false) throws {
+        mutating func newline(force: Bool = false, endsParagraph: Bool = false) throws {
             // A paragraph that opens a list item stays on its bullet's line.
             guard runs.last?.marker != true else { return }
             trimEnd(spacesOnly: true)
@@ -487,7 +493,7 @@ final class MessageBodyRenderer: @unchecked Sendable {
                 var block = runs.last?.block ?? MessageBlock()
                 // A heading ends at its text, so its line break merges into the plain text after it.
                 block.heading = 0
-                try append("\n", context: Context(block: block), literal: true)
+                try append("\n", context: Context(block: block), literal: true, endsParagraph: endsParagraph)
             }
         }
 
@@ -666,14 +672,14 @@ final class MessageBodyRenderer: @unchecked Sendable {
         }
         let block = ["p", "div", "pre", "blockquote", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "tr"].contains(
             name)
-        if block { try builder.newline() }
+        if block { try builder.newline(endsParagraph: name == "p") }
         if ["h1", "h2", "h3", "h4", "h5", "h6", "th"].contains(name) { next.style.insert(.bold) }
         if name.count == 2, name.first == "h", let level = name.last?.wholeNumberValue { next.block.heading = level }
         for child in element.children ?? [] {
             try walk(child, context: next, depth: depth + 1, revealSpoilers: revealSpoilers, builder: &builder)
         }
         if name == "td" || name == "th" { try builder.append("\t", context: Context(), literal: true) }
-        if block { try builder.newline() }
+        if block { try builder.newline(endsParagraph: name == "p") }
     }
 
     private static func codeLanguage(from element: XMLElement) -> String? {

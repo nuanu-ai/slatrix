@@ -29,7 +29,7 @@ object UiMetrics {
     val Divider = 1.dp
     val Hairline = 0.5.dp
     /** The ticks by your message's time, and the gap before them. */
-    val TicksWidth = 15.dp
+    val TicksWidth = 13.dp
     val TicksHeight = 10.dp
     val TicksGap = 3.dp
     /** A grey bar standing in for a line of text while it loads. */
@@ -55,7 +55,6 @@ object UiMetrics {
     val Facepile = 20.dp
     /** The ring that sets a face apart from what it sits on. */
     val FaceRing = 1.5.dp
-    val ThreadBar = 40.dp
     /** A bubble's inset around its text, a little tighter than a card's, as a messenger's is. */
     val BubbleInset = 10.dp
     val BubbleInsetVertical = 6.dp
@@ -107,6 +106,8 @@ object UiMetrics {
     val ActionTile = 86.dp
     /** The accent rule beside a quoted message. */
     val QuoteBar = 2.5.dp
+    /** The share of the widest text a quote takes while its message loads, and keeps once it has. */
+    const val LateQuoteShare = 0.66f
     /** Live typing dot beside [ShimmerText]. */
     val ShimmerDot = 5.dp
     /** Structured code block card spacing and copy confirmation timing. */
@@ -119,7 +120,7 @@ object UiMetrics {
     /** About five @ suggestions before the list scrolls. */
     val MentionListHeight = 240.dp
     /** Reaction chips, snug around the emoji and faces, as Slack Android's. */
-    val ChipHeight = 28.dp
+    val ChipHeight = 24.dp
     /** The tallest an inline image gets; wider ones fill the row. */
     val MediaMaxHeight = 320.dp
     /** A grid of pictures: its widest, each row's height by the grid's width, and the line between pictures. */

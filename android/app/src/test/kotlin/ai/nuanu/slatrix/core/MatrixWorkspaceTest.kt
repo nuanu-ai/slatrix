@@ -1,6 +1,7 @@
 package ai.nuanu.slatrix.core
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
@@ -293,6 +294,58 @@ class MatrixWorkspaceTest {
                 assertTrue("\"event_id\":\"\$reply\"" in client.raw.receive())
                 workspace.close()
             }
+        }
+    }
+
+    // capability: composer.attachments
+    @Test fun filesStillBeingPreparedGoOutThoughTheirConversationClosed() = runTest {
+        val client = WorkspaceClient()
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+        val alpha = workspaceRoom("!alpha:example.org", "Alpha")
+        workspace.open(alpha)
+        runCurrent()
+        val copied = CompletableDeferred<Unit>()
+        requireNotNull(workspace.selected.value?.conversation).sendAttachments(listOf(
+            { copied.await(); OutgoingAttachment("/cache/1/clip.mov", "clip.mov", "application/octet-stream", 1, null, null) },
+            { OutgoingAttachment("/cache/2/notes.pdf", "notes.pdf", "application/pdf", 1, null, null) },
+        ))
+        runCurrent()
+
+        // Something new arrived while the reader was away, so the kept conversation closes for a fresh one.
+        workspace.back()
+        workspace.open(alpha.copy(unread = UnreadBadge.Bold))
+        runCurrent()
+        copied.complete(Unit)
+        runCurrent()
+
+        assertEquals("/cache/1/clip.mov", client.files.tryReceive().getOrNull())
+        assertEquals("/cache/2/notes.pdf", client.files.tryReceive().getOrNull())
+        workspace.close()
+        assertTrue("The closed conversation lets go of its room once its files are queued", client.handles.all { it.uniffiIsDestroyed })
+    }
+
+    // capability: composer.attachments
+    @Test fun aPickedFileGoesOutThoughItsConversationNeverOpened() = runTest {
+        val openings = listOf<suspend () -> Unit>({ awaitCancellation() }, { error("Store busy") })
+        for ((closes, opening) in listOf(true, false).flatMap { closes -> openings.map { closes to it } }) {
+            var first = true
+            val client = WorkspaceClient(beforeTimeline = { if (first) { first = false; opening() } })
+            val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+            workspace.open(workspaceRoom("!alpha:example.org", "Alpha"))
+            runCurrent()
+            val conversation = requireNotNull(workspace.selected.value?.conversation)
+            val copied = CompletableDeferred<Unit>()
+            conversation.sendAttachments(listOf(
+                { copied.await(); OutgoingAttachment("/cache/1/notes.pdf", "notes.pdf", "application/pdf", 1, null, null) }))
+            runCurrent()
+            if (closes) conversation.close()
+            copied.complete(Unit)
+            runCurrent()
+            assertEquals("/cache/1/notes.pdf", client.files.tryReceive().getOrNull())
+            workspace.close()
+            runCurrent()
+            assertTrue(client.handles.all { it.uniffiIsDestroyed })
+            assertTrue("$closes", client.timelines.isNotEmpty() && client.timelines.all { it.uniffiIsDestroyed })
         }
     }
 
@@ -741,6 +794,7 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
     private val beforeSave: suspend () -> Unit = {}) : Client(NoHandle) {
     private val drafts = mutableMapOf<String, ComposerDraft>()
     val handles = mutableListOf<Room>()
+    val timelines = mutableListOf<Timeline>()
     val focuses = mutableListOf<TimelineFocus>()
     var failSaves = false
     var failLoads = false
@@ -751,13 +805,16 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
     fun queue(update: RoomSendQueueUpdate) = queueListeners.forEach { it.onUpdate(update) }
     /** The content of events sent straight to a room, past its send queue. */
     val raw = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    /** The files handed to a room's send queue. */
+    val files = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     override suspend fun getRecentEmojis(): List<RecentEmoji> = emptyList()
     override fun getRoom(roomId: String): Room = object : Room(NoHandle) {
         override fun id(): String = roomId
         override fun ownUserId(): String = "@me:example.org"
         override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline {
             beforeTimeline(roomId)
-            return focuses.add(configuration.focus).let { object : Timeline(NoHandle) {
+            focuses += configuration.focus
+            return object : Timeline(NoHandle) {
                 override suspend fun addListener(listener: TimelineListener): TaskHandle {
                     listeners += listener
                     listener.onUpdate(listOf(TimelineDiff.Reset(emptyList())))
@@ -774,7 +831,12 @@ private class WorkspaceClient(private val threadRoots: Map<String, String> = emp
                 override suspend fun send(msg: RoomMessageEventContentWithoutRelation): SendHandle = object : SendHandle(NoHandle) {
                     override fun transactionId(): String = "txn"
                 }
-            } }
+                override fun sendAttachment(params: UploadParameters, attachment: AttachmentKind): SendAttachmentJoinHandle {
+                    check(!uniffiIsDestroyed) { "Timeline object has already been destroyed" }
+                    files.trySend((params.source as UploadSource.File).filename)
+                    return object : SendAttachmentJoinHandle(NoHandle) { override suspend fun join() = Unit }
+                }
+            }.also { timelines += it }
         }
         override suspend fun loadComposerDraft(threadRoot: String?): ComposerDraft? {
             check(!failLoads) { "Draft store busy" }

@@ -63,6 +63,9 @@ final class FakeRoom: Room, @unchecked Sendable {
         return memberList
     }
     override func isEncrypted() async -> Bool { true }
+    override func loadUserReceipt(receiptType: ReceiptType, thread: ReceiptThread, userId: String) async throws
+        -> UserReceipt?
+    { nil }
     override func getPowerLevels() async throws -> RoomPowerLevels {
         throw ClientError.Generic(msg: "fixture has no power levels", details: nil)
     }

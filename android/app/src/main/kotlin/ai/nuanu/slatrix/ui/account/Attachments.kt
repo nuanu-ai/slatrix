@@ -458,17 +458,17 @@ private fun FileRow(attachment: MessageAttachment, opening: Boolean, onLongPress
         .combinedClickable(onClickLabel = "Open file", onLongClickLabel = "Message actions", onLongClick = onLongPress) { if (!opening) onOpen() }
         .padding(vertical = UiMetrics.GapTiny),
         horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapMedium), verticalAlignment = Alignment.CenterVertically) {
-        FileTile(kind)
-        Column(Modifier.weight(1f)) {
-            Text(attachment.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = colors.textPrimary,
-                maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-            Text(details, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1)
-        }
-        // Its space is always there, so the row never moves when the progress shows.
-        Box(Modifier.size(UiMetrics.Icon)) {
+        // The progress lies on the tile, so the row never moves when it shows.
+        Box {
+            FileTile(kind)
             var late by remember { mutableStateOf(false) }
             LaunchedEffect(opening) { late = false; if (opening) { delay(UiMetrics.ProgressDelayMillis); late = true } }
-            if (opening && late) CircularProgressIndicator(Modifier.fillMaxSize())
+            if (opening && late) CircularProgressIndicator(Modifier.matchParentSize(), strokeWidth = UiMetrics.LineGap)
+        }
+        Column {
+            Text(attachment.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = colors.textPrimary,
+                maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            Text(details, Modifier.endsLastLine { null }, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1)
         }
     }
 }

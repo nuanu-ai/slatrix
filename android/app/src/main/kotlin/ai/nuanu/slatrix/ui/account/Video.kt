@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -401,8 +402,12 @@ internal fun InlineVideo(attachment: MessageAttachment, load: PictureLoader, vid
                         style = MaterialTheme.typography.labelSmall, color = colors.onMedia, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                 }
-                attachment.durationMillis?.let {
-                    Text(durationLabel(it), Modifier.align(Alignment.BottomStart).padding(UiMetrics.GapSmall)
+                // At the top, as Telegram has it: the message's time takes the bottom. A video too small for both keeps the play mark.
+                else attachment.durationMillis?.takeIf {
+                    val line = MaterialTheme.typography.labelMedium.run { with(LocalDensity.current) { fontSize.toDp() } * (lineHeight.value / fontSize.value) }
+                    height / 2 - UiMetrics.Touch / 2 >= UiMetrics.GapSmall + line
+                }?.let {
+                    Text(durationLabel(it), Modifier.align(Alignment.TopStart).padding(UiMetrics.GapSmall)
                         .background(colors.mediaShade, MaterialTheme.shapes.small).padding(horizontal = UiMetrics.GapTiny),
                         style = MaterialTheme.typography.labelMedium, color = colors.onMedia)
                 }
@@ -444,16 +449,16 @@ internal fun InlineAudio(
             else attachment.name
         } else attachment.name
     }
-    val subtitle = remember(isCurrent, currentMillis, totalMillis, attachment.size, attachment.name, attachment.mimeType) {
-        when {
-            isCurrent && totalMillis > 0L -> "${durationLabel(currentMillis)} / ${durationLabel(totalMillis)}"
-            else -> listOfNotNull(
-                totalMillis.takeIf { it > 0L }?.let(::durationLabel),
-                attachment.size?.let { Formatter.formatShortFileSize(context, it) },
-            ).ifEmpty { listOf(FileKind.of(attachment.name, attachment.mimeType).label(attachment.name)) }
-                .joinToString(" · ")
-        }
+    val idle = remember(attachment) {
+        listOfNotNull(
+            attachment.durationMillis?.takeIf { it > 0L }?.let(::durationLabel),
+            attachment.size?.let { Formatter.formatShortFileSize(context, it) },
+        ).ifEmpty { listOf(FileKind.of(attachment.name, attachment.mimeType).label(attachment.name)) }
+            .joinToString(" · ")
     }
+    val subtitle = if (isCurrent && totalMillis > 0L) "${durationLabel(currentMillis)} / ${durationLabel(totalMillis)}" else idle
+    // The longest its line gets as it plays, a length learned only then included.
+    val longest = remember(attachment) { durationLabel(attachment.durationMillis?.takeIf { it > 0L } ?: 3_599_000L).let { "$it / $it" } }
     val shape = MaterialTheme.shapes.large
     Row(
         Modifier.widthIn(min = UiMetrics.AudioCardMinWidth).clip(shape)
@@ -493,21 +498,11 @@ internal fun InlineAudio(
                 maxLines = 1,
                 overflow = TextOverflow.MiddleEllipsis,
             )
-            AudioScrubber(
-                waveform = attachment.waveform,
-                progress = progress,
-                active = isCurrent,
-                label = subtitle,
-                onSeek = { fraction ->
-                    if (isCurrent) videos.seekAudio(key, fraction)
-                    else scope.launch { videos.start(attachment, startFraction = fraction) }
-                },
-            )
-            if (error != null) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            // An error takes the scrubber's place, which always has room for its line, so it moves nothing.
+            Box(Modifier.heightIn(min = if (attachment.waveform.isEmpty()) UiMetrics.GapMedium else UiMetrics.AudioWaveformHeight),
+                contentAlignment = Alignment.CenterStart) {
+                Text(" ", Modifier.unseen(), style = MaterialTheme.typography.labelMedium)
+                if (error != null) Row(horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall)) {
                     Text(
                         error,
                         Modifier.weight(1f, fill = false),
@@ -525,15 +520,21 @@ internal fun InlineAudio(
                         color = colors.accent,
                         maxLines = 1,
                     )
-                }
-            } else {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                } else AudioScrubber(
+                    waveform = attachment.waveform,
+                    progress = progress,
+                    active = isCurrent,
+                    label = subtitle,
+                    onSeek = { fraction ->
+                        if (isCurrent) videos.seekAudio(key, fraction)
+                        else scope.launch { videos.start(attachment, startFraction = fraction) }
+                    },
                 )
+            }
+            Box(Modifier.endsLastLine { null }) {
+                val style = MaterialTheme.typography.labelMedium
+                for (text in listOf(longest, idle)) Text(text, Modifier.unseen(), style = style, maxLines = 1)
+                Text(subtitle, style = style, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

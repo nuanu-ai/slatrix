@@ -260,6 +260,8 @@ struct LostSendResponseTests {
         #expect(earlyApp.connectionState == .stopped && !earlyApp.canRetryConnection && !earlyApp.isRetryingConnection)
         #expect(earlyApp.user?.id == "@me:localhost")
         await #expect(throws: MatrixServiceError.self) { try await earlyApp.retryConnection() }
+        // Recovery detaches first and stops the SDK after; until that ends a sync already going can reach the server.
+        await earlyRecovery.stop()
         let earlySyncs = earlyServer.syncRequests
         earlyWake.post(name: NSWorkspace.didWakeNotification, object: nil)
         earlyNet.continuation.yield(.offline)
@@ -285,6 +287,7 @@ struct LostSendResponseTests {
         _ = try? await client.displayName()
         #expect(await eventually(timeout: .seconds(15)) { app.sessionExpired })
         #expect(await eventually(timeout: .seconds(15)) { !recovery.isAttached })
+        await recovery.stop()
         let syncsAfterRevoke = server.syncRequests
         wake.post(name: NSWorkspace.didWakeNotification, object: nil)
         net.continuation.yield(.offline)
