@@ -36,6 +36,8 @@ internal class RoomSendQueues(private val client: Client, private val connection
     private data class Message(val room: String, val transaction: String) {
         val key get() = "$room $transaction"
     }
+    /** [Refusing] until it's known not to be a change that is taken back; [Refused] waits for the person. */
+    private enum class Standing { Going, Refusing, Refused }
     private sealed interface Change {
         data object Connected : Change
         data object RetryListener : Change
@@ -49,8 +51,8 @@ internal class RoomSendQueues(private val client: Client, private val connection
     /** What each abort took back out of the queues: refused deletions, edits and reactions. */
     val undone: SharedFlow<List<RefusedChange>> = mutableUndone
     private val aborting = Mutex()
-    /** What the queues hold, in the order it goes out, and whether it was refused and only the person can say what next. */
-    private val waiting = MutableStateFlow(emptyMap<Message, Boolean>())
+    /** What the queues hold, in the order it goes out. */
+    private val waiting = MutableStateFlow(emptyMap<Message, Standing>())
     val unsent: Flow<Boolean> = waiting.map { it.canSend() }.distinctUntilChanged()
     private val updates = MutableStateFlow(0L)
     private val listening = CompletableDeferred<Unit>()
@@ -61,11 +63,12 @@ internal class RoomSendQueues(private val client: Client, private val connection
                 when (update) {
                     is RoomSendQueueUpdate.NewLocalEvent -> Message(roomId, update.transactionId).let { message ->
                         // The SDK gives back what waited before the app closed without saying which of it was refused.
-                        waiting.update { it + (message to (message.key in refusedBefore)) }
+                        waiting.update { it + (message to if (message.key in refusedBefore) Standing.Refused else Standing.Going) }
                     }
-                    // One refused counts as such once it's known not to be a change that is taken back.
-                    is RoomSendQueueUpdate.SendError -> waiting.update { it + (Message(roomId, update.transactionId) to false) }
-                    is RoomSendQueueUpdate.RetryEvent -> waiting.update { it + (Message(roomId, update.transactionId) to false) }
+                    is RoomSendQueueUpdate.SendError -> waiting.update {
+                        it + (Message(roomId, update.transactionId) to if (update.isRecoverable) Standing.Going else Standing.Refusing)
+                    }
+                    is RoomSendQueueUpdate.RetryEvent -> waiting.update { it + (Message(roomId, update.transactionId) to Standing.Going) }
                     is RoomSendQueueUpdate.SentEvent -> waiting.update { it - Message(roomId, update.transactionId) }
                     is RoomSendQueueUpdate.CancelledLocalEvent -> waiting.update { it - Message(roomId, update.transactionId) }
                     else -> Unit
@@ -86,9 +89,9 @@ internal class RoomSendQueues(private val client: Client, private val connection
     }
 
     /** Whether anything can go out: a refused message waits for the person, and so does all its room sent after it. */
-    private fun Map<Message, Boolean>.canSend(): Boolean {
+    private fun Map<Message, Standing>.canSend(): Boolean {
         val held = HashSet<String>()
-        return any { (message, refused) -> if (refused) held += message.room; message.room !in held }
+        return any { (message, standing) -> if (standing == Standing.Refused) held += message.room; message.room !in held }
     }
 
     private val online get() = finishing.value > 0 || foreground.value && connection.value == ConnectionState.Connected
@@ -133,7 +136,8 @@ internal class RoomSendQueues(private val client: Client, private val connection
                 val rooms = undone.mapTo(HashSet()) { it.roomId }
                 waiting.update { now ->
                     val left = now - rooms.mapNotNull { room -> before.firstOrNull { it.room == room } }.toSet()
-                    if (refused != null && refused in left && refused.room !in rooms) left + (refused to true) else left
+                    // Sent again meanwhile, it's no longer refused.
+                    if (refused != null && left[refused] == Standing.Refusing && refused.room !in rooms) left + (refused to Standing.Refused) else left
                 }
             }
         }
@@ -153,7 +157,7 @@ internal class RoomSendQueues(private val client: Client, private val connection
                                 withContext(Dispatchers.Default) { handle = client.subscribeToSendQueueUpdates(listener) }
                                 listening.complete(Unit)
                                 launch {
-                                    waiting.map { now -> now.filterValues { it }.keys.mapTo(HashSet()) { it.key } }
+                                    waiting.map { now -> now.filterValues { it == Standing.Refused }.keys.mapTo(HashSet()) { it.key } }
                                         .distinctUntilChanged().collect(saveRefused)
                                 }
                                 retryListener?.cancel()

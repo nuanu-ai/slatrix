@@ -704,6 +704,34 @@ class MatrixRoomsTest {
     }
 
     // capability: composer.send
+    @Test fun aRefusedMessageSentAgainWhileItsRefusalSettlesIsWork() = runTest {
+        val client = RoomsClient(emptyList())
+        client.queued = listOf("refused" to "!a:example.org")
+        val looks = Channel<Unit>()
+        val rooms = MatrixRooms(backgroundScope, client, foreground = MutableStateFlow(false))
+        rooms.unsent.first { it }
+        client.lookedOffline.first { it }
+        client.onAbort = { looks.send(Unit); looks.receive() }
+        fun refuse(transaction: String, room: String) {
+            // Taking back a deletion in a room of its own is what keeps the look under way.
+            client.wedged.value = listOf(RefusedChange("!c:example.org", "\$refused", RefusedChangeKind.REDACTION))
+            client.queueUpdates?.onUpdate(room, RoomSendQueueUpdate.SendError(transaction, QueueWedgeError.GenericApiError("403"), false))
+        }
+        refuse("refused", "!a:example.org")
+        looks.receive()
+        client.queueUpdates?.onUpdate("!a:example.org", RoomSendQueueUpdate.RetryEvent("refused"))
+        looks.send(Unit)
+        client.wedged.first { it.isEmpty() }
+
+        // The next look for refused changes starts once this one has settled.
+        refuse("other", "!b:example.org")
+        looks.receive()
+        client.queueUpdates?.onUpdate("!b:example.org", RoomSendQueueUpdate.CancelledLocalEvent("other"))
+        assertTrue(rooms.unsent.first())
+        rooms.close()
+    }
+
+    // capability: composer.send
     @Test fun aMessageRefusedBeforeTheAppRestartedIsStillNoWork() = runTest {
         val kept = MutableStateFlow(emptySet<String>())
         val before = RoomsClient(emptyList())
