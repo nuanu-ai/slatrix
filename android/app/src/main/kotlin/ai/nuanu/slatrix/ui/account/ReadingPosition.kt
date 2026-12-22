@@ -95,10 +95,11 @@ internal class ReadingPosition(private val list: LazyListState, seen: MutableSta
     /** The reader takes the way back: the message it leads to. */
     fun use(jump: Int): String? = back.lastOrNull()?.also { pending = PendingBack(it, WayBack.used(back), jump) }
 
-    /** A message opened, by its quote, the way back or otherwise, is where the reader is; [settle] has left only its own ways. */
-    fun landed() {
-        back = pending?.ways.orEmpty()
-        pending = null
+    /** The message [opened], by its quote, the way back or otherwise, is where the reader is; a quote followed since keeps its own way back. */
+    fun landed(opened: String) {
+        val mine = pending?.takeIf { it.target == opened }
+        back = mine?.ways.orEmpty()
+        if (mine != null) pending = null
     }
 
     /** As the conversation looks for [finding], or has gone to [opened] by [jump]: a quote that failed or was given up leads nowhere. */

@@ -30,6 +30,11 @@ import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -222,6 +227,28 @@ class ReadingPlaceScreenTest {
         compose.onNodeWithContentDescription(back).performClick()
         compose.waitForIdle()
         assertTrue(find("Message 80") != null && !button(back))
+    }
+
+    // capability: conversation.back-from-quote
+    @Test fun aQuoteTappedAsAnotherEasesInKeepsItsWayBack() {
+        show((1..100).map { when (it) { 60 -> say(it, replyTo = 20); 21 -> say(it, replyTo = 90); else -> say(it) } })
+        scrollTo(36)
+        compose.mainClock.autoAdvance = false
+        compose.onNode(hasText("Quoted 20", substring = true), useUnmergedTree = true).performClick()
+        compose.mainClock.advanceTimeUntil { find("Quoted 90") != null }
+        assertTrue("Still easing in", !button(back))
+        follow = { state = state.copy(finding = it) }
+        // As TalkBack taps it: a finger down on the moving list only stops it.
+        compose.onAllNodes(hasClickAction() and hasAnyDescendant(hasText("Quoted 90", substring = true)), useUnmergedTree = true)
+            .onLast().performSemanticsAction(SemanticsActions.OnClick)
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(listOf("\$m20", "\$m90"), opened)
+        change { jumps("\$m90") }
+        follow = { jumps(it) }
+        compose.onNodeWithContentDescription(back).performClick()
+        compose.waitForIdle()
+        assertTrue(find("Message 21") != null && opened.last() == "\$m21")
     }
 
     // capability: conversation.back-from-quote
