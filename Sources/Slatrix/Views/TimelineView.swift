@@ -810,7 +810,7 @@ struct MessageRow: View {
     /// The space above a row's first line, which the hover toolbar may hang into. With `bottomInset`, more than a
     /// blank line leaves between two paragraphs of one message, and more again above a new sender.
     static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
-        if compact { return m(4) }
+        if compact { return m(5) }
         return grouped && !followsAttachment ? m(6) : m(13)
     }
     /// The same under every row: grouping can change as history arrives, and the text keeps its distance from the

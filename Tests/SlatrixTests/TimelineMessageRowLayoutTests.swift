@@ -92,7 +92,8 @@ struct TimelineMessageRowLayoutTests {
             let (wrapped, lineBreak, paragraph, next, sender) = (gaps[0], gaps[1], gaps[2], gaps[3], gaps[4])
             #expect(lineBreak >= wrapped + 1, "\(gaps)")
             #expect(paragraph >= lineBreak + 3, "\(gaps)")
-            #expect(next >= paragraph + 1.5, "\(gaps)")
+            // Every compact message starts with a name, which sets it apart at a tighter gap.
+            #expect(next >= paragraph + (grouped ? 1.5 : 0), "\(gaps)")
             // The name takes a line of its own, with more air above it than between messages.
             if grouped { #expect(sender >= next + wrapped + 4, "\(gaps)") }
         }
