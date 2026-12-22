@@ -335,13 +335,14 @@ struct ConversationSwitchHostedTests {
                 faults.append("introduces a conversation it has not read: \(frame)")
             }
             // A conversation not held goes up empty, and placeholder rows hold its rows' place only past the delay
-            // any loading state waits, which most reads never reach.
+            // any loading state waits, which most reads never reach. The wait starts with the pane, up to 75 ms after the
+            // click, and ends a frame or two before they are drawn.
             let delay = LoadingPresentation.indicatorDelay
             if frame.rows.isEmpty && held {
                 faults.append("empty pane: \(frame)")
             } else if frame.rows.isEmpty && frame.placeholder && frame.at < delay {
                 faults.append("placeholder rows before the loading delay: \(frame)")
-            } else if frame.rows.isEmpty, !frame.placeholder, !frame.loading, frame.at > delay + .milliseconds(100) {
+            } else if frame.rows.isEmpty, !frame.placeholder, !frame.loading, frame.at > delay + .milliseconds(200) {
                 faults.append("empty pane past the loading delay: \(frame)")
             }
             for (id, top) in frame.rows where frame.header == to {
