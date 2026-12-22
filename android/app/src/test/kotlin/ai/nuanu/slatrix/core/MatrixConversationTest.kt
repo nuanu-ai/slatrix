@@ -4,15 +4,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.CoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1934,6 +1938,24 @@ class MatrixConversationTest {
         } finally {
             conversation.close()
         }
+    }
+
+    // capability: thread.open
+    @Test fun aThreadThatStartsLoadingBeforeItsOpenerGoesOnStillLoads() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("reply", "\$reply", "Yes")))
+        val opening = java.util.concurrent.atomic.AtomicBoolean(true)
+        // The phone can pause whoever opens the thread for longer than the thread takes to ask for its first page.
+        val work = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                val first = opening.getAndSet(false)
+                Dispatchers.Default.dispatch(context, block)
+                if (first) runBlocking { withTimeoutOrNull(5_000) { timeline.pageStarted.await() } }
+            }
+        }
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = work)
+        assertTrue(timeline.pageStarted.isCompleted)
+        assertNull(conversation.state.value.error)
+        conversation.close()
     }
 
     @Test fun aThreadOpenedOnARootThatCountsRepliesSaysSoFromItsFirstFrame() = runTest {

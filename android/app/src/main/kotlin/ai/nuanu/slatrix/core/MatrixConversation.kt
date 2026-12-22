@@ -322,7 +322,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     )
     val state: StateFlow<ConversationState> = mutableState.asStateFlow()
     private val ready = CompletableDeferred<Unit>()
-    private val updates = Channel<Update>(Channel.UNLIMITED)
+    /** One that is never read, as the conversation ended, still answers whoever waits for it. */
+    private val updates = Channel<Update>(Channel.UNLIMITED) { (it as? Update.CaughtUp)?.done?.complete(Unit) }
     private val pageLock = Mutex()
     private val sendLock = Mutex()
     private val readLock = Mutex()
@@ -605,7 +606,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         } finally {
             stopped = true
             ready.completeExceptionally(CancellationException())
-            updates.close()
+            updates.cancel()
         }
     }
 
@@ -858,14 +859,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
 
     /** Waits until every update already sent has been applied, so [pending] says whether the live timeline took over. */
     private suspend fun caughtUp() {
-        if (!updating.isActive) return
         val done = CompletableDeferred<Unit>()
-        val guard = updating.invokeOnCompletion { done.complete(Unit) }
-        try {
-            if (updates.trySend(Update.CaughtUp(done)).isSuccess) done.await()
-        } finally {
-            guard.dispose()
-        }
+        if (updates.trySend(Update.CaughtUp(done)).isSuccess) done.await()
     }
 
     /**
