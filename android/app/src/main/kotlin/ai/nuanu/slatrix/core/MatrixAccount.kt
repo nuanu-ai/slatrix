@@ -313,13 +313,7 @@ class MatrixAccount(
             attempt.authErrorSubscription = runCatching {
                 attempt.client.setDelegate(object : ClientDelegate {
                     override fun didReceiveAuthError(isSoftLogout: Boolean) {
-                        if (!isSoftLogout) return reset(AccountState.Connecting(), signingOut = true, onlyIf = attempt)
-                        synchronized(lock) {
-                            val current = mutableState.value as? AccountState.Connected ?: return
-                            // The session's store and what waits in it stay until the person signs out; a refreshed token clears this.
-                            if (connected === attempt) mutableState.value =
-                                current.copy(warning = "Your session expired. Sign out, then sign in again.")
-                        }
+                        if (!isSoftLogout) reset(AccountState.Connecting(), signingOut = true, onlyIf = attempt)
                     }
                     override fun onBackgroundTaskErrorReport(taskName: String, error: BackgroundTaskFailureReason) = Unit
                 })
