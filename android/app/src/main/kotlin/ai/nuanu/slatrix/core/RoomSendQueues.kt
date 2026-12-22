@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.Client
 import org.matrix.rustcomponents.sdk.RefusedChange
@@ -29,8 +31,11 @@ import org.matrix.rustcomponents.sdk.SendQueueRoomUpdateListener
 import org.matrix.rustcomponents.sdk.TaskHandle
 
 internal class RoomSendQueues(private val client: Client, private val connection: StateFlow<ConnectionState>,
-    private val foreground: StateFlow<Boolean>, private val quietMillis: Long) {
-    private data class Message(val room: String, val transaction: String)
+    private val foreground: StateFlow<Boolean>, private val quietMillis: Long,
+    private val refusedBefore: Set<String>, private val saveRefused: (Set<String>) -> Unit) {
+    private data class Message(val room: String, val transaction: String) {
+        val key get() = "$room $transaction"
+    }
     private sealed interface Change {
         data object Connected : Change
         data object RetryListener : Change
@@ -43,7 +48,8 @@ internal class RoomSendQueues(private val client: Client, private val connection
     private val mutableUndone = MutableSharedFlow<List<RefusedChange>>(extraBufferCapacity = 16)
     /** What each abort took back out of the queues: refused deletions, edits and reactions. */
     val undone: SharedFlow<List<RefusedChange>> = mutableUndone
-    /** What the queues hold, in the order it goes out, and whether the server refused it. */
+    private val aborting = Mutex()
+    /** What the queues hold, in the order it goes out, and whether it was refused and only the person can say what next. */
     private val waiting = MutableStateFlow(emptyMap<Message, Boolean>())
     val unsent: Flow<Boolean> = waiting.map { it.canSend() }.distinctUntilChanged()
     private val updates = MutableStateFlow(0L)
@@ -53,9 +59,12 @@ internal class RoomSendQueues(private val client: Client, private val connection
         override fun onUpdate(roomId: String, update: RoomSendQueueUpdate) {
             try {
                 when (update) {
-                    is RoomSendQueueUpdate.NewLocalEvent -> waiting.update { it + (Message(roomId, update.transactionId) to false) }
-                    is RoomSendQueueUpdate.SendError ->
-                        waiting.update { it + (Message(roomId, update.transactionId) to !update.isRecoverable) }
+                    is RoomSendQueueUpdate.NewLocalEvent -> Message(roomId, update.transactionId).let { message ->
+                        // The SDK gives back what waited before the app closed without saying which of it was refused.
+                        waiting.update { it + (message to (message.key in refusedBefore)) }
+                    }
+                    // One refused counts as such once it's known not to be a change that is taken back.
+                    is RoomSendQueueUpdate.SendError -> waiting.update { it + (Message(roomId, update.transactionId) to false) }
                     is RoomSendQueueUpdate.RetryEvent -> waiting.update { it + (Message(roomId, update.transactionId) to false) }
                     is RoomSendQueueUpdate.SentEvent -> waiting.update { it - Message(roomId, update.transactionId) }
                     is RoomSendQueueUpdate.CancelledLocalEvent -> waiting.update { it - Message(roomId, update.transactionId) }
@@ -114,10 +123,19 @@ internal class RoomSendQueues(private val client: Client, private val connection
         /**
          * A deletion, edit or reaction the server refused stays at the head of its room's send queue, and everything sent
          * there after it waits. As Slack keeps a message it couldn't delete or edit, it's cancelled whichever conversation
-         * is open, and goes back to how the server has it.
+         * is open, and goes back to how the server has it. A [refused] message stays, for the person to send again.
          */
-        fun abortRefused() = launch(Dispatchers.Default) {
-            runCatching { client.abortRefusedChanges() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let(mutableUndone::tryEmit)
+        fun abortRefused(refused: Message? = null) = launch(Dispatchers.Default) {
+            aborting.withLock {
+                val before = waiting.value.keys
+                val undone = runCatching { client.abortRefusedChanges() }.getOrNull() ?: return@launch
+                if (undone.isNotEmpty()) mutableUndone.tryEmit(undone)
+                val rooms = undone.mapTo(HashSet()) { it.roomId }
+                waiting.update { now ->
+                    val left = now - rooms.mapNotNull { room -> before.firstOrNull { it.room == room } }.toSet()
+                    if (refused != null && refused in left && refused.room !in rooms) left + (refused to true) else left
+                }
+            }
         }
         // One refused before the app last closed.
         abortRefused()
@@ -134,6 +152,10 @@ internal class RoomSendQueues(private val client: Client, private val connection
                                 // Attach before waking restored queues, so an immediate failure reaches the listener.
                                 withContext(Dispatchers.Default) { handle = client.subscribeToSendQueueUpdates(listener) }
                                 listening.complete(Unit)
+                                launch {
+                                    waiting.map { now -> now.filterValues { it }.keys.mapTo(HashSet()) { it.key } }
+                                        .distinctUntilChanged().collect(saveRefused)
+                                }
                                 retryListener?.cancel()
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
@@ -150,7 +172,7 @@ internal class RoomSendQueues(private val client: Client, private val connection
                     }
                     is Change.Refused -> {
                         pending.remove(change.message)?.job?.cancel()
-                        abortRefused()
+                        abortRefused(change.message)
                     }
                     is Change.Cancelled -> {
                         val previous = pending.remove(change.message) ?: continue
