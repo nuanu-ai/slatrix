@@ -16,10 +16,14 @@ struct AgentCommandTests {
         #expect(throws: (any Error).self) { try AgentCommand(["send", "#dev", "guess who"]) }
         let send = ["send", "--as", "bot", "#dev"]
         #expect(
-            try AgentCommand(send + ["--as someone else"]) == .send("bot", "#dev", thread: nil, "--as someone else"))
+            try AgentCommand(send + ["--as someone else"])
+                == .send("bot", "#dev", thread: nil, notice: false, "--as someone else"))
         #expect(
             try AgentCommand(send + ["--thread", "$root", "--thread"])
-                == .send("bot", "#dev", thread: "$root", "--thread"))
+                == .send("bot", "#dev", thread: "$root", notice: false, "--thread"))
+        #expect(
+            try AgentCommand(send + ["--notice", "--thread", "$root", "--notice"])
+                == .send("bot", "#dev", thread: "$root", notice: true, "--notice"))
         // An unquoted message must not turn into a reply to something else.
         #expect(throws: (any Error).self) { try AgentCommand(send + ["see", "you", "there"]) }
         #expect(throws: (any Error).self) { try AgentCommand(send + ["--thread", "root", "hello"]) }
@@ -37,6 +41,86 @@ struct AgentCommandTests {
         }
         for options in [["--limit", "0"], ["--since", "7"], ["--thread", "root"], ["--after", "seen"]] {
             #expect(throws: (any Error).self) { try AgentCommand(read + options) }
+        }
+    }
+
+    // capability: agents.cli
+    @Test("A dash reads the message from standard input, where the shell can't change it")
+    func standardInput() throws {
+        let text = "`$HOME` isn't \"quoted\"\n\n- one"
+        let input = Pipe()
+        try input.fileHandleForWriting.write(contentsOf: Data((text + "\n").utf8))
+        try input.fileHandleForWriting.close()
+        let args = ["send", "--as", "bot", "#dev", "-"]
+        #expect(try AgentCommand.reading(input.fileHandleForReading, for: args) == args.dropLast() + [text])
+        // Only a message is ever read.
+        #expect(try AgentCommand.reading(.nullDevice, for: ["read", "-"]) == ["read", "-"])
+    }
+
+    // capability: agents.files
+    @Test("Files go through a private folder that is gone after, and a download never replaces anything")
+    func files() throws {
+        let scratch = try TemporaryDirectory()
+        let (report, link) = (scratch.path("report.txt"), scratch.path("latest.txt"))
+        try Data("p95".utf8).write(to: report)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: report)
+        var folder: URL?
+        _ = try AgentCommand.run(["upload", "--as", "bot", "#dev", link.path, "--caption", "--now"]) { args throws in
+            let copy = URL(filePath: args[4])
+            folder = copy.deletingLastPathComponent()
+            #expect(copy.lastPathComponent == "latest.txt" && copy != link)
+            #expect(try String(contentsOf: copy, encoding: .utf8) == "p95")
+            #expect(Array(args[5...]) == ["--caption", "--now"])
+            return ""
+        }
+        let used = try #require(folder)
+        #expect(!FileManager.default.fileExists(atPath: used.path))
+        #expect(throws: (any Error).self) {
+            try AgentCommand.run(["upload", "--as", "bot", "#dev", scratch.url.path]) { _ in "" }
+        }
+
+        let saved = scratch.path("saved.txt")
+        let download = ["download", "--as", "bot", "#dev", "$file", saved.path]
+        func app(_ args: [String]) throws -> String {
+            let file = URL(filePath: args[5]).appendingPathComponent("theirs.txt")
+            try Data("new".utf8).write(to: file)
+            return String(decoding: try JSONEncoder().encode(["path": file.path]), as: UTF8.self)
+        }
+        _ = try AgentCommand.run(download, send: app)
+        #expect(try String(contentsOf: saved, encoding: .utf8) == "new")
+        try Data("mine".utf8).write(to: saved)
+        #expect(throws: (any Error).self) { try AgentCommand.run(download, send: app) }
+        #expect(try String(contentsOf: saved, encoding: .utf8) == "mine")
+    }
+
+    // capability: agents.search
+    @Test("Search takes its words as one argument, then channels")
+    func search() throws {
+        let search = ["search", "--as", "bot", "--limit launch"]
+        #expect(try AgentCommand(search) == .search("bot", "--limit launch", [], limit: 20))
+        #expect(
+            try AgentCommand(search + ["#dev", "ops", "--limit", "3"])
+                == .search("bot", "--limit launch", ["#dev", "ops"], limit: 3))
+        #expect(throws: (any Error).self) { try AgentCommand(search + ["--limit", "0"]) }
+    }
+
+    // capability: agents.wait
+    @Test("Waiting takes any number of channels, and a message to go on from only in one")
+    func wait() throws {
+        let wait = ["wait", "--as", "bot"]
+        #expect(
+            try AgentCommand(wait) == .wait("bot", [], thread: nil, after: nil, mentionsOnly: false, seconds: 300))
+        #expect(
+            try AgentCommand(wait + ["#dev", "ops", "--mentions", "--timeout", "900"])
+                == .wait("bot", ["#dev", "ops"], thread: nil, after: nil, mentionsOnly: true, seconds: 900))
+        #expect(
+            try AgentCommand(wait + ["#dev", "--after", "$sent", "--thread", "$root"])
+                == .wait("bot", ["#dev"], thread: "$root", after: "$sent", mentionsOnly: false, seconds: 300))
+        for bad in [
+            ["--after", "$sent"], ["#dev", "ops", "--thread", "$root"], ["#dev", "--timeout", "0"],
+            ["#dev", "--timeout"], ["#dev", "--limit", "3"],
+        ] {
+            #expect(throws: (any Error).self) { try AgentCommand(wait + bad) }
         }
     }
 

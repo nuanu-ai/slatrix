@@ -131,6 +131,206 @@ struct AccountTests {
         #expect(account.contains("“nobody”") && account.contains("@bot:example.org") && !account.contains("Lab"))
     }
 
+    // capability: agents.react
+    @Test("An agent sees who is in a channel and what it is for, and reacts only where it may send")
+    func channelPeople() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let room = FakeOpenRoom("!dev:example.org", cached: [])
+        room.eventTimestamps = ["$hi": 1_000]
+        room.memberList = [
+            roomMember("@nikita:example.org", name: "Nikita"), roomMember("@alex:example.org", name: "Alex"),
+            roomMember("@left:example.org", membership: .leave),
+        ]
+        var access = AgentAccess(enabled: true, permissions: [room.id(): .read])
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: FakeClient(rooms: [room]), in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: room.id(), name: "dev", topic: "One thread per release")]
+        func run(_ args: [String]) async throws -> [[String: String]] {
+            try JSONDecoder().decode([[String: String]].self, from: Data(try await accounts.execute(args).utf8))
+        }
+        #expect(try await run(["rooms", "--as", "bot"]).first?["topic"] == "One thread per release")
+        #expect(
+            try await run(["members", "--as", "bot", "dev"]) == [
+                ["id": "@alex:example.org", "name": "Alex"], ["id": "@nikita:example.org", "name": "Nikita"],
+            ])
+        let react = ["react", "--as", "bot", "dev", "$hi", "👀"]
+        await #expect(throws: (any Error).self) { try await accounts.execute(react) }
+        #expect(room.raw.all.isEmpty)
+        access.permissions[room.id()] = .write
+        try accounts.save(access, for: bot)
+        _ = try await accounts.execute(react)
+        #expect(room.raw.all.count == 1)
+    }
+
+    // capability: agents.files
+    @Test("An agent saves the file of a message it can read, and sends one only where it may")
+    func files() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let source = try encryptedSource()
+        let room = FakeOpenRoom(
+            "!dev:example.org",
+            cached: [FakeTimelineItem(fileEvent("$file", source: source, filename: "../report.txt"))])
+        room.eventTimestamps = ["$text": 1_000]
+        room.eventFiles = [
+            "$file": FileMessageContent(
+                filename: "../report.txt", caption: nil, formattedCaption: nil, source: source, info: nil)
+        ]
+        let client = FakeClient(rooms: [room])
+        client.file = Data("p95".utf8)
+        var access = AgentAccess(enabled: true, permissions: [room.id(): .read])
+        let bot = try accounts.signIn("@bot:example.org", client: client, in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: room.id(), name: "dev")]
+
+        let listed = try JSONDecoder().decode(
+            [AgentMessage].self,
+            from: Data(try await accounts.execute(["read", "--as", "bot", "dev", "--limit", "1"]).utf8))
+        #expect(listed.first?.file?.name == "../report.txt")
+
+        let folder = scratch.path("folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let download = ["download", "--as", "bot", "dev", "$file", folder.path]
+        _ = try await accounts.execute(download)
+        #expect(try String(contentsOf: folder.appendingPathComponent("report.txt"), encoding: .utf8) == "p95")
+        await #expect(throws: (any Error).self) {
+            try await accounts.execute(["download", "--as", "bot", "dev", "$text", folder.path])
+        }
+
+        let mine = scratch.path("mine.txt")
+        try Data("mine".utf8).write(to: mine)
+        let refusal = await #expect(throws: MatrixServiceError.self) {
+            try await accounts.execute(["upload", "--as", "bot", "dev", mine.path])
+        }
+        #expect(refusal?.localizedDescription.contains("read") == true)
+
+        // Closed to the agent while the file is on its way, the channel gives it nothing.
+        client.downloading.arm()
+        let late = scratch.path("late")
+        try FileManager.default.createDirectory(at: late, withIntermediateDirectories: false)
+        let closed = Task { try await accounts.execute(download.dropLast() + [late.path]) }
+        #expect(await eventually { client.downloading.isWaiting })
+        access.permissions[room.id()] = .off
+        try accounts.save(access, for: bot)
+        client.downloading.release()
+        await #expect(throws: (any Error).self) { try await closed.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: late.path).isEmpty)
+    }
+
+    // capability: agents.search
+    @Test("An agent finds messages only in channels open to it")
+    func search() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let rooms = ["!dev:example.org", "!ops:example.org"].map { FakeOpenRoom($0, cached: []) }
+        let client = SearchClient(rooms: rooms)
+        client.hits = [("!ops:example.org", "secret launch"), ("!dev:example.org", "launch")]
+        let access = AgentAccess(enabled: true, permissions: ["!dev:example.org": .read])
+        let bot = try accounts.signIn("@bot:example.org", client: client, in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: "!dev:example.org", name: "dev"), ChatRoom(id: "!ops:example.org", name: "ops")]
+        func found(_ channels: String...) async throws -> [AgentMessage] {
+            try JSONDecoder().decode(
+                [AgentMessage].self,
+                from: Data(try await accounts.execute(["search", "--as", "bot", "launch"] + channels).utf8))
+        }
+        let hits = try await found()
+        #expect(hits.map(\.body) == ["launch"] && hits.first?.channelName == "dev")
+        await #expect(throws: (any Error).self) { try await found("ops") }
+    }
+
+    /// Runs a wait as its client does, hearing the answer unless it is gone by then.
+    private func hear(
+        _ accounts: Accounts, _ args: [String], isGone: Bool = false
+    ) async throws -> [AgentMessage] {
+        let delivery = AgentDelivery()
+        let reply = try await accounts.execute(
+            ["wait", "--as", "bot"] + args + ["--timeout", "60"], delivery: delivery)
+        if !isGone { try delivery.confirm?() }
+        return try JSONDecoder().decode([AgentMessage].self, from: Data(reply.utf8))
+    }
+
+    // capability: agents.wait
+    @Test("An agent hears each message from others once, and again only if its command was gone by then")
+    func wait() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let room = FakeOpenRoom("!dev:example.org", cached: [FakeTimelineItem(textEvent("$old", body: "old"))])
+        let access = AgentAccess(enabled: true, permissions: [room.id(): .read])
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: FakeClient(rooms: [room]), in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: room.id(), name: "dev")]
+
+        let gone = Task { try await hear(accounts, ["dev", "--after", "$old"], isGone: true) }
+        #expect(await eventually { !room.timelines.all.isEmpty })
+        room.say("mine", by: "@bot:example.org")
+        room.say("hi")
+        #expect(try await gone.value.map(\.body) == ["hi"])
+        let messages = try await hear(accounts, ["dev"])
+        #expect(messages.map(\.body) == ["hi"])
+        #expect(messages.first?.channel == room.id() && messages.first?.channelName == "dev")
+        #expect(try await accounts.execute(["wait", "--as", "bot", "dev", "--timeout", "1"]) == "[]")
+
+        // A thread is the same one by any of its messages.
+        room.eventTimestamps = ["$first": 1_000]
+        room.threadRoots = ["$first": "$old"]
+        room.say("first", in: "$old")
+        #expect(try await hear(accounts, ["dev", "--thread", "$first", "--after", "$hi"]).map(\.body) == ["first"])
+        room.say("second", in: "$old")
+        room.eventTimestamps["$old"] = 1_000
+        #expect(try await hear(accounts, ["dev", "--thread", "$old"]).map(\.body) == ["second"])
+        #expect(try await hear(accounts, ["dev"]).map(\.body) == ["first", "second"])
+
+        // A wrong ID moves nothing, and a restarted app goes on from the same place.
+        room.say("later")
+        await #expect(throws: (any Error).self) { try await hear(accounts, ["dev", "--after", "$nowhere"]) }
+        let store = try #require(bot.agentStoreID)
+        func restarted() throws -> Accounts {
+            let accounts = agents(in: scratch)
+            accounts.current.configureRoomOpenForChecks(
+                client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+                user: ChatUser(id: "@bot:example.org", name: "Bot"), storeID: store)
+            accounts.current.rooms = bot.rooms
+            try accounts.save(access, for: accounts.current)
+            return accounts
+        }
+        #expect(try await hear(restarted(), ["dev"]).map(\.body) == ["later"])
+
+        // Starting over would skip what came meanwhile without a word.
+        try Data("{".utf8).write(to: scratch.path("data/Sessions/\(store)/agent-places.json"))
+        await #expect(throws: (any Error).self) { try await hear(restarted(), ["dev"]) }
+    }
+
+    // capability: agents.wait
+    @Test("A wait listens to every channel from its start, and tells nothing of one closed to the agent meanwhile")
+    func waitInChannels() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let old = { (id: String) in FakeOpenRoom(id, cached: [FakeTimelineItem(textEvent("$old", body: "old"))]) }
+        let (dev, ops) = (old("!dev:example.org"), old("!ops:example.org"))
+        var access = AgentAccess(enabled: true, permissions: [dev.id(): .read, ops.id(): .read])
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: FakeClient(rooms: [dev, ops]), in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: dev.id(), name: "dev"), ChatRoom(id: ops.id(), name: "ops")]
+
+        let first = Task { try await hear(accounts, []) }
+        #expect(await eventually { !ops.timelines.all.isEmpty })
+        dev.say("one")
+        #expect(try await first.value.map(\.channelName) == ["dev"])
+        ops.say("two")
+        #expect(try await hear(accounts, []).map(\.body) == ["two"])
+
+        let opened = ops.timelines.all.count
+        let last = Task { () -> String in
+            do { return String(describing: try await hear(accounts, [])) } catch { return error.localizedDescription }
+        }
+        #expect(await eventually { ops.timelines.all.count > opened })
+        access.permissions[ops.id()] = .off
+        try accounts.save(access, for: bot)
+        ops.say("secret")
+        let answer = await last.value
+        #expect(answer.contains("access changed") && !answer.contains("ops") && !answer.contains("secret"))
+    }
+
     // capability: accounts.switch
     @Test("Cancelling Add Account returns to the previous account and discards only the unfinished sign-in")
     func cancel() throws {
@@ -310,6 +510,15 @@ extension Accounts {
     }
 }
 
+extension FakeOpenRoom {
+    /// A new message, in the timelines already open too.
+    fileprivate func say(_ body: String, by sender: String = "@alice:example.org", in thread: String? = nil) {
+        let item = FakeTimelineItem(textEvent("$" + body, body: body, sender: sender, thread: thread))
+        cached.append(item)
+        for timeline in timelines.all { timeline.emit([.pushBack(value: item)]) }
+    }
+}
+
 private final class SlowThreadRoom: Room, @unchecked Sendable {
     private final class Root: TimelineEvent, @unchecked Sendable {
         override func threadRootEventId() -> String? { nil }
@@ -353,4 +562,48 @@ private final class InvitingRoom: Room, @unchecked Sendable {
 
 private final class InvitingPowers: RoomPowerLevels, @unchecked Sendable {
     override func canOwnUserInvite() -> Bool { true }
+}
+
+/// Finds `hits` for any query, with nothing left to index.
+private final class SearchClient: Client, @unchecked Sendable {
+    private let list: [Room]
+    var hits: [(room: String, body: String)] = []
+    init(rooms: [Room]) {
+        list = rooms
+        super.init(noHandle: .init())
+    }
+    required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+    override func rooms() -> [Room] { list }
+    override func getRoom(roomId: String) throws -> Room? { list.first { $0.id() == roomId } }
+    override func runSearchBackfill(strategy: SearchBackfillStrategy) -> TaskHandle { Indexed(noHandle: .init()) }
+    override func searchService() -> SearchService { Service(hits) }
+
+    private final class Indexed: TaskHandle, @unchecked Sendable {
+        override func isFinished() -> Bool { true }
+        override func cancel() {}
+    }
+    private final class Service: SearchService, @unchecked Sendable {
+        private let hits: [(room: String, body: String)]
+        init(_ hits: [(room: String, body: String)]) {
+            self.hits = hits
+            super.init(noHandle: .init())
+        }
+        required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+        override func setQuery(query: String) async throws {}
+        override func paginationState() -> SearchServicePaginationState { .idle(endReached: true) }
+        override func subscribeToResults(listener: SearchServiceResultsListener) async -> TaskHandle {
+            listener.onUpdate(updates: [
+                .reset(
+                    values: hits.map {
+                        let event = textEvent("$" + $0.body, body: $0.body)
+                        return .message(
+                            roomId: $0.room,
+                            result: MessageSearchResult(
+                                eventId: "$" + $0.body, sender: event.sender, senderProfile: event.senderProfile,
+                                content: event.content, timestamp: event.timestamp))
+                    })
+            ])
+            return FakeCancellableHandle(noHandle: .init())
+        }
+    }
 }

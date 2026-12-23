@@ -95,7 +95,8 @@ struct WindowReader: NSViewRepresentable {
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            reference.window = window
+            // SwiftUI can make this view again: the new one joins the window before the old one leaves it.
+            if let window { reference.window = window }
             // SwiftUI state; never changed from inside its own update.
             DispatchQueue.main.async { [onChange] in onChange() }
         }

@@ -10,7 +10,7 @@ Slatrix is a Matrix client that should feel like Slack to someone who has used S
 - No visible kitchen. Show what's cached at once and reconcile quietly; late pieces (members, pins, reply previews, avatars) land without changing a row's height. A loading indicator waits ~400 ms, never covers content already on screen, and never comes with "Loading…" text.
 - Every string earns its place. No explanations of how things work under the hood, no "SDK", no apologies, no disclaimers. If a label needs a sentence of justification, the design is wrong.
 - Deliberate type and grid. Sizes, spacing and radii come from the design tokens, and the whole UI scales with the platform's text size: zoom (⌘= / ⌘- / ⌘0) on the Mac, the system font size on Android. A hard-coded font size is a bug.
-- Motion is quiet. Panes and overlays ease in over 120–150 ms. In the Mac timeline, what changes in front of the reader takes as long to ease into the place it already has. Everything else is instant.
+- Motion is quiet but seen. Panes and overlays ease in over 160–220 ms. In the Mac timeline, what changes in front of the reader takes as long to ease into the place it already has. What the pointer lights up on the Mac fades in over about 140 ms and out over about 240, so nothing blinks as the pointer crosses a list. Selection, menus and opening a conversation are instant.
 
 ## Shared by both apps
 
@@ -80,6 +80,7 @@ Agreed seams, where tests belong:
 - **Services against SDK fakes**: subclasses of the generated SDK classes. Catches races, stale completions and error handling; misses real server behavior.
 - **Real SDK against a loopback homeserver**. Two clients send and read synthetic messages over HTTP. This covers transport retries, duplicate delivery and queue stalls. The fixture has no federation or live sync.
 - Run `uv run scripts/tests/delivery/probe.py --seed 7319 --rounds 12` to kill the macOS sender with `SIGKILL` at known points in delivery. A separate recipient reads back the unencrypted text from a private Synapse server.
+- Run `uv run scripts/tests/delivery/reading.py` after `scripts/test.sh` to open channels in the app itself, leave, come back and restart it, and ask a private Synapse what became read. It catches what the tests' windows can't: whether the app knows its own window is in front. It takes the front for about 15 seconds.
 - **Local CLI**: commands over a private Unix socket. Catches argument, framing and account routing errors. A loopback homeserver can check delivery, but cannot prove the identity of a real sender.
 - **Local storage**: encrypted drafts, saved messages, attachment staging, credentials. Catches format, permission and corruption handling.
 - **Pure policies**: read state, navigation order, sidebar layout, link parsing, search query grammar, timeline grouping and scroll anchoring. Catches rule regressions directly. Rules with cases in `spec/` run them.

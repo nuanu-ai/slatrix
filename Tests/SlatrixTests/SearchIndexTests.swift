@@ -34,6 +34,7 @@ struct SearchIndexTests {
     }
 
     // capability: search.messages
+    // capability: agents.search
     @Test("Search filters narrow hits in a real index", arguments: Case.allCases)
     func filters(_ kind: Case) async throws {
         let query =
@@ -96,9 +97,18 @@ struct SearchIndexTests {
         } while await !eventually(timeout: .milliseconds(200), { hits.eventIDs == everything })
             && ContinuousClock.now < deadline
         try #require(hits.eventIDs == everything)
+        // An agent's search is over when it returns.
+        func found(in room: String, limit: Int) async throws -> Set<String> {
+            Set(
+                try await AgentRoom.search(query, in: [room], limit: limit, with: client.searchService()).map(\.id))
+        }
+        let all = try await found(in: server.room, limit: 100)
+        #expect(try await found(in: server.room, limit: 1).count == 1)
+        #expect(try await found(in: "!elsewhere:localhost", limit: 100).isEmpty)
         try await service.setQuery(query: query)
         // A page of hits lands at once, after the query returns; every case finds fewer than all.
         _ = await eventually { !hits.eventIDs.isEmpty && hits.eventIDs != everything }
+        #expect(all == hits.eventIDs)
         return hits.eventIDs
     }
 

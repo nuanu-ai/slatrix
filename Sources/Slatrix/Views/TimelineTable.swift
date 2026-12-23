@@ -231,6 +231,7 @@ struct TimelineTable: NSViewRepresentable {
     /// Starts the name of every animation on a row that ends with the row in its place.
     private static let travelKey = "slatrix.travel"
     private static let fadeKey = "slatrix.fade"
+    private static let leaveKey = "slatrix.leave"
     /// A message older than this as it lands was sent while the app was away.
     private static let justSent: TimeInterval = 60
     private static let spareCells = 20
@@ -686,10 +687,12 @@ struct TimelineTable: NSViewRepresentable {
             // Characters counted as UTF-8 lead bytes: a whole room is estimated at once, and grapheme breaking costs
             // more than this guess is worth. In compact mode the sender name flows inline on the first line.
             var lines: CGFloat = 0
+            var breaks: CGFloat = 0
             var characters: CGFloat = compact && !row.grouped ? CGFloat(row.message.senderName.count + 2) : 0
             for byte in row.message.body.utf8 {
                 if byte == 10 {
                     lines += max(1, ceil(characters / perLine))
+                    breaks += 1
                     characters = 0
                 } else if byte & 0xC0 != 0x80 {
                     characters += 1
@@ -700,8 +703,8 @@ struct TimelineTable: NSViewRepresentable {
             let overhead =
                 MessageRow.topInset(
                     m, grouped: row.grouped, compact: compact, followsAttachment: row.followsAttachment)
-                + MessageRow.bottomInset(m) - m.lineSpacing(.reading) + (compact || row.grouped ? 0 : m(19))
-            var height = overhead + lines * line
+                + MessageRow.bottomInset(m) - m.lineSpacing(.reading) + (compact || row.grouped ? 0 : m(21))
+            var height = overhead + lines * line + breaks * MessageBlocks.lineBreakSpacing(m.size(.reading))
             if !row.message.isRedacted {
                 if !row.message.reactions.isEmpty { height += m(30) }
                 if row.message.attachment != nil { height += m(300) }
@@ -1810,22 +1813,24 @@ struct TimelineTable: NSViewRepresentable {
     /// Rows pass under a pointer that isn't pointing at any of them.
     private var movingRows: Bool { liveScrolling || isLiveResizing || gliding }
 
-    private func clearHover() {
+    private func clearHover(fading: Bool = false) {
         pointer = nil
         corridor.release()
         tooltip.hide()
-        hover(nil)
-        hideToolbar()
+        hover(nil, fading: fading)
+        hideToolbar(fading: fading)
     }
 
-    private func pointerMoved(_ point: NSPoint?) {
+    /// `fading`: the buttons fade where they are, as the rows are where they were. When the rows moved instead, buttons
+    /// left behind would be over another message.
+    private func pointerMoved(_ point: NSPoint?, fading: Bool = true) {
         if movingRows {
             clearHover()
             return
         }
         // Under a modal or drawer, or over the header's/composer's glass, the pointer does not hover rows.
         let point = covered ? nil : point.flatMap { visible.contains(table.convert($0, from: nil)) ? $0 : nil }
-        guard let point, let context = configuration?.context else { return clearHover() }
+        guard let point, let context = configuration?.context else { return clearHover(fading: fading) }
         let moved = point != pointer
         pointer = point
         defer { placeTooltip() }
@@ -1845,7 +1850,11 @@ struct TimelineTable: NSViewRepresentable {
         if !toolbar.isHidden, toolbar.buttons.contains(place) { return }
         // Slack's dividers let the pointer through: over one, it hovers the message the divider introduces.
         while rows.indices.contains(row), rows[row].isDivider { row += 1 }
-        if rows.indices.contains(row), case .message = rows[row].kind { hover(rows[row].id) } else { hover(nil) }
+        if rows.indices.contains(row), case .message = rows[row].kind {
+            hover(rows[row].id, fading: fading)
+        } else {
+            hover(nil, fading: fading)
+        }
     }
 
     /// Has the row under a kept pointer say what it holds there.
@@ -1881,13 +1890,13 @@ struct TimelineTable: NSViewRepresentable {
         return occupied(NSRect(origin: place, size: CGSize(width: 1, height: 1)), in: cell)
     }
 
-    /// The row's band follows at once; its buttons wait for the pointer to stay on it.
-    private func hover(_ id: String?) {
+    /// The row's band fades in at once; its buttons wait for the pointer to stay on it.
+    private func hover(_ id: String?, fading: Bool) {
         guard id != hoveredID else { return }
         let previous = hoveredID.flatMap { index[$0] }
         hoveredID = id
         reactionFrames = [:]
-        hideToolbar()
+        hideToolbar(fading: fading)
         if let previous { refresh(previous) }
         guard let id, let row = index[id] else { return }
         refresh(row)
@@ -1913,18 +1922,37 @@ struct TimelineTable: NSViewRepresentable {
 
     /// Follows the pointer as rows move under it, and the hovered row as it changes.
     private func updateHover() {
+        // Buttons on their way out stay where their row no longer is.
+        toolbar.layer?.removeAnimation(forKey: Self.leaveKey)
         guard let window = scrollView.window, !movingRows else { return }
         let point = window.mouseLocationOutsideOfEventStream
         let inside = scrollView.bounds.contains(scrollView.convert(point, from: nil))
         // First where the buttons went with their row, then what the pointer means there.
         placeToolbar()
-        pointerMoved(inside ? point : nil)
+        pointerMoved(inside ? point : nil, fading: false)
     }
 
     private func frame(ofRow row: Int) -> NSRect { scrollView.convert(table.rect(ofRow: row), from: table) }
 
-    private func hideToolbar() {
+    private func hideToolbar(fading: Bool = false) {
         stopWaiting()
+        if fading, !toolbar.isHidden, Motion.hoverOutDuration > 0 {
+            // Already hidden to everything but the eye, so neither the pointer nor the next row waits for it.
+            let seen = CABasicAnimation(keyPath: "hidden")
+            seen.fromValue = false
+            seen.toValue = false
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = toolbar.layer?.presentation()?.opacity ?? 1
+            fade.toValue = 0
+            let leave = CAAnimationGroup()
+            leave.animations = [seen, fade]
+            // Nearly gone by the time they can show in the next row.
+            leave.duration = Motion.hoverOutDuration / 2
+            leave.timingFunction = Motion.curve
+            toolbar.layer?.add(leave, forKey: Self.leaveKey)
+        } else if !fading {
+            toolbar.layer?.removeAnimation(forKey: Self.leaveKey)
+        }
         toolbar.isHidden = true
         toolbar.point(at: nil, reaching: false)
         lookUnder(nil)
@@ -1932,6 +1960,7 @@ struct TimelineTable: NSViewRepresentable {
 
     private func showToolbar() {
         guard toolbar.isHidden else { return }
+        toolbar.layer?.removeAnimation(forKey: Self.leaveKey)
         toolbar.isHidden = false
         placeToolbar()
         let duration = Motion.overlayDuration

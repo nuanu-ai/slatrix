@@ -1,7 +1,13 @@
 import Darwin
 import Foundation
 
-/// One command and one reply per connection. Each side half-closes after its JSON document.
+/// What is left to do once an answer has reached whoever asked. What nobody was there to hear comes again.
+@MainActor final class AgentDelivery {
+    var confirm: (@MainActor () throws -> Void)?
+    nonisolated init() {}
+}
+
+/// One command and one reply per connection. The client half-closes after its JSON document.
 final class AgentSocket {
     private let url: URL
     private var source: DispatchSourceRead?
@@ -19,7 +25,7 @@ final class AgentSocket {
     init(url: URL) { self.url = url }
     deinit { stop() }
 
-    func start(handler: @escaping @Sendable ([String]) async throws -> String) throws {
+    func start(handler: @escaping @Sendable ([String], AgentDelivery) async throws -> String) throws {
         guard source == nil else { return }
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(
@@ -48,7 +54,8 @@ final class AgentSocket {
         }
         let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: DispatchQueue(label: "Slatrix.CLI"))
         let workers = DispatchQueue(label: "Slatrix.CLI.requests", attributes: .concurrent)
-        let capacity = DispatchSemaphore(value: 16)
+        // An agent that waits for messages keeps its connection for up to an hour.
+        let capacity = DispatchSemaphore(value: 64)
         source.setEventHandler {
             let fd = accept(listener, nil, nil)
             guard fd >= 0 else { return }
@@ -67,17 +74,34 @@ final class AgentSocket {
                     return
                 }
                 Task {
+                    let delivery = AgentDelivery()
+                    let work = Task { try await handler(args, delivery) }
+                    // JSON may start with spaces, so each one only tells the client to wait on, and fails once it is
+                    // gone. Anything quick should fail after the client's 20 seconds of silence.
+                    let pulse =
+                        ["wait", "upload", "download", "search"].contains(args.first)
+                        ? Task {
+                            while (try? await Task.sleep(for: .seconds(5))) != nil,
+                                Darwin.write(stream.fileDescriptor, " ", 1) == 1
+                            {}
+                            work.cancel()
+                        } : nil
                     let reply: Reply
-                    do { reply = .result(try await handler(args)) } catch {
+                    do { reply = .result(try await work.value) } catch {
                         reply = .failure(await MatrixService.safeError(error))
                     }
-                    workers.async {
-                        defer {
-                            try? stream.close()
-                            capacity.signal()
+                    pulse?.cancel()
+                    await pulse?.value
+                    let isDelivered = await withCheckedContinuation { written in
+                        workers.async {
+                            written.resume(
+                                returning: (try? Self.write(reply, to: stream, limit: Self.responseLimit)) != nil)
                         }
-                        try? Self.write(reply, to: stream, limit: Self.responseLimit)
                     }
+                    // The client reads until the stream closes, so its next command finds this done.
+                    if isDelivered { try? await delivery.confirm?() }
+                    try? stream.close()
+                    capacity.signal()
                 }
             }
         }
@@ -103,11 +127,12 @@ final class AgentSocket {
         defer { try? stream.close() }
         try configure(fd)
         try write(arguments, to: stream, limit: requestLimit)
+        shutdown(fd, SHUT_WR)
         let reply: Reply
         do {
             reply = try JSONDecoder().decode(Reply.self, from: read(fd, limit: responseLimit))
         } catch {
-            guard arguments.first == "send" else { throw error }
+            guard ["send", "upload"].contains(arguments.first) else { throw error }
             throw AgentCommand.unknownDelivery
         }
         switch reply {
@@ -158,7 +183,6 @@ final class AgentSocket {
         let data = try JSONEncoder().encode(value)
         guard data.count <= limit else { throw MatrixServiceError.request("CLI message too large.") }
         try stream.write(contentsOf: data)
-        shutdown(stream.fileDescriptor, SHUT_WR)
     }
 
     private static func read(_ fd: Int32, limit: Int) throws -> Data {

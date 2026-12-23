@@ -32,8 +32,11 @@ import SwiftUI
             FileHandle.standardError.write(Data((message + "\n").utf8))
             exit(1)
         }
-        guard (try? AgentCommand(arguments)) != nil else { fail(AgentCommand.usage(command)) }
-        do { print(try AgentSocket.request(arguments, url: socketURL)) } catch { fail(error.localizedDescription) }
+        do {
+            let arguments = try AgentCommand.reading(.standardInput, for: arguments)
+            guard (try? AgentCommand(arguments)) != nil else { fail(AgentCommand.usage(command)) }
+            print(try AgentCommand.run(arguments) { try AgentSocket.request($0, url: socketURL) })
+        } catch { fail(error.localizedDescription) }
     }
 
     /// macOS guesses what a field is for and offers AutoFill under it, such as contacts under Find members. Only the
@@ -65,7 +68,9 @@ struct SlatrixApp: App {
                 await accounts.restore()
                 PlatformIntegration.shared.accounts = accounts
                 do {
-                    try socket.start { [accounts] args in try await accounts.execute(args) }
+                    try socket.start { [accounts] args, delivery in
+                        try await accounts.execute(args, delivery: delivery)
+                    }
                 } catch {
                     matrix.errorMessage = "Couldn’t start agent access. Check whether another copy of Slatrix is open."
                 }

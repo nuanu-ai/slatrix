@@ -97,7 +97,7 @@ struct ChannelHeader: View {
                     }.lineLimit(1).truncationMode(.tail).animation(Motion.content, value: typing)
                 }
                 .padding(.horizontal, m.sp8).padding(.vertical, m.sp4)
-                .background(hovering ? colors.hover : .clear, in: RoundedRectangle(cornerRadius: m.radius))
+                .hoverFill(hovering, colors.hover, in: RoundedRectangle(cornerRadius: m.radius))
             }.buttonStyle(.row).padding(.leading, -m.sp8).onHover { hovering = $0 }
                 .help(room.isDirect ? room.name : "Open channel details")
                 .contextMenu {

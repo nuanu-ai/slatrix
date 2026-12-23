@@ -3620,11 +3620,6 @@ private struct ReadTracking: View {
                 }
             ) { await readOpening() }
             .task(
-                id: ReadStatePolicy.opening(context, hold: inputs.readHold).map {
-                    ReconnectReadKey(target: $0.visit, reconnect: reconnect, ackToken: unreadAck)
-                }
-            ) { await readOpening() }
-            .task(
                 id: ReadStatePolicy.automaticTarget(context, hold: inputs.readHold).map {
                     ReconnectReadKey(target: $0, reconnect: reconnect, ackToken: unreadAck)
                 }

@@ -163,10 +163,12 @@ final class FakeClient: Client, @unchecked Sendable {
     var downloads: Int { lock.withLock { downloadCount } }
     /// What every downloaded file holds, under the name asked for, so a player knows its type.
     var file = Data("downloaded".utf8)
+    let downloading = Gate()
     override func getMediaFile(
         mediaSource: MediaSource, filename: String?, mimeType: String, useCache: Bool, tempDir: String?
     ) async throws -> MediaFileHandle {
         lock.withLock { downloadCount += 1 }
+        await downloading.wait()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(
             "fake-media-" + UUID().uuidString + "-" + (filename ?? "file"))
         try file.write(to: url)

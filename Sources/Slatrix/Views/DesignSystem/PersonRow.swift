@@ -34,7 +34,8 @@ struct PersonRow: View {
             .padding(.horizontal, m.sp12).frame(height: m.personRow)
             .background(
                 selected ? colors.selection : hovering ? colors.hover : .clear,
-                in: RoundedRectangle(cornerRadius: m.radius))
+                in: RoundedRectangle(cornerRadius: m.radius)
+            ).animation(Motion.hover(hovering), value: hovering)
         }
         .buttonStyle(.row).onHover { hovering = $0 }
         .help("View \(name)’s profile").accessibilityLabel("\(name), \(userID)")
