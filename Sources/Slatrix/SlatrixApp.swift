@@ -5,11 +5,12 @@ import SwiftUI
     @MainActor static func main() {
         let args = CommandLine.arguments
         if args.dropFirst().first == "--cli" {
-            runCLI(Array(args.dropFirst(2)))
+            let path = Bundle.main.executableURL?.path ?? args[0]
+            runCLI(Array(args.dropFirst(2)), as: AgentCommand.command(path))
             return
         }
         if args.first.map({ URL(fileURLWithPath: $0).lastPathComponent }) == "slatrix" {
-            runCLI(Array(args.dropFirst()))
+            runCLI(Array(args.dropFirst()), as: "slatrix")
             return
         }
         registerDefaults(.standard)
@@ -21,18 +22,18 @@ import SwiftUI
 
     static var socketURL: URL { AppPaths.temporary.appendingPathComponent("Agent/agent.sock") }
 
-    private static func runCLI(_ arguments: [String]) {
-        if arguments.isEmpty || arguments == ["--help"] {
-            print(AgentCommand.usage)
+    private static func runCLI(_ arguments: [String], as command: String) {
+        // Text to send can be anything, "--help" included, and is never one of the first two arguments.
+        if arguments.isEmpty || arguments.count < 3 && ["--help", "-h", "help"].contains(arguments.last) {
+            print(AgentCommand.usage(command))
             return
         }
-        do {
-            _ = try AgentCommand(arguments)
-            print(try AgentSocket.request(arguments, url: socketURL))
-        } catch {
-            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+        func fail(_ message: String) -> Never {
+            FileHandle.standardError.write(Data((message + "\n").utf8))
             exit(1)
         }
+        guard (try? AgentCommand(arguments)) != nil else { fail(AgentCommand.usage(command)) }
+        do { print(try AgentSocket.request(arguments, url: socketURL)) } catch { fail(error.localizedDescription) }
     }
 
     /// macOS guesses what a field is for and offers AutoFill under it, such as contacts under Find members. Only the
@@ -68,6 +69,14 @@ struct SlatrixApp: App {
                 } catch {
                     matrix.errorMessage = "Couldn’t start agent access. Check whether another copy of Slatrix is open."
                 }
+            }
+            .onChange(of: accounts.hasAgents, initial: true) { _, hasAgents in
+                // A debug build's command would reach its own data, not the person's.
+                #if !DEBUG
+                guard hasAgents, let executable = Bundle.main.executableURL else { return }
+                AgentCommand.link(
+                    executable, in: FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/bin"))
+                #endif
             }
             .environmentObject(appearance)
             .environment(\.metrics, metrics)
