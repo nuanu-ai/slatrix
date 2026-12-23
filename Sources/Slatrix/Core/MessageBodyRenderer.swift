@@ -163,6 +163,14 @@ final class MessageBodyRenderer: @unchecked Sendable {
 
     private static let addresses = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
+    /// Where an address found in plain text leads. macOS 27 takes a domain typed without a scheme for https, earlier ones
+    /// for http; a link's card is matched by its address, which has to be the same wherever the message is read.
+    static func address(of match: NSTextCheckingResult, typed text: String) -> String? {
+        guard let found = match.url?.absoluteString else { return nil }
+        guard found.hasPrefix("https:"), !text.lowercased().hasPrefix("https:") else { return found }
+        return "http" + found.dropFirst("https".count)
+    }
+
     private static let mentions = try? NSRegularExpression(
         pattern: "(?<![A-Za-z0-9_])(?:" + MatrixID.userPattern + "|@room(?![A-Za-z0-9_:]))")
 
@@ -170,13 +178,9 @@ final class MessageBodyRenderer: @unchecked Sendable {
     private static func linkified(_ runs: [MessageBodyRun]) -> [MessageBodyRun] {
         split(runs, by: addresses, containing: ".") { match, source, style in
             let text = source.substring(with: match.range)
-            guard var address = match.url?.absoluteString else { return nil }
-            // macOS 27 takes a domain typed without a scheme for https, earlier ones for http. A link's card is matched
-            // by its address, which has to be the same wherever the message is read.
-            if address.hasPrefix("https:"), !text.lowercased().hasPrefix("https:") {
-                address = "http" + address.dropFirst("https".count)
+            return address(of: match, typed: text).flatMap(safeLink).map {
+                MessageBodyRun(text: text, style: style, link: $0)
             }
-            return safeLink(address).map { MessageBodyRun(text: text, style: style, link: $0) }
         }
     }
 
