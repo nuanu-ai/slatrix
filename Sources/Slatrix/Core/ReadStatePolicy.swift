@@ -7,6 +7,10 @@ struct ReadStateContext: Equatable {
     var roomID: String
     var selectedRoomID: String?
     var latestVisibleEventID: String?
+    /// It can't be decrypted yet.
+    var isLatestEncrypted = false
+    /// This visit has yet to read the conversation, which opening it does.
+    var isOpening = false
     var isPreview = false
     var isJoined = false
     var isMainTimeline = false
@@ -102,8 +106,14 @@ struct PaneReport: Equatable {
 
 /// A message is either seen or announced. It is seen when its conversation or thread is shown, and it is in that
 /// pane's timeline at or before the newest message in view: reading down to a message covers the ones before it. Read
-/// receipts go for what is seen, Activity takes it off its count, and a desktop notification holds back only for it.
+/// receipts go for what is seen, and for all a conversation holds as it opens; Activity takes what is seen off its
+/// count, and a desktop notification holds back only for it.
 enum ReadStatePolicy {
+    /// Whether a conversation that is shown is read to its newest message. The cases are in spec/read-state.json.
+    static func reads(opening: Bool, seen: Bool, encrypted: Bool, markedUnread: Bool) -> Bool {
+        !markedUnread && (opening || seen && !encrypted)
+    }
+
     /// The conversation is shown: the one selected, in the main view, in a window that can read, with nothing over it.
     static func isShown(_ context: ReadStateContext) -> Bool {
         context.isJoined && context.isMainTimeline && context.isWindowActive && context.isWindowVisible
@@ -160,7 +170,10 @@ enum ReadStatePolicy {
     static func automaticTarget(_ context: ReadStateContext, hold: ReadStateHold = ReadStateHold())
         -> ReadReceiptTarget?
     {
-        guard !context.isPreview, isShown(context), context.isLiveTimeline, context.isAtBottom, !hold.blocks(context),
+        guard !context.isPreview, isShown(context),
+            reads(
+                opening: context.isOpening, seen: context.isLiveTimeline && context.isAtBottom,
+                encrypted: context.isLatestEncrypted, markedUnread: hold.blocks(context)),
             let account = context.accountID, valid(account, prefix: "@"), account.contains(":"),
             valid(context.roomID, prefix: "!"), let eventID = context.latestVisibleEventID, valid(eventID, prefix: "$"),
             let session = context.sessionGeneration, let timeline = context.timelineGeneration

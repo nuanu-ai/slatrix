@@ -164,6 +164,8 @@ struct RootView: View {
     @State private var windowCanRead = false
     @State private var hostWindow = WindowReference()
     @State private var readHold = ReadStateHold()
+    /// The conversation this visit has yet to read. Opening one reads it; a jump to a message in it doesn't.
+    @State private var openingRoomID: String?
     private var colors: AppColors { appearance.colors }
     /// Threads and profiles share one pane width, as in Slack.
     private static let paneWidth: CGFloat = 400
@@ -1164,7 +1166,9 @@ struct RootView: View {
         do {
             try await Task.sleep(for: .milliseconds(350))
             guard current() else { return }
-            try await matrix.markVisibleRead(target, retries: retries, isCurrent: current)
+            try await matrix.markVisibleRead(
+                target, opening: openingRoomID == target.roomID, retries: retries, isCurrent: current)
+            if openingRoomID == target.roomID { openingRoomID = nil }
         } catch {
             // An unseen or offline snapshot stays unread; retry on the next visible live update.
         }
@@ -1212,7 +1216,7 @@ struct RootView: View {
             route: screen.route, workspaceID: workspaceID, windowCanRead: windowCanRead, window: hostWindow,
             hasPresentedSheet: hasPresentedSheet, threadRootID: threadRoot?.eventID,
             threadReadyID: threadReadyID, openingThreadID: openingThreadID, threadLoadFailed: threadLoadError != nil,
-            localReady: localReady, readHold: readHold,
+            localReady: localReady, readHold: readHold, openingRoomID: openingRoomID,
             conversationCovered: coverage.conversation, threadCovered: coverage.thread)
     }
     private var readContext: ReadStateContext { readInputs.readContext(matrix) }
@@ -2159,6 +2163,7 @@ struct RootView: View {
         sidebarDrawer = false
         cancelThreadOpen()
         readHold = ReadStateHold()
+        openingRoomID = eventID == nil ? id : nil
         if !keepPendingNotification, let target = PlatformIntegration.shared.pendingNotification {
             PlatformIntegration.shared.consumeNotification(target)
         }
@@ -3454,6 +3459,7 @@ private struct ReadInputs {
     var threadLoadFailed: Bool
     var localReady: Bool
     var readHold: ReadStateHold
+    var openingRoomID: String?
     /// Something lies over the conversation, or over the thread, so it isn't on screen.
     var conversationCovered: Bool
     var threadCovered: Bool
@@ -3470,8 +3476,9 @@ private struct ReadInputs {
             accountID: matrix.user?.id, sessionGeneration: matrix.notificationSessionID,
             timelineGeneration: matrix.timelineSelectionID, roomID: matrix.selectedRoomID ?? "",
             selectedRoomID: matrix.selectedRoomID,
-            latestVisibleEventID: latest?.kind == "m.room.encrypted" ? nil : latest?.eventID,
-            isPreview: matrix.isPreview, isJoined: shownRoom(matrix, workspaceID: workspaceID)?.membership == "join",
+            latestVisibleEventID: latest?.eventID, isLatestEncrypted: latest?.kind == "m.room.encrypted",
+            isOpening: openingRoomID == matrix.selectedRoomID, isPreview: matrix.isPreview,
+            isJoined: shownRoom(matrix, workspaceID: workspaceID)?.membership == "join",
             isMainTimeline: route == .home,
             isLiveTimeline: matrix.focusedEventID == nil && matrix.status == .ready,
             isAtBottom: latest.map { latest in

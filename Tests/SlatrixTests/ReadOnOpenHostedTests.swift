@@ -1,0 +1,94 @@
+import Foundation
+import MatrixRustSDK
+import Testing
+
+@testable import Slatrix
+
+/// Reading a conversation by opening it, in the whole window, offscreen, against SDK fakes; needs an awake display. The
+/// window says it is key, so it can read.
+@MainActor
+@Suite(
+    .serialized, .tags(.hosted), .enabled(if: ProcessInfo.processInfo.environment["SLATRIX_HOSTED_UI_CHECKS"] != nil))
+struct ReadOnOpenHostedTests {
+    typealias Harness = NotificationGateHostedTests.Harness
+
+    private static func messages(_ range: Range<Int>) -> [TimelineItem] {
+        range.map { FakeTimelineItem(textEvent("$m\($0)", body: "Message \($0)")) }
+    }
+
+    private func open(_ cached: [TimelineItem], readTo fullyRead: String, focused: [TimelineItem]? = nil) throws
+        -> Harness
+    {
+        let harness = try Harness(cached)
+        harness.room.focusedItems = focused
+        harness.matrix.rooms = [
+            ChatRoom(id: harness.room.id(), name: "gate", unreadMessages: 80, fullyReadEventID: fullyRead)
+        ]
+        return harness
+    }
+
+    /// Twice as long as a new message on screen takes to be read.
+    private func longEnoughToRead() async {
+        let end = ContinuousClock.now + .milliseconds(700)
+        _ = await eventually { ContinuousClock.now >= end }
+    }
+
+    private func receipts(_ harness: Harness) -> [String] { harness.room.timelines.all.flatMap(\.receipts.all) }
+
+    // capability: conversation.read
+    @Test("Opening a channel with more unread than fits reads it, and what comes in below the screen stays unread")
+    func longUnread() async throws {
+        let harness = try open(Self.messages(0..<100), readTo: "$m19")
+        defer { harness.close() }
+        #expect(await harness.open(showing: "$m20"))
+        #expect(await eventually { receipts(harness) == ["read:$m99", "fully:$m99"] })
+        #expect(!harness.shows("$m99") && harness.shows("$m20"))
+        try harness.arrive("$new")
+        #expect(await eventually { harness.matrix.messages.last?.eventID == "$new" })
+        await longEnoughToRead()
+        #expect(receipts(harness).count == 2 && !harness.shows("$new"))
+        harness.scroll(by: 100_000)
+        #expect(await eventually { receipts(harness).suffix(2) == ["read:$new", "fully:$new"] })
+    }
+
+    // capability: conversation.read
+    @Test("Opening a channel at a place its recent messages don't reach reads it to its newest message")
+    func farBack() async throws {
+        let harness = try open(
+            Self.messages(60..<100), readTo: "$old",
+            focused: [FakeTimelineItem(textEvent("$old", body: "Old"))] + Self.messages(0..<30))
+        defer { harness.close() }
+        harness.room.forwardGate.arm()
+        #expect(await harness.open(showing: "$m0"))
+        #expect(await eventually { receipts(harness) == ["read:$m99", "fully:$m99"] })
+        #expect(harness.matrix.focusedEventID == "$old" && harness.shows("$m0"))
+        harness.room.forwardGate.release()
+    }
+    // capability: conversation.read
+    @Test("Opening a channel whose newest message can't be decrypted reads it; a new one on screen leaves it unread")
+    func undecryptableNewest() async throws {
+        let harness = try open(Self.messages(0..<5) + [Self.undecryptable("$locked")], readTo: "$m3")
+        defer { harness.close() }
+        #expect(await harness.open(showing: "$locked"))
+        #expect(await eventually { receipts(harness) == ["read:$locked", "fully:$locked"] })
+        let timeline = try #require(harness.room.timelines.all.first)
+        timeline.emit([.pushBack(value: Self.undecryptable("$later"))])
+        #expect(await eventually { harness.shows("$later") })
+        await longEnoughToRead()
+        #expect(receipts(harness).count == 2)
+    }
+
+    private static func undecryptable(_ id: String) -> TimelineItem {
+        FakeTimelineItem(
+            EventTimelineItem(
+                isRemote: true, eventOrTransactionId: .eventId(eventId: id), sender: "@alice:example.org",
+                senderProfile: .unavailable, forwarder: nil, forwarderProfile: nil, isOwn: false, isEditable: false,
+                content: .msgLike(
+                    content: MsgLikeContent(
+                        kind: .unableToDecrypt(msg: .megolmV1AesSha2(sessionId: "s", cause: .unknown)),
+                        inReplyTo: nil, threadRoot: nil, threadSummary: nil)),
+                reactions: [], eventTypeRaw: "m.room.encrypted", timestamp: 1_000, localSendState: nil,
+                editSendState: nil, redactionSendState: nil, localCreatedAt: nil, readReceipts: [:], origin: nil,
+                canBeRepliedTo: true, lazyProvider: LazyTimelineItemProvider(noHandle: .init())))
+    }
+}

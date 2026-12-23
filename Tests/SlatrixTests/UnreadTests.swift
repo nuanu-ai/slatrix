@@ -29,6 +29,12 @@ private final class ReceiptTimeline: Timeline, @unchecked Sendable {
 private final class ReceiptRoom: Room, @unchecked Sendable {
     let writes = Recorder<String>()
     let readGate = Gate()
+    /// The channel's own messages, without the replies in its threads.
+    let channel = ReceiptTimeline(noHandle: .init())
+    override func timelineWithConfiguration(configuration: TimelineConfiguration) async throws -> Timeline {
+        guard configuration.focus == .live(hideThreadedEvents: true) else { throw URLError(.unsupportedURL) }
+        return channel
+    }
     override func markAsRead(receiptType: ReceiptType) async throws {
         writes.append(receiptType == .read ? "read" : "fully")
         if receiptType == .read { await readGate.wait() }
@@ -207,6 +213,19 @@ struct UnreadSDKActionsTests {
         #expect(room.writes.all == ["read", "fully"])
     }
 
+    /// The SDK leaves thread replies out of a channel's unread count, and a receipt on one out of reckoning it.
+    // capability: conversation.mark-read
+    @Test("Mark read reads the channel's own newest message first, as the room's newest may be a reply in a thread")
+    func markRoomReadUnderReply() async throws {
+        let room = ReceiptRoom(noHandle: .init())
+        room.readGate.arm()
+        let marking = Task { try await UnreadSDKActions.markRoomRead(room: room) {} }
+        #expect(await eventually { room.readGate.isWaiting })
+        #expect(room.channel.writes.all == ["read:$visible"])
+        room.readGate.release()
+        try await marking.value
+    }
+
     @Test("Mark read stops before the fully-read marker if the account changed in between")
     func staleMarkRoomRead() async {
         let room = ReceiptRoom(noHandle: .init())
@@ -253,7 +272,14 @@ struct ReadStateSpec: Decodable {
         var seen: Bool
         var testDescription: String { name }
     }
+    struct Reads: Decodable, CustomTestStringConvertible {
+        var name: String
+        var opening, seen, reads: Bool
+        var encrypted, markedUnread: Bool?
+        var testDescription: String { name }
+    }
     var seen: [Seen]
+    var reads: [Reads]
 }
 
 struct ReadStateSpecTests {
@@ -266,5 +292,15 @@ struct ReadStateSpecTests {
             ReadStatePolicy.isSeen(
                 top: spec.message[0], bottom: spec.message[1], screenTop: spec.screen[0], screenBottom: spec.screen[1])
                 == spec.seen)
+    }
+    // capability: conversation.read
+    @Test(
+        "What reads a conversation the reader looks at",
+        arguments: try SharedSpec.decode("spec/read-state.json", as: ReadStateSpec.self).reads)
+    func reads(spec: ReadStateSpec.Reads) {
+        #expect(
+            ReadStatePolicy.reads(
+                opening: spec.opening, seen: spec.seen, encrypted: spec.encrypted ?? false,
+                markedUnread: spec.markedUnread ?? false) == spec.reads)
     }
 }

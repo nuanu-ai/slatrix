@@ -25,6 +25,7 @@ struct ReadStatePolicyTests {
         ("missing session", { $0.sessionGeneration = nil }),
         ("missing timeline", { $0.timelineGeneration = nil }),
         ("no remote event", { $0.latestVisibleEventID = nil }),
+        ("newest message not decrypted", { $0.isLatestEncrypted = true }),
         ("local transaction", { $0.latestVisibleEventID = "transaction-123" }),
         ("control character in event", { $0.latestVisibleEventID = "$event\n" }),
         ("oversized event", { $0.latestVisibleEventID = "$" + String(repeating: "é", count: 1_024) }),
