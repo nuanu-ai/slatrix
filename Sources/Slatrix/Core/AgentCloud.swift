@@ -65,7 +65,8 @@ struct AgentCloud: Sendable {
         return result as? [Data] ?? []
     }
 
-    /// Only a build signed with the app's provisioning profile may use this Keychain; any other gets an error.
+    /// Only a build signed with the team's provisioning profile can use this Keychain. Any other finds nothing in it and
+    /// fails to add.
     private static func query(_ id: UUID? = nil) -> [CFString: Any] {
         var query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword, kSecAttrService: "ai.nuanu.slatrix.agents",
