@@ -41,7 +41,7 @@ struct ReadingPlace {
         guard let row = atEnd ? newest : rows[shown].lastIndex(where: { $0 != nil }), row != mark,
             row == newest || mark.map({ $0 < row }) == true
         else { return }
-        below = mark.map { below - rows[($0 + 1)...row].count { $0?.counts == true } } ?? 0
+        below = row == newest ? 0 : mark.map { below - rows[($0 + 1)...row].count { $0?.counts == true } } ?? 0
         mark = row
         seen = rows[row]?.id
     }

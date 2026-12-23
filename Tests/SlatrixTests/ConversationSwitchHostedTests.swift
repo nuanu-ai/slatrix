@@ -642,6 +642,34 @@ struct ConversationSwitchHostedTests {
         #expect(!leadsBack(harness))
     }
 
+    // capability: conversation.jump-to-message
+    @Test("A quote still loading as the reader leaves for another screen is dropped, and changes nothing once back")
+    func leavingDropsQuote() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await quoting([110: "$far"])
+        defer { harness.close() }
+        // The DMs screen goes back to the direct message on screen as it is.
+        harness.matrix.rooms[0].isDirect = true
+        let room = harness.rooms[0]
+        room.focusedItems = [FakeTimelineItem(textEvent("$far", body: "Far"))]
+        room.eventGate.arm()
+        defer { room.eventGate.release() }
+        try follow("$q-110", harness)
+        try #require(await eventually { room.eventGate.isWaiting })
+        func menu(_ action: String) {
+            NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": action])
+        }
+        menu("later")
+        try #require(await eventually { harness.sample().rows.isEmpty })
+        menu("dms")
+        try #require(await eventually { harness.sample().rows["$q-119"] != nil })
+        room.eventGate.release()
+        await harness.idle()
+        #expect(harness.sample().rows["$q-119"] != nil && harness.sample().rows["$far"] == nil)
+        #expect(harness.matrix.errorMessage == nil)
+    }
+
     // capability: conversation.new-below
     @Test("Nothing shown in a window that isn't active counts as seen until the conversation opens again")
     func inactiveWindowSeesNothing() async throws {

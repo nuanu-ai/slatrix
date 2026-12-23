@@ -310,6 +310,41 @@ struct ThreadPaneHostedTests {
         #expect(threadRows(harness)[rootID] != nil)
     }
 
+    // capability: conversation.new-below
+    @Test("Replies a thread gets only on Retry aren't new, though the reader is still at a root taller than the pane")
+    func retriedRepliesAreNotNew() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try Harness()
+        defer { harness.close() }
+        try #require(await harness.settled(on: 0))
+        let room = harness.rooms[0]
+        let root = FakeTimelineItem(
+            textEvent("$tall", body: (0..<120).map { "Line \($0)" }.joined(separator: "\n"), sender: "@bob:example.org")
+        )
+        try #require(room.timelines.all.first).emit([.append(values: [root])])
+        try #require(await eventually { harness.matrix.messages.last?.eventID == "$tall" })
+        harness.matrix.messages[harness.matrix.messages.count - 1].replyCount = 2
+        room.threadItems = []
+        await harness.idle()
+        try openThreadMenu(for: "$tall", in: harness)
+        try #require(await eventually { room.timelines.all.count == 2 && room.pageGate.isWaiting })
+        let thread = try #require(room.timelines.all.last)
+        thread.pageFailure = URLError(.notConnectedToInternet)
+        room.pageGate.release()
+        try #require(await eventually { !accessible("Retry", in: harness.hosting).isEmpty })
+        harness.matrix.readsThread = true
+        await harness.idle()
+        thread.olderPages = [
+            (0..<2).map { FakeTimelineItem(textEvent("$t-\($0)", body: "Reply \($0)", sender: "@bob:example.org")) }
+        ]
+        #expect(accessible("Retry", in: harness.hosting).contains { $0.accessibilityPerformPress?() == true })
+        try #require(await eventually { harness.matrix.threadMessages.count == 3 })
+        await harness.idle()
+        #expect(accessible("new message", in: harness.hosting).isEmpty)
+        #expect(threadRows(harness)["$tall"] != nil)
+    }
+
     @Test("Reopening a tall thread cold paginates to page 2 to restore a remembered reply beyond page 1")
     func coldThreadRestoresPageTwoRememberedPosition() async throws {
         let harness = try Harness()

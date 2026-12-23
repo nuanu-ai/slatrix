@@ -2280,6 +2280,7 @@ struct RootView: View {
                 } else if let destinationEventID {
                     replyRoot = await matrix.jumpToMessage(
                         roomID: id, eventID: destinationEventID, threadRootHint: threadRootHint, way: way,
+                        isAwaited: { navigationGeneration == generation },
                         opened: { if navigationGeneration == generation { pendingRoomID = nil } })
                 } else if !shownRoom && (thread == nil || requiresRoomSelection) {
                     await matrix.selectRoom(id)

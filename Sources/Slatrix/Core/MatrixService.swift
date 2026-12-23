@@ -1520,8 +1520,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     private var recentTimelines = RecentTimelines<KeptTimeline>()
     private var recentThreads = RecentTimelines<KeptThread>()
     /// A jump inside the conversation on screen, prepared aside by its own token while that conversation keeps
-    /// `selection`.
-    private var jumping: UUID?
+    /// `selection`. It goes on while its reader waits for it.
+    private var jumping: (token: UUID, isAwaited: () -> Bool)?
+    private func isJumping(_ token: UUID) -> Bool { jumping?.token == token && jumping?.isAwaited() == true }
     /// A live timeline opened ahead of a click, reading its first page; at most one, for the room last pointed at.
     private var prepared: (roomID: String, token: UUID, task: Task<PreparedRoom?, Never>)?
     private typealias PreparedRoom = (
@@ -2635,11 +2636,11 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     @discardableResult
     func jumpToMessage(
         roomID id: String, eventID: String, threadRootHint: String? = nil, way: WayBack.Way = .other,
-        opened: () -> Void = {}
+        isAwaited: @escaping () -> Bool = { true }, opened: () -> Void = {}
     ) async -> ChatMessage? {
         let token = UUID()
-        defer { if jumping == token { jumping = nil } }
-        jumping = token
+        defer { if jumping?.token == token { jumping = nil } }
+        jumping = (token, isAwaited)
         do {
             let rootID: String?
             if selectedRoomID == id, !isPreview, eventID.hasPrefix("$") {
@@ -2650,12 +2651,14 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             }
             opened()
             guard let rootID else { return nil }
-            return try await ThreadRootResolver.resolve(
+            let root = try await ThreadRootResolver.resolve(
                 roomID: id, rootID: rootID, candidates: messages.filter { !$0.isSystem },
                 load: { try await messagePreview(roomID: $0, eventID: $1) },
-                validate: { guard jumping == token else { throw CancellationError() } })
+                validate: { guard isJumping(token) else { throw CancellationError() } })
+            jump?.opensThread = true
+            return root
         } catch {
-            guard jumping == token else { return nil }
+            guard isJumping(token) else { return nil }
             errorMessage =
                 error is ThreadRootResolver.Failure ? "Couldn’t find that message." : Self.safeError(error)
             return nil
@@ -2703,7 +2706,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     private func land(_ jump: MessageJump, holding target: String, around eventID: String? = nil, token: UUID)
         async throws -> Bool
     {
-        guard jumping == token else { throw CancellationError() }
+        guard isJumping(token) else { throw CancellationError() }
         let id = jump.roomID
         func landed() {
             dropPrepared()
@@ -2722,7 +2725,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             } ?? .live(hideThreadedEvents: true)
         guard
             let (next, observer, listener) = try await openTimeline(
-                room, focus: focus, eventID: eventID, token: token, while: { self.jumping == token })
+                room, focus: focus, eventID: eventID, token: token, while: { self.isJumping(token) })
         else { throw CancellationError() }
         guard Self.contains(observer.snapshot.items, target) else {
             listener.cancel()
@@ -2746,12 +2749,12 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             errorMessage = "This message hasn’t been sent yet."
             return nil
         }
-        let navigation = jumping
+        let navigation = jumping?.token
         if threadRootHint == nil, await openLive(id, holding: eventID) { return nil }
         let token = selection
         let root =
             (try? await requireRoom(id).loadOrFetchEvent(eventId: eventID))?.threadRootEventId() ?? threadRootHint
-        guard selection == token, jumping == navigation else { return nil }
+        guard selection == token, jumping?.token == navigation else { return nil }
         if root != nil, resuming {
             await setupRoom(id, focus: .live(hideThreadedEvents: true), eventID: nil)
             return nil

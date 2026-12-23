@@ -887,6 +887,8 @@ struct TimelineTable: NSViewRepresentable {
         let me = matrix?.user?.id
         let messages = rows.lazy.map { $0.readingMessage(me: me) }
         if place == nil {
+            // The replies of a thread that shows only its root may still be loading, which doesn't make them new.
+            guard !startsAtTop else { return }
             // Another table may have shown some of it already.
             let kept = configuration.memoryKey.flatMap { matrix?.seenMarks[$0] }
             let line = index["unread"].flatMap { rows[$0...].lazy.compactMap(\.persistentAnchorEventID).first }
