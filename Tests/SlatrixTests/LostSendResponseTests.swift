@@ -38,6 +38,15 @@ func signIn(_ user: String, to server: FakeHomeserver, in scratch: TemporaryDire
     return client
 }
 
+/// A signed-in client that hands over its send queue only once let through.
+private final class SlowQueueClient: Client, @unchecked Sendable {
+    let queueGate = Gate()
+    override func subscribeToSendQueueUpdates(listener: SendQueueRoomUpdateListener) async throws -> TaskHandle {
+        await queueGate.wait()
+        return try await super.subscribeToSendQueueUpdates(listener: listener)
+    }
+}
+
 @MainActor
 struct LostSendResponseTests {
     @Test("Losing the reply after a send commits leaves one delivered copy and the following message gets through")
@@ -296,6 +305,26 @@ struct LostSendResponseTests {
         #expect(!recovery.isAttached && server.syncRequests == syncsAfterRevoke)
         await app.stopForChecks()
         net.continuation.finish()
+    }
+
+    @Test("A session the server revokes while the app starts is an expired session, not a failed start")
+    func revokedWhileStarting() async throws {
+        let server = try await FakeHomeserver(room: "!room:localhost", messages: [])
+        let scratch = try TemporaryDirectory()
+        let client = SlowQueueClient(
+            unsafeFromHandle: try await signIn("me", to: server, in: scratch).uniffiCloneHandle())
+        client.queueGate.arm()
+        defer { client.queueGate.release() }
+        let recovery = ConnectionRecovery()
+        let app = MatrixService.scratch(connectionRecovery: recovery)
+        let start = Task { try await app.startForChecks(client) }
+        try #require(await eventually { client.queueGate.isWaiting })
+        app.expireSessionForChecks()
+        try #require(await eventually { !recovery.isAttached })
+        client.queueGate.release()
+        await #expect(throws: Never.self) { try await start.value }
+        #expect(app.sessionExpired && !recovery.isAttached)
+        await app.stopForChecks()
     }
 
     /// The live timeline with thread replies in it.
