@@ -33,3 +33,30 @@ struct AgentAccessHostedTests {
         }
     }
 }
+
+@MainActor
+struct AgentAccessRowTests {
+    // capability: agents.access
+    @Test("A line parts one channel's name and permission from the next one's")
+    func linesBetweenChannels() throws {
+        #expect(try lines(in: ["design", "general", "releases"]) == lines(in: ["design"]) + 2)
+    }
+
+    /// How many lines cross the middle of the page, halfway between the names and the permissions.
+    private func lines(in channels: [String]) throws -> Int {
+        let view = AgentAccessView(
+            name: "bot", rooms: channels.map { ChatRoom(id: "!\($0):example.org", name: $0) },
+            access: AgentAccess(enabled: true), error: .constant(nil), setEnabled: { _ in },
+            setPermission: { _, _ in })
+        let hosting = NSHostingView(
+            rootView: view.environmentObject(AppearanceStore()).environment(\.metrics, Metrics(zoom: 1)))
+        hosting.frame = NSRect(x: 0, y: 0, width: 600, height: hosting.fittingSize.height)
+        hosting.layoutSubtreeIfNeeded()
+        let image = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: image)
+        let drawn = (0..<image.pixelsHigh).map {
+            (image.colorAt(x: image.pixelsWide / 2, y: $0)?.alphaComponent ?? 0) > 0
+        }
+        return zip([false] + drawn, drawn).count { !$0 && $1 }
+    }
+}
