@@ -300,6 +300,8 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     let lookupGate = Gate()
     var eventTimestamps: [String: UInt64] = [:]
     var eventBodies: [String: String] = [:]
+    /// Messages with a file, by event ID.
+    var eventFiles: [String: FileMessageContent] = [:]
     override func member(userId: String) async throws -> RoomMember { throw URLError(.resourceUnavailable) }
     private let receiptLock = NSLock()
     private var storedReceipts: [ReceiptThread: UserReceipt] = [:]
@@ -324,6 +326,9 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     override func loadOrFetchEvent(eventId: String) async throws -> TimelineEvent {
         lookups.append(eventId)
         await lookupGate.wait()
+        if let file = eventFiles[eventId] {
+            return FakeThreadReply(eventID: eventId, root: nil, message: .file(content: file))
+        }
         if let root = threadRoots[eventId] {
             return FakeThreadReply(
                 eventID: eventId, root: root, ts: eventTimestamps[eventId] ?? 0, body: eventBodies[eventId] ?? "Reply")
@@ -367,12 +372,12 @@ final class FakeThreadReply: TimelineEvent, @unchecked Sendable {
     let id: String
     let root: String?
     let ts: UInt64
-    let body: String
-    init(eventID: String, root: String?, ts: UInt64 = 0, body: String = "Reply") {
+    let message: MessageType
+    init(eventID: String, root: String?, ts: UInt64 = 0, body: String = "Reply", message: MessageType? = nil) {
         self.id = eventID
         self.root = root
         self.ts = ts
-        self.body = body
+        self.message = message ?? .text(content: TextMessageContent(body: body, formatted: nil))
         super.init(noHandle: .init())
     }
     required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
@@ -383,8 +388,7 @@ final class FakeThreadReply: TimelineEvent, @unchecked Sendable {
     // Asked whether it was deleted.
     override func content() throws -> TimelineEventContent {
         .messageLike(
-            content: .roomMessage(
-                messageType: .text(content: TextMessageContent(body: body, formatted: nil)), inReplyToEventId: nil))
+            content: .roomMessage(messageType: message, inReplyToEventId: nil))
     }
 }
 

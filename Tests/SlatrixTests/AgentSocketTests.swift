@@ -33,7 +33,7 @@ struct AgentSocketTests {
         let socketURL = dir.socket()
         let received = Recorder<[String]>()
         let server = AgentSocket(url: socketURL)
-        try server.start { arguments in
+        try server.start { arguments, _ in
             received.append(arguments)
             return #"{"ok":true,"count":\#(arguments.count)}"#
         }
@@ -48,5 +48,41 @@ struct AgentSocketTests {
 
         server.stop()
         #expect(!FileManager.default.fileExists(atPath: socketURL.path))
+    }
+
+    // capability: agents.wait
+    @Test("An answer counts as heard only when whoever ran the command was there to get it")
+    @MainActor func goneClient() async throws {
+        let dir = try PrivateSocketDir()
+        let socketURL = dir.socket()
+        let (leaving, heard) = (Gate(), Recorder<String>())
+        leaving.arm()
+        let server = AgentSocket(url: socketURL)
+        try server.start { arguments, delivery in
+            if arguments == ["leave"] { await leaving.wait() }
+            await MainActor.run { delivery.confirm = { heard.append(arguments[0]) } }
+            return "done"
+        }
+        defer { server.stop() }
+        func stay() async throws {
+            #expect(try await Task.detached { try AgentSocket.request(["stay"], url: socketURL) }.value == "done")
+        }
+
+        let client = Process()
+        client.executableURL = URL(filePath: "/usr/bin/nc")
+        client.arguments = ["-U", socketURL.path]
+        let input = Pipe()
+        client.standardInput = input
+        client.standardOutput = Pipe()
+        try client.run()
+        try input.fileHandleForWriting.write(contentsOf: Data(#"["leave"]"#.utf8))
+        try input.fileHandleForWriting.close()
+        #expect(await eventually { leaving.isWaiting })
+        client.terminate()
+        client.waitUntilExit()
+        leaving.release()
+        // The answer nobody took is dealt with by the time later ones are.
+        for _ in 1...3 { try await stay() }
+        #expect(heard.all == ["stay", "stay", "stay"])
     }
 }

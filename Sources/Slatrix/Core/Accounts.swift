@@ -347,7 +347,34 @@ import Observation
         grants[id] = access
     }
 
-    func execute(_ arguments: [String]) async throws -> String {
+    /// The event each agent has heard its channels up to, by its account's store and what it waits for. It is saved
+    /// beside the agent's access, so signing out removes it.
+    // shortcut: a place stays for every thread ever waited on, about 150 bytes each; prune when the files grow
+    @ObservationIgnored private var places: [String: [String: String]] = [:]
+
+    private nonisolated static func placesURL(_ id: String, root: URL) -> URL {
+        root.appendingPathComponent("Sessions/\(id)/agent-places.json")
+    }
+
+    /// Starting over when the file can't be read would skip what came since, so that fails instead.
+    private func places(in store: String) throws -> [String: String] {
+        if let saved = places[store] { return saved }
+        let url = Self.placesURL(store, root: roots[0])
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        let saved = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
+        places[store] = saved
+        return saved
+    }
+
+    private func move(_ key: String, to event: String, in store: String) throws {
+        var saved = try places(in: store)
+        guard saved[key] != event else { return }
+        saved[key] = event
+        try JSONEncoder().encode(saved).write(to: Self.placesURL(store, root: roots[0]), options: .atomic)
+        places[store] = saved
+    }
+
+    func execute(_ arguments: [String], delivery: AgentDelivery = AgentDelivery()) async throws -> String {
         let command = try AgentCommand(arguments)
         func json(_ value: some Encodable) throws -> String {
             let encoder = JSONEncoder()
@@ -355,6 +382,8 @@ import Observation
             return String(decoding: try encoder.encode(value), as: UTF8.self)
         }
         let changed = MatrixServiceError.request("This account’s access changed. Try again.")
+        let noChannels = MatrixServiceError.request(
+            "This account has no channels yet. Add them in Slatrix, in Accounts & Agents.")
         func list(_ names: [String]) -> String { names.map { "“\($0)”" }.joined(separator: ", ") }
         func account(_ name: String) throws -> MatrixService {
             let matches = agents(named: name)
@@ -380,10 +409,9 @@ import Observation
                 throw MatrixServiceError.request("Several channels have that name. Use an id from rooms.")
             }
             guard let room = matches.first else {
+                guard !allowed.isEmpty else { throw noChannels }
                 throw MatrixServiceError.request(
-                    allowed.isEmpty
-                        ? "This account has no channels yet. Add them in Slatrix, in Accounts & Agents."
-                        : "This account has no channel “\(target)”. It has \(list(allowed.map(\.name))).")
+                    "This account has no channel “\(target)”. It has \(list(allowed.map(\.name))).")
             }
             if write && access.permission(for: room) != .write {
                 throw MatrixServiceError.request("This account can only read this channel.")
@@ -404,7 +432,73 @@ import Observation
                 service.rooms.compactMap { room -> [String: String]? in
                     let permission = access.permission(for: room)
                     guard permission != .off else { return nil }
-                    return ["id": room.id, "name": room.name, "access": permission.rawValue]
+                    var listed = ["id": room.id, "name": room.name, "access": permission.rawValue]
+                    if !room.topic.isEmpty { listed["topic"] = room.topic }
+                    return listed
+                })
+        case .members(let name, let target):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            let id = try destination(service, target, write: false).id
+            let members = try await AgentRoom.members(of: service.agentRoom(id))
+            guard service.notificationSessionID == session, try destination(service, id, write: false).id == id
+            else { throw changed }
+            return try json(members.map { ["id": $0.id, "name": $0.name] })
+        case .react(let name, let target, let message, let emoji):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            let id = try destination(service, target, write: true).id
+            try await AgentRoom.react(emoji, to: message, in: service.agentRoom(id)) {
+                guard service.notificationSessionID == session, try destination(service, id, write: true).id == id
+                else { throw changed }
+            }
+            return try json(["reactedTo": message])
+        case .upload(let name, let target, let path, let thread, let caption):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            let id = try destination(service, target, write: true).id
+            let file = URL(filePath: path)
+            let (kind, poster) = try await service.attachment(at: file)
+            defer { if let poster { try? FileManager.default.removeItem(at: poster) } }
+            let event = try await AgentRoom.upload(
+                file, as: kind, caption: caption, thread: thread, to: service.agentRoom(id)
+            ) {
+                guard service.notificationSessionID == session, try destination(service, id, write: true).id == id
+                else { throw changed }
+            }
+            return try json(["eventID": event])
+        case .download(let name, let target, let message, let folder):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            let id = try destination(service, target, write: false).id
+            let file = try await AgentRoom.attachment(of: message, in: service.agentRoom(id))
+            let copy = try await service.agentDownload(file, to: URL(filePath: folder)) {
+                guard service.notificationSessionID == session, try destination(service, id, write: false).id == id
+                else { throw changed }
+            }
+            return try json(["path": copy.path])
+        case .search(let name, let text, let targets, let limit):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            let chosen = Set(try targets.map { try destination(service, $0, write: false).id })
+            guard let query = MessageSearchQuery(text).sdkQuery() else { return "[]" }
+            let search = try await service.agentSearch()
+            func allowed() throws -> [String: ChatRoom] {
+                guard service.notificationSessionID == session else { throw changed }
+                let access = access(for: service)
+                let rooms = service.rooms.filter {
+                    access.enabled && access.permission(for: $0) != .off && (chosen.isEmpty || chosen.contains($0.id))
+                }
+                return Dictionary(rooms.map { ($0.id, $0) }) { first, _ in first }
+            }
+            let found = try await AgentRoom.search(query, in: Set(allowed().keys), limit: limit, with: search)
+            let rooms = try allowed()
+            return try json(
+                found.map { hit in
+                    guard let room = rooms[hit.roomID] else { throw changed }
+                    var message = AgentMessage(hit)
+                    (message.channel, message.channelName) = (room.id, room.name)
+                    return message
                 })
         case .read(let name, let target, let thread, let after, let limit):
             let service = try account(name)
@@ -415,11 +509,50 @@ import Observation
             guard service.notificationSessionID == session, try destination(service, id, write: false).id == id
             else { throw changed }
             return try json(messages)
-        case .send(let name, let target, let thread, let body):
+        case .wait(let name, let targets, let thread, let after, let mentionsOnly, let seconds):
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            let service = try account(name)
+            let session = service.notificationSessionID
+            guard let store = service.agentStoreID, let user = service.user?.id else {
+                throw MatrixServiceError.signedOut
+            }
+            let access = access(for: service)
+            let channels =
+                targets.isEmpty
+                ? service.rooms.filter { access.permission(for: $0) != .off }
+                : try targets.map { try destination(service, $0, write: false) }
+            guard !channels.isEmpty else { throw noChannels }
+            let rooms = try channels.map { try service.agentRoom($0.id) }
+            var root: String?
+            if let thread { root = try await AgentRoom.threadRoot(thread, in: rooms[0]) }
+            // Hearing a message in one wait doesn't hide it from another that listens for something else.
+            let key = { [root] (room: String) in
+                ([room] + [root, mentionsOnly ? "mentions" : nil].compactMap(\.self)).joined(separator: " ")
+            }
+            // A napping app would answer late, and its client gives up on one that is silent.
+            let activity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep, reason: "An agent waits for messages")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            guard
+                let news = try await AgentRoom.wait(
+                    in: rooms, root: root, after: after, mentionsOnly: mentionsOnly, user: user, until: deadline,
+                    place: { try self.places(in: store)[key($0)] }, move: { try self.move(key($0), to: $1, in: store) })
+            else { return "[]" }
+            guard service.notificationSessionID == session,
+                let room = try? destination(service, news.roomID, write: false)
+            else { throw changed }
+            delivery.confirm = { try self.move(key(room.id), to: news.place, in: store) }
+            return try json(
+                news.messages.map { message in
+                    var message = message
+                    (message.channel, message.channelName) = (room.id, room.name)
+                    return message
+                })
+        case .send(let name, let target, let thread, let notice, let body):
             let service = try account(name)
             let session = service.notificationSessionID
             let id = try destination(service, target, write: true).id
-            let event = try await AgentRoom.send(body, thread: thread, to: service.agentRoom(id)) {
+            let event = try await AgentRoom.send(body, thread: thread, notice: notice, to: service.agentRoom(id)) {
                 guard service.notificationSessionID == session, try destination(service, id, write: true).id == id
                 else { throw changed }
             }
