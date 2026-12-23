@@ -31,7 +31,7 @@ struct FileRow<Menu: View>: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, m.sp12).padding(.vertical, m.sp8)
-            .background(hovering ? colors.rowHover : .clear, in: RoundedRectangle(cornerRadius: m.radius))
+            .hoverFill(hovering, colors.rowHover, in: RoundedRectangle(cornerRadius: m.radius))
         }
         .buttonStyle(.row).focused($focus, equals: .row).help(name)
         .accessibilityActions { if let onDownload { Button("Download", action: onDownload) } }

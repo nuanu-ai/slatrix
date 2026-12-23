@@ -836,17 +836,20 @@ struct MessageRow: View {
     var body: some View {
         // The bands leave out the extra space above a new sender, so they reach as far over the content as under it.
         let gapAbove = Self.gapAbove(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
+        let band = RoundedRectangle(cornerRadius: m.radius)
         layout
             .conversationRow(m, isThread: isThread)
             .background {
                 // A cell shows another message after a scroll; that one's highlight starts afresh, never fading in.
-                colors.jumpHighlight.opacity(highlighted ? 1 : 0)
+                band.fill(colors.jumpHighlight).opacity(highlighted ? 1 : 0)
                     .animation(highlighted ? nil : Motion.highlight, value: highlighted).id(message.id)
-                    .padding(.top, gapAbove)
+                    .padding(.horizontal, m.sp8).padding(.top, gapAbove)
             }
-            // Full-bleed opaque hover band across the pane so cards never sit inside a nested box and wallpaper never
-            // bleeds through.
-            .background { if hovered { colors.rowHover.padding(.top, gapAbove) } }
+            .background {
+                // Clear enough for the wallpaper to go on under it. A cell showing another message starts afresh.
+                Color.clear.hoverFill(hovered, colors.rowHoverTint, in: band).id(message.id)
+                    .padding(.horizontal, m.sp8).padding(.top, gapAbove)
+            }
             .contentShape(Rectangle())
     }
     private var compactGutter: CGFloat { m(42) }
@@ -883,7 +886,7 @@ struct MessageRow: View {
     /// one message, and more again above a new sender.
     static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
         if compact { return m(5) }
-        return grouped && !followsAttachment ? m(6) : m(13)
+        return grouped && !followsAttachment ? m.sp8 : m.sp16
     }
     /// The same under every row: grouping can change as history arrives, and the text keeps its distance from the
     /// next row.
@@ -943,6 +946,7 @@ struct MessageRow: View {
                         .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
                         .help(fullTime)
                         .frame(width: m.avatar, alignment: .trailing)
+                        .contentTransition(.opacity).animation(Motion.hover(hovered), value: hovered).id(message.id)
                         .overlay(alignment: .trailing) {
                             if grouped {
                                 HStack(spacing: m.sp4) {
@@ -986,7 +990,7 @@ struct MessageRow: View {
                             if let status = effectiveWaitStatus {
                                 SendingClock(sentAt: message.timestamp, status: status, showsBlockedLabel: true)
                             }
-                        }.rowPart()
+                        }.rowPart().padding(.bottom, m.sp2)
                     }
                     if !message.isRedacted, let replyPreview { replyPreview.id(message.id).rowPart() }
                     messageText
@@ -1101,7 +1105,8 @@ struct MessageRow: View {
                     Image(systemName: "face.smiling").font(m.font(.body)).foregroundStyle(colors.textSecondary)
                 }
             }.buttonStyle(.chip).disabled(actions.openReactions == nil).help("Add reaction")
-                .opacity(hovered ? 1 : 0).allowsHitTesting(hovered).accessibilityHidden(!hovered)
+                .opacity(hovered ? 1 : 0).animation(Motion.hover(hovered), value: hovered)
+                .allowsHitTesting(hovered).accessibilityHidden(!hovered)
         }
         // A reused cell shows another message: nothing still easing may carry over to it.
         .id(message.id)
@@ -1290,7 +1295,10 @@ private struct ReactionChip<Content: View>: View {
         HStack(alignment: .firstTextBaseline, spacing: m.sp4) { content }.padding(.horizontal, m.sp8)
             .frame(height: m.sp24)
             .background(mine ? colors.accentTint : colors.sunken, in: Capsule())
-            .overlay { if hovering { Capsule().fill(colors.hover) } }
+            .overlay {
+                Capsule().fill(colors.hover).opacity(hovering ? 1 : 0)
+                    .animation(Motion.hover(hovering), value: hovering)
+            }
             .overlay {
                 Capsule().strokeBorder(mine ? colors.accentLine : colors.border, lineWidth: 1)
             }

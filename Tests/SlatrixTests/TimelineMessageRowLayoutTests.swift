@@ -90,7 +90,8 @@ struct TimelineMessageRowLayoutTests {
             let lines = try ["Invoices", "cent", "Second", "Third", "Fourth", "Fifth"].map(baseline)
             let gaps = zip(lines.dropFirst(), lines).map { ($0 - $1) / zoom }
             let (wrapped, lineBreak, paragraph, next, sender) = (gaps[0], gaps[1], gaps[2], gaps[3], gaps[4])
-            #expect(lineBreak >= wrapped + 1, "\(gaps)")
+            // Told apart at a glance: bots send lists of facts with nothing but line breaks between them.
+            #expect(lineBreak >= wrapped + 2.5, "\(gaps)")
             #expect(paragraph >= lineBreak + 3, "\(gaps)")
             // Every compact message starts with a name, which sets it apart at a tighter gap.
             #expect(next >= paragraph + (grouped ? 1.5 : 0), "\(gaps)")

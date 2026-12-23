@@ -470,6 +470,6 @@ struct SidebarRowFill: ViewModifier {
         content.background(
             selected ? colors.selection : hovering ? colors.hover : .clear,
             in: RoundedRectangle(cornerRadius: m.radius)
-        ).onHover { hovering = $0 }
+        ).animation(Motion.hover(hovering), value: hovering).onHover { hovering = $0 }
     }
 }

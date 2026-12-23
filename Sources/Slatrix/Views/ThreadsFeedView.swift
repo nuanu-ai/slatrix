@@ -256,6 +256,7 @@ struct ThreadFeedRow: View {
                 .background(hovering ? colors.rowHover : colors.surfaceCard, in: cardShape)
                 .overlay { cardShape.strokeBorder(hovering ? colors.borderStrong : colors.border, lineWidth: 0.5) }
                 .contentShape(cardShape)
+                .animation(Motion.hover(hovering), value: hovering)
                 .onHover { hovering = $0 }
                 .accessibilityElement(children: .combine).accessibilityLabel(
                     "Thread in \(item.roomName), \(rootMessage.senderName), \(Self.plainPreview(rootMessage)), \(item.replyCount) \(item.replyCount == 1 ? "reply" : "replies")"

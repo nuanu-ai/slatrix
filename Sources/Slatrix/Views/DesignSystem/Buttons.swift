@@ -111,6 +111,13 @@ struct ButtonChrome<Label: View>: View {
     }
 }
 
+extension View {
+    /// A row's fill under the pointer, which fades as the pointer comes and goes.
+    func hoverFill(_ hovering: Bool, _ fill: Color, in shape: some Shape = Rectangle()) -> some View {
+        background { shape.fill(fill).opacity(hovering ? 1 : 0).animation(Motion.hover(hovering), value: hovering) }
+    }
+}
+
 /// An icon-only button's look: a capsule, circle, or concentric rounded rectangle that fills on hover and press.
 struct IconChrome<Label: View>: View {
     let state: InteractionState

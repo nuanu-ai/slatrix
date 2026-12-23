@@ -193,7 +193,7 @@ struct AppColors {
             mentionTextNS: mentionTextNS,
             mentionFillNS: resolvedAccentFill.withAlphaComponent(dark ? 0.18 : 0.1),
             mentionYouTextNS: Self.nsColor(hex: dark ? 0xffe58f : (highContrast ? 0x5c3900 : 0x7a4d00)),
-            mentionYouFillNS: Self.nsColor(hex: dark ? 0xcc8e14 : 0xf2c744, alpha: dark ? 0.22 : 0.3),
+            mentionYouFillNS: Self.nsColor(hex: dark ? 0xcc8e14 : 0xf2c744, alpha: dark ? 0.2 : 0.3),
             textPrimaryNS: Self.nsColor(hex: neutrals.text),
             textBodyNS: Self.nsColor(hex: neutrals.body),
             textSecondaryNS: Self.nsColor(hex: neutrals.secondary))
@@ -470,6 +470,8 @@ struct AppColors {
     // MARK: Interaction
 
     var hover: Color { ink.opacity(dark ? 0.07 : 0.05) }
+    /// Under the hovered message, fainter than `hover` as it is far larger than a button or a sidebar row.
+    var rowHoverTint: Color { ink.opacity(dark ? 0.05 : 0.035) }
     var pressed: Color { ink.opacity(dark ? 0.12 : 0.09) }
     /// What is picked in a list: the open conversation in the sidebar, a search result, a Preferences tab.
     var selection: Color { ink.opacity((dark ? 0.1 : 0.07) * neutrals.lines) }

@@ -45,7 +45,8 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         var rect: NSRect
         var radius: CGFloat
         var fill: NSColor
-        var border: NSColor
+        /// The edge of a code span; a mention is its fill alone.
+        var border: NSColor?
     }
 
     /// How far a fill reaches past its letters into adjacent whitespace, scaled with the font so pills track zoom.
@@ -106,7 +107,7 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 let bleed = font.pointSize * 0.11
                 let foreground =
                     storage.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor
-                let border = (foreground ?? fill).withAlphaComponent(key == .mentionPill ? 0.26 : 0.11)
+                let border = key == .mentionPill ? nil : (foreground ?? fill).withAlphaComponent(0.11)
                 let text = storage.string as NSString
                 var glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
                 // One fill per line the pill spans, around its letters there as a selection encloses them, in either
@@ -172,10 +173,11 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             let path = NSBezierPath(roundedRect: rect, xRadius: pill.radius, yRadius: pill.radius)
             pill.fill.setFill()
             path.fill()
+            guard let border = pill.border else { continue }
             let edge = NSBezierPath(
                 roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, pill.radius - 0.5),
                 yRadius: max(0, pill.radius - 0.5))
-            pill.border.setStroke()
+            border.setStroke()
             edge.lineWidth = 1
             edge.stroke()
         }
