@@ -1393,10 +1393,15 @@ struct RootView: View {
                         onReply: { [session = matrix.notificationSessionID, timeline = matrix.timelineSelectionID] in
                             startReply($0, surface: .conversation, session: session, timeline: timeline)
                         }, onEdit: startEdit, onSave: toggleSave,
-                        onShowReply: { selectRoom(room.id, record: true, eventID: $0) }, onOpenProfile: openProfile,
+                        onShowReply: { quoted, reply in
+                            selectRoom(
+                                room.id, record: true, eventID: quoted, way: reply.map { .quote(in: $0) } ?? .other)
+                        },
+                        onBack: { selectRoom(room.id, record: true, eventID: $0.eventID, way: .back(to: $0)) },
+                        onOpenProfile: openProfile,
                         canPinMessages: canPin(room), onTogglePin: togglePin,
                         onReport: { [timeline = matrix.shownTimelineID] in matrix.record($0, timeline: timeline) },
-                        onJumpToLatest: { selectRoom(room.id) }, unreadAnchor: unreadAnchor,
+                        onJumpToLatest: { jumpToLatest(room.id) }, unreadAnchor: unreadAnchor,
                         editing: editTarget?.surface == .conversation, onForward: startForward,
                         onEditCaption: startCaption,
                         onOpenMedia: { [viewer] in viewer.open($0, surface: .conversation) },
@@ -1590,7 +1595,8 @@ struct RootView: View {
                 onReply: { [session = matrix.notificationSessionID, timeline = matrix.timelineSelectionID] in
                     startReply($0, surface: .thread(rootID: root.eventID), session: session, timeline: timeline)
                 }, onEdit: startEdit, onSave: toggleSave,
-                onShowReply: { selectRoom(room.id, record: true, eventID: $0) }, onOpenProfile: openProfile,
+                onShowReply: { quoted, _ in selectRoom(room.id, record: true, eventID: quoted) },
+                onOpenProfile: openProfile,
                 canPinMessages: canPin(room), onTogglePin: togglePin,
                 onReport: { [identity = matrix.threadReadIdentity] in matrix.record($0, thread: identity) },
                 readKey: matrix.threadReadIdentity, onForward: startForward, onEditCaption: startCaption,
@@ -2170,7 +2176,7 @@ struct RootView: View {
     }
     private func selectRoom(
         _ id: String, record: Bool, eventID: String? = nil, thread: ChatMessage? = nil,
-        threadRootHint: String? = nil, openedWith: Int? = nil,
+        threadRootHint: String? = nil, way: WayBack.Way = .other, openedWith: Int? = nil,
         keepPendingNotification: Bool = false, restoringReply: MessageReplyTarget? = nil
     ) {
         sidebarDrawer = false
@@ -2288,12 +2294,14 @@ struct RootView: View {
                         return
                     }
                 }
-                var replyRootID: String?
+                var replyRoot: ChatMessage?
                 if let resumeAnchor, eventID == nil {
                     if !shownRoom { await matrix.resumeRoom(id, at: resumeAnchor) }
                 } else if let destinationEventID {
-                    replyRootID = await matrix.jumpToMessage(
-                        roomID: id, eventID: destinationEventID, threadRootHint: threadRootHint)
+                    replyRoot = await matrix.jumpToMessage(
+                        roomID: id, eventID: destinationEventID, threadRootHint: threadRootHint, way: way,
+                        isAwaited: { navigationGeneration == generation },
+                        opened: { if navigationGeneration == generation { pendingRoomID = nil } })
                 } else if !shownRoom && (thread == nil || requiresRoomSelection) {
                     await matrix.selectRoom(id)
                 }
@@ -2310,22 +2318,6 @@ struct RootView: View {
                     }
                 }
                 // A jump to a thread reply opens its thread beside the conversation, as Slack does.
-                let resolvedRootID = replyRootID ?? threadRootHint
-                var replyRoot = resolvedRootID.flatMap { root in
-                    matrix.messages.first { !$0.isSystem && $0.eventID == root }
-                }
-                if replyRoot == nil, thread == nil, let rootID = resolvedRootID {
-                    replyRoot = try? await ThreadRootResolver.resolve(
-                        roomID: id, rootID: rootID, candidates: matrix.messages,
-                        load: { try await matrix.messagePreview(roomID: $0, eventID: $1) },
-                        validate: {
-                            guard navigationGeneration == generation, composerIdentity == identity,
-                                matrix.selectedRoomID == id
-                            else { throw CancellationError() }
-                        })
-                }
-                guard navigationGeneration == generation, composerIdentity == identity, matrix.selectedRoomID == id
-                else { return }
                 if let targetThread = thread ?? replyRoot ?? leftThread {
                     if !(shownThread && threadReadyID == targetThread.eventID) {
                         await loadThread(
@@ -2338,6 +2330,11 @@ struct RootView: View {
                 }
             }
         }
+    }
+    /// A live conversation scrolls to its newest message itself; what was still opening in it is dropped.
+    private func jumpToLatest(_ id: String) {
+        guard matrix.focusedEventID == nil else { return selectRoom(id) }
+        if matrix.leaveJump() { pendingRoomID = nil }
     }
     /// A thread in the conversation on screen opens beside it, which stays as it is; one elsewhere opens with its
     /// conversation.
@@ -3613,6 +3610,13 @@ private struct ReadTracking: View {
         let threadAck = matrix.threadAckToken
         Color.clear
             .onChange(of: context) { _, context in onReadContext(context) }
+            .onChange(of: ReadStatePolicy.isShown(context), initial: true) { matrix.readsConversation = $1 }
+            .onChange(of: ThreadReadPolicy.isShown(thread), initial: true) { matrix.readsThread = $1 }
+            .task(
+                id: ReadStatePolicy.opening(context, hold: inputs.readHold).map {
+                    ReconnectReadKey(target: $0.visit, reconnect: reconnect, ackToken: unreadAck)
+                }
+            ) { await readOpening() }
             .task(
                 id: ReadStatePolicy.opening(context, hold: inputs.readHold).map {
                     ReconnectReadKey(target: $0.visit, reconnect: reconnect, ackToken: unreadAck)

@@ -15,7 +15,8 @@ class ReadingPlaceTest {
         spec[section].asJsonArray.map { it.asJsonObject }.forEach { check(it["name"].asString, it) }
     private val JsonElement?.id get() = this?.takeUnless { it.isJsonNull }?.asString
     private val JsonElement.ids get() = asJsonArray.map { it.asString }
-    private val JsonObject.messages get() = (this["messages"] as JsonArray).map { ReadingPlace.Entry(it.asString.substringAfter(':'), ':' !in it.asString) }
+    private val JsonObject.messages get() = (this["messages"] as JsonArray).filterNot { it.asString.startsWith("unsent:") }
+        .map { ReadingPlace.Entry(it.asString.substringAfter(':'), ':' !in it.asString) }
 
     @Test fun `what a conversation opens with as seen matches every shared case`() = each("opens") { name, case ->
         assertEquals(name, case["seen"].id, ReadingPlace.opened(case.messages, case["line"].id))

@@ -173,16 +173,25 @@ struct MessageJump: Equatable {
     let eventID: String
     /// Set when the message is a thread reply: the conversation shows the root, the thread's pane the reply.
     var threadRootID: String? = nil
+    /// Its thread's root is at hand, so the thread opens at the reply. A jump that ends before that leaves the thread
+    /// as it was.
+    var opensThread = false
     /// The panes done with it, by thread, nil for the conversation's: each landed on it once, or a thread's pages
     /// didn't reach it. A pane done with it, however often built again, goes where its reader left it.
     var landed: Set<String?> = []
+    /// How the reader got to it, and the replies that leads back to, which go with whatever ends the jump.
+    var way = WayBack.Way.other
+    var back: [TimelineMemory.Anchor] = []
     let id = UUID()
+
+    /// Where on screen the way back returns its reply to.
+    var offset: CGFloat? { if case .back(let reply) = way { reply.offset } else { nil } }
 
     /// The message a pane scrolls to and highlights: the conversation's when `thread` is nil, else that thread's.
     func eventID(inThread thread: String?) -> String? {
         guard !landed.contains(thread) else { return nil }
         guard let thread else { return threadRootID ?? eventID }
-        return thread == threadRootID ? eventID : nil
+        return opensThread && thread == threadRootID ? eventID : nil
     }
 }
 

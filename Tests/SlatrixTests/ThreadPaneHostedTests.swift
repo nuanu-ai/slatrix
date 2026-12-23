@@ -168,6 +168,11 @@ struct ThreadPaneHostedTests {
     }
 
     private func openThreadMenu(for eventID: String, in harness: Harness) throws {
+        try choose("thread", for: eventID, in: harness)
+    }
+
+    /// Chooses a command from a message's menu.
+    private func choose(_ command: String, for eventID: String, in harness: Harness) throws {
         let cell = try #require(
             Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first { cell in
                 guard cell.window != nil, case .message(let entry) = cell.entry?.kind else { return false }
@@ -177,7 +182,7 @@ struct ThreadPaneHostedTests {
             NSEvent.mouseEvent(
                 with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
                 windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-        let item = try #require(cell.menu(for: event)?.items.first { $0.identifier?.rawValue == "thread" })
+        let item = try #require(cell.menu(for: event)?.items.first { $0.identifier?.rawValue == command })
         _ = item.target?.perform(item.action, with: item)
     }
 
@@ -305,6 +310,41 @@ struct ThreadPaneHostedTests {
         #expect(threadRows(harness)[rootID] != nil)
     }
 
+    // capability: conversation.new-below
+    @Test("Replies a thread gets only on Retry aren't new, though the reader is still at a root taller than the pane")
+    func retriedRepliesAreNotNew() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try Harness()
+        defer { harness.close() }
+        try #require(await harness.settled(on: 0))
+        let room = harness.rooms[0]
+        let root = FakeTimelineItem(
+            textEvent("$tall", body: (0..<120).map { "Line \($0)" }.joined(separator: "\n"), sender: "@bob:example.org")
+        )
+        try #require(room.timelines.all.first).emit([.append(values: [root])])
+        try #require(await eventually { harness.matrix.messages.last?.eventID == "$tall" })
+        harness.matrix.messages[harness.matrix.messages.count - 1].replyCount = 2
+        room.threadItems = []
+        await harness.idle()
+        try openThreadMenu(for: "$tall", in: harness)
+        try #require(await eventually { room.timelines.all.count == 2 && room.pageGate.isWaiting })
+        let thread = try #require(room.timelines.all.last)
+        thread.pageFailure = URLError(.notConnectedToInternet)
+        room.pageGate.release()
+        try #require(await eventually { !accessible("Retry", in: harness.hosting).isEmpty })
+        harness.matrix.readsThread = true
+        await harness.idle()
+        thread.olderPages = [
+            (0..<2).map { FakeTimelineItem(textEvent("$t-\($0)", body: "Reply \($0)", sender: "@bob:example.org")) }
+        ]
+        #expect(accessible("Retry", in: harness.hosting).contains { $0.accessibilityPerformPress?() == true })
+        try #require(await eventually { harness.matrix.threadMessages.count == 3 })
+        await harness.idle()
+        #expect(accessible("new message", in: harness.hosting).isEmpty)
+        #expect(threadRows(harness)["$tall"] != nil)
+    }
+
     @Test("Reopening a tall thread cold paginates to page 2 to restore a remembered reply beyond page 1")
     func coldThreadRestoresPageTwoRememberedPosition() async throws {
         let harness = try Harness()
@@ -369,5 +409,54 @@ struct ThreadPaneHostedTests {
         await harness.idle()
         #expect(prepared.paginations.all.count == 1)
         #expect(threadRows(harness)[rootID] != nil)
+    }
+
+    // capability: conversation.new-below
+    @Test("A thread's count of new replies outlives a profile opened over it, and goes when the thread closes")
+    func countOutlivesProfile() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try Harness()
+        defer { harness.close() }
+        try #require(await harness.settled(on: 0))
+        let room = harness.rooms[0]
+        let replies = (0..<62).map {
+            FakeTimelineItem(
+                textEvent("$t-\($0)", body: "Reply \($0)", sender: "@bob:example.org"), uniqueID: "t-\($0)")
+        }
+        room.threadItems = Array(replies.prefix(60))
+        room.threadStartReached = true
+        room.pageGate.release()
+        try openThreadMenu(for: "$s0-39", in: harness)
+        try #require(await eventually { threadRows(harness)["$t-59"] != nil })
+        // As in the active window.
+        harness.matrix.readsThread = true
+        await harness.idle()
+        let pane = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineScrollView }
+                .max { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })
+        pane.contentView.setBoundsOrigin(NSPoint(x: 0, y: pane.contentView.bounds.minY - 300))
+        pane.reflectScrolledClipView(pane.contentView)
+        room.threadItems = replies
+        try #require(room.timelines.all.last).emit([.append(values: Array(replies.suffix(2)))])
+        func counts() -> Bool { !accessible("2 new messages", in: harness.hosting).isEmpty }
+        func press(_ label: String) throws {
+            let button = try #require(
+                accessible(label, in: harness.hosting).first { $0.accessibilityRole?() == .button })
+            try #require(button.accessibilityPerformPress?() == true)
+        }
+        try #require(await eventually { counts() })
+        try choose("profile", for: try #require(threadRows(harness).keys.first { $0.hasPrefix("$t-") }), in: harness)
+        try #require(await eventually { !accessible("Close profile", in: harness.hosting).isEmpty })
+        #expect(await eventually { !counts() })
+        try press("Close profile")
+        #expect(await eventually { !threadRows(harness).isEmpty && counts() })
+        // Opened again, what it opens with counts as seen.
+        try press("Close thread")
+        try #require(await eventually { harness.matrix.threadOpening == nil })
+        try openThreadMenu(for: "$s0-39", in: harness)
+        try #require(await eventually { threadRows(harness).keys.contains { $0.hasPrefix("$t-") } })
+        await harness.idle()
+        #expect(!counts())
     }
 }
