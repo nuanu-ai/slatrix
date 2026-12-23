@@ -77,9 +77,9 @@ final class AgentSocket {
                     let delivery = AgentDelivery()
                     let work = Task { try await handler(args, delivery) }
                     // JSON may start with spaces, so each one only tells the client to wait on, and fails once it is
-                    // gone. Anything but a wait should fail after the client's 20 seconds of silence.
+                    // gone. Anything quick should fail after the client's 20 seconds of silence.
                     let pulse =
-                        args.first == "wait"
+                        ["wait", "upload", "download", "search"].contains(args.first)
                         ? Task {
                             while (try? await Task.sleep(for: .seconds(5))) != nil,
                                 Darwin.write(stream.fileDescriptor, " ", 1) == 1
@@ -132,7 +132,7 @@ final class AgentSocket {
         do {
             reply = try JSONDecoder().decode(Reply.self, from: read(fd, limit: responseLimit))
         } catch {
-            guard arguments.first == "send" else { throw error }
+            guard ["send", "upload"].contains(arguments.first) else { throw error }
             throw AgentCommand.unknownDelivery
         }
         switch reply {

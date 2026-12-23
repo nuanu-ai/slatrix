@@ -212,6 +212,30 @@ struct AgentRoomTests {
         #expect(room.sent.all.count == 1)
     }
 
+    // capability: agents.files
+    @Test("An upload answers with its own message, and one the server turns down is taken back")
+    func upload() async throws {
+        func send(_ outcome: EventSendState) async throws -> (id: String?, timeline: FileTimeline) {
+            let timeline = FileTimeline(outcome)
+            let id = try? await AgentRoom.upload(
+                URL(filePath: "/tmp/report.txt"),
+                as: .file(
+                    fileInfo: FileInfo(mimetype: "text/plain", size: 3, thumbnailInfo: nil, thumbnailSource: nil)),
+                caption: "**p95** for @alice:localhost", thread: "$root", to: FileRoom(timeline))
+            return (id, timeline)
+        }
+        let (id, timeline) = try await send(.sent(eventId: "$new"))
+        #expect(id == "$new" && timeline.aborted.all.isEmpty)
+        let sent = try #require(timeline.sent.all.first)
+        #expect(sent.formattedCaption?.body.contains("<strong>p95</strong>") == true)
+        #expect(sent.mentions?.userIds == ["@alice:localhost"])
+        #expect(sent.extraContentJson?.contains(#""event_id":"$root""#) == true)
+
+        let refused = try await send(
+            .sendingFailed(error: .genericApiError(msg: "media is too large to upload"), isRecoverable: false))
+        #expect(refused.id == nil && refused.timeline.aborted.all == [.transactionId(transactionId: "new")])
+    }
+
     // capability: agents.react
     @Test(
         "A reaction is an emoji or Slack's name for one, on a message of the channel",
@@ -415,5 +439,65 @@ struct AgentRoomTests {
         #expect(all.map(\.type) == ["m.emote", "m.text", "m.notice", "m.image", "m.text"])
         #expect(all.map(\.thread) == ["$root", nil, nil, nil, nil])
         #expect(all.first?.time == "1970-01-01T00:00:01Z")
+    }
+}
+
+/// Opens `timeline`, whatever is asked for.
+private final class FileRoom: Room, @unchecked Sendable {
+    private let timeline: FileTimeline
+    init(_ timeline: FileTimeline) {
+        self.timeline = timeline
+        super.init(noHandle: .init())
+    }
+    required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+    override func id() -> String { "!dev:example.org" }
+    override func timelineWithConfiguration(configuration: TimelineConfiguration) async throws -> Timeline { timeline }
+    override func loadOrFetchEvent(eventId: String) async throws -> TimelineEvent {
+        FakeThreadReply(eventID: eventId, root: nil)
+    }
+}
+
+/// Holds an older file of the same name, and queues another as the SDK does: an echo first, then its `outcome`.
+private final class FileTimeline: Timeline, @unchecked Sendable {
+    let sent = Recorder<UploadParameters>()
+    let aborted = Recorder<EventOrTransactionId>()
+    private let outcome: EventSendState
+    private let listeners = Recorder<TimelineListener>()
+    init(_ outcome: EventSendState) {
+        self.outcome = outcome
+        super.init(noHandle: .init())
+    }
+    required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+
+    private func file(_ id: EventOrTransactionId, _ state: EventSendState?) throws -> TimelineItem {
+        var event = fileEvent("$old", source: try encryptedSource())
+        event.eventOrTransactionId = id
+        event.isRemote = state == nil
+        event.localSendState = state
+        return FakeTimelineItem(event, uniqueID: "\(id)")
+    }
+    override func addListener(listener: TimelineListener) async -> TaskHandle {
+        listeners.append(listener)
+        if let old = try? file(.eventId(eventId: "$old"), nil) { listener.onUpdate(diff: [.reset(values: [old])]) }
+        return FakeCancellableHandle(noHandle: .init())
+    }
+    override func sendAttachment(params: UploadParameters, attachment: AttachmentKind) throws
+        -> SendAttachmentJoinHandle
+    {
+        sent.append(params)
+        let id = EventOrTransactionId.transactionId(transactionId: "new")
+        let (echo, done) = (try file(id, .notSentYet(progress: nil)), try file(id, outcome))
+        for listener in listeners.all {
+            listener.onUpdate(diff: [.pushBack(value: echo)])
+            listener.onUpdate(diff: [.set(index: 1, value: done)])
+        }
+        return Queued(noHandle: .init())
+    }
+    override func abortSend(itemId: EventOrTransactionId, target: SendTarget) async throws -> Bool {
+        aborted.append(itemId)
+        return true
+    }
+    private final class Queued: SendAttachmentJoinHandle, @unchecked Sendable {
+        override func join() async throws {}
     }
 }

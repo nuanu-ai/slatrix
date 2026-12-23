@@ -9,6 +9,7 @@ struct AgentMessage: Codable, Sendable {
     /// The Matrix message type, such as `m.image`, or `m.room.encrypted` when this account can't read the message.
     let type: String
     let body: String
+    var file: File?
     /// The message that started the thread this one is in.
     var thread: String?
     /// Where the message is, when more than one channel was asked about.
@@ -22,7 +23,14 @@ struct AgentMessage: Codable, Sendable {
         time = message.timestamp.formatted(.iso8601)
         type = message.kind
         body = message.body
+        file = message.attachment.map { File(name: $0.name, type: $0.mimeType, size: $0.size) }
         thread = message.threadRootID
+    }
+
+    struct File: Codable, Equatable, Sendable {
+        let name: String
+        let type: String?
+        let size: UInt64?
     }
 }
 
@@ -233,6 +241,92 @@ enum AgentRoom {
             ["m.relates_to": ["rel_type": "m.annotation", "event_id": id, "key": key]], as: "m.reaction", to: room)
     }
 
+    /// Sends a file with a caption in Markdown, and returns once the server has it.
+    static func upload(
+        _ file: URL, as kind: AttachmentKind, caption: String?, thread: String?, to room: Room,
+        validate: @MainActor () throws -> Void = {}
+    ) async throws -> String {
+        let root = if let thread { try await threadRoot(thread, in: room) } else { String?.none }
+        var parameters = try MatrixMapping.uploadParameters(
+            url: file, captionDraft: nil, replyToID: nil, threadRootID: root, mentions: nil)
+        if let caption {
+            let message = AgentMarkdown(caption)
+            parameters.caption = caption
+            parameters.formattedCaption = message.html.map { FormattedBody(format: .html, body: $0) }
+            parameters.mentions = Mentions(userIds: message.mentions, room: false)
+        }
+        let timeline = try await open(room)
+        let (changes, changed) = AsyncStream.makeStream(of: Void.self)
+        let collector = TimelineCollector { changed.yield() }
+        let handle = await timeline.addListener(listener: collector)
+        defer { handle.cancel() }
+        let known = Set(collector.items.map { $0.uniqueId().id })
+        try await validate()
+        try await timeline.sendAttachment(params: parameters, attachment: kind).join()
+        // The queue doesn't say which event it made, so this is the new one of ours with the file's name.
+        for await _ in changes {
+            for item in collector.items where !known.contains(item.uniqueId().id) {
+                guard let event = item.asEvent(), event.isOwn,
+                    MatrixMapping.message(event, roomID: room.id(), ownUserID: nil)?.attachment?.name
+                        == file.lastPathComponent
+                else { continue }
+                if case .eventId(let id) = event.eventOrTransactionId { return id }
+                if case .sent(let id) = event.localSendState { return id }
+                if let failure = MessageSendFailure.failure(event.localSendState) {
+                    // Left there, it would go out later or hold up everything after it.
+                    _ = try? await timeline.abortSend(itemId: event.eventOrTransactionId, target: .event)
+                    throw failure.kind == .recoverable
+                        ? AgentCommand.unknownDelivery
+                        : MatrixServiceError.request("Not sent. The server didn’t take the file. It may be too big.")
+                }
+            }
+        }
+        throw CancellationError()
+    }
+
+    struct Attachment {
+        let name: String
+        let type: String?
+        let source: MediaSource
+    }
+
+    static func attachment(of id: String, in room: Room) async throws -> Attachment {
+        guard let event = try? await room.loadOrFetchEvent(eventId: id) else {
+            throw MatrixServiceError.request("Couldn’t find that message in this channel.")
+        }
+        if case .messageLike(.roomMessage(let message, _)) = try event.content() {
+            switch message {
+            case .file(let file): return Attachment(name: file.filename, type: file.info?.mimetype, source: file.source)
+            case .image(let file):
+                return Attachment(name: file.filename, type: file.info?.mimetype, source: file.source)
+            case .video(let file):
+                return Attachment(name: file.filename, type: file.info?.mimetype, source: file.source)
+            case .audio(let file):
+                return Attachment(name: file.filename, type: file.info?.mimetype, source: file.source)
+            default: break
+            }
+        }
+        throw MatrixServiceError.request("That message has no file.")
+    }
+
+    /// The best matches among the messages of these channels.
+    static func search(
+        _ query: String, in rooms: Set<String>, limit: Int, with service: SearchService
+    ) async throws -> [ChatMessage] {
+        try await service.setQuery(query: query)
+        while true {
+            // A new listener gets all that was found so far at once.
+            let found = SearchCollector()
+            await service.subscribeToResults(listener: found).cancel()
+            let hits = MatrixMapping.searchMessages(found.results, roomID: nil).filter { rooms.contains($0.roomID) }
+            if hits.count >= limit || service.paginationState() == .idle(endReached: true) {
+                return Array(hits.prefix(limit))
+            }
+            try Task.checkCancellation()
+            try await service.paginate()
+        }
+    }
+
     /// Who is in the channel, by name.
     static func members(of room: Room) async throws -> [ChatUser] {
         let iterator = try await room.members()
@@ -324,16 +418,25 @@ extension ChatMessage {
 
 private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private let lock = NSLock()
-    private var items: [TimelineItem] = []
+    private var stored: [TimelineItem] = []
     private let changed: @Sendable () -> Void
     init(_ changed: @escaping @Sendable () -> Void = {}) { self.changed = changed }
+    var items: [TimelineItem] { lock.withLock { stored } }
     /// What reached the server, oldest first.
-    var events: [EventTimelineItem] {
-        lock.withLock { items }.compactMap { $0.asEvent() }.filter(\.isRemote)
-    }
+    var events: [EventTimelineItem] { items.compactMap { $0.asEvent() }.filter(\.isRemote) }
 
     func onUpdate(diff: [TimelineDiff]) {
-        _ = lock.withLock { items.apply(diff.map(\.change)) }
+        _ = lock.withLock { stored.apply(diff.map(\.change)) }
         changed()
+    }
+}
+
+private final class SearchCollector: SearchServiceResultsListener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [SearchServiceResult] = []
+    var results: [SearchServiceResult] { lock.withLock { stored } }
+
+    func onUpdate(updates: [SearchServiceResultsUpdate]) {
+        _ = lock.withLock { stored.apply(updates.map(\.change)) }
     }
 }

@@ -453,6 +453,52 @@ import Observation
                 else { throw changed }
             }
             return try json(["reactedTo": message])
+        case .upload(let name, let target, let path, let thread, let caption):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            let id = try destination(service, target, write: true).id
+            let file = URL(filePath: path)
+            let (kind, poster) = try await service.attachment(at: file)
+            defer { if let poster { try? FileManager.default.removeItem(at: poster) } }
+            let event = try await AgentRoom.upload(
+                file, as: kind, caption: caption, thread: thread, to: service.agentRoom(id)
+            ) {
+                guard service.notificationSessionID == session, try destination(service, id, write: true).id == id
+                else { throw changed }
+            }
+            return try json(["eventID": event])
+        case .download(let name, let target, let message, let folder):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            let id = try destination(service, target, write: false).id
+            let file = try await AgentRoom.attachment(of: message, in: service.agentRoom(id))
+            guard service.notificationSessionID == session, try destination(service, id, write: false).id == id
+            else { throw changed }
+            return try json(["path": await service.agentDownload(file, to: URL(filePath: folder)).path])
+        case .search(let name, let text, let targets, let limit):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            let chosen = Set(try targets.map { try destination(service, $0, write: false).id })
+            guard let query = MessageSearchQuery(text).sdkQuery() else { return "[]" }
+            let search = try await service.agentSearch()
+            func allowed() throws -> [String: ChatRoom] {
+                guard service.notificationSessionID == session else { throw changed }
+                let access = access(for: service)
+                let rooms = service.rooms.filter {
+                    access.enabled && access.permission(for: $0) != .off && (chosen.isEmpty || chosen.contains($0.id))
+                }
+                return Dictionary(rooms.map { ($0.id, $0) }) { first, _ in first }
+            }
+            let found = try await AgentRoom.search(query, in: Set(allowed().keys), limit: limit, with: search)
+            let rooms = try allowed()
+            return try json(
+                found.compactMap { hit in
+                    rooms[hit.roomID].map { room in
+                        var message = AgentMessage(hit)
+                        (message.channel, message.channelName) = (room.id, room.name)
+                        return message
+                    }
+                })
         case .read(let name, let target, let thread, let after, let limit):
             let service = try account(name)
             let session = service.notificationSessionID

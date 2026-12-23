@@ -57,6 +57,52 @@ struct AgentCommandTests {
         #expect(try AgentCommand.reading(.nullDevice, for: ["read", "-"]) == ["read", "-"])
     }
 
+    // capability: agents.files
+    @Test("Files go through a private folder that is gone after, and a download never replaces anything")
+    func files() throws {
+        let scratch = try TemporaryDirectory()
+        let (report, link) = (scratch.path("report.txt"), scratch.path("latest.txt"))
+        try Data("p95".utf8).write(to: report)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: report)
+        var folder: URL?
+        _ = try AgentCommand.run(["upload", "--as", "bot", "#dev", link.path, "--caption", "--now"]) { args in
+            let copy = URL(filePath: args[4])
+            folder = copy.deletingLastPathComponent()
+            #expect(copy.lastPathComponent == "latest.txt" && copy != link)
+            #expect(try String(contentsOf: copy, encoding: .utf8) == "p95")
+            #expect(Array(args[5...]) == ["--caption", "--now"])
+            return ""
+        }
+        #expect(try !FileManager.default.fileExists(atPath: #require(folder).path))
+        #expect(throws: (any Error).self) {
+            try AgentCommand.run(["upload", "--as", "bot", "#dev", scratch.url.path]) { _ in "" }
+        }
+
+        let saved = scratch.path("saved.txt")
+        let download = ["download", "--as", "bot", "#dev", "$file", saved.path]
+        func app(_ args: [String]) throws -> String {
+            let file = URL(filePath: args[5]).appendingPathComponent("theirs.txt")
+            try Data("new".utf8).write(to: file)
+            return String(decoding: try JSONEncoder().encode(["path": file.path]), as: UTF8.self)
+        }
+        _ = try AgentCommand.run(download, send: app)
+        #expect(try String(contentsOf: saved, encoding: .utf8) == "new")
+        try Data("mine".utf8).write(to: saved)
+        #expect(throws: (any Error).self) { try AgentCommand.run(download, send: app) }
+        #expect(try String(contentsOf: saved, encoding: .utf8) == "mine")
+    }
+
+    // capability: agents.search
+    @Test("Search takes its words as one argument, then channels")
+    func search() throws {
+        let search = ["search", "--as", "bot", "--limit launch"]
+        #expect(try AgentCommand(search) == .search("bot", "--limit launch", [], limit: 20))
+        #expect(
+            try AgentCommand(search + ["#dev", "ops", "--limit", "3"])
+                == .search("bot", "--limit launch", ["#dev", "ops"], limit: 3))
+        #expect(throws: (any Error).self) { try AgentCommand(search + ["--limit", "0"]) }
+    }
+
     // capability: agents.wait
     @Test("Waiting takes any number of channels, and a message to go on from only in one")
     func wait() throws {

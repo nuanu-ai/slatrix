@@ -9,6 +9,11 @@ enum AgentCommand: Equatable {
     case send(String, String, thread: String?, notice: Bool, String)
     case members(String, String)
     case react(String, String, String, String)
+    case upload(String, String, path: String, thread: String?, caption: String?)
+    /// Into a folder, under the file's own name.
+    case download(String, String, String, folder: String)
+    /// No channels means all the account may read.
+    case search(String, String, [String], limit: Int)
 
     static let unknownDelivery = MatrixServiceError.request("Delivery unknown. Check the channel before sending again.")
 
@@ -20,6 +25,9 @@ enum AgentCommand: Equatable {
         \(command) read --as NAME CHANNEL [--thread ID] [--after ID] [--limit 1…100]
         \(command) wait --as NAME [CHANNEL…] [--thread ID] [--after ID] [--mentions] [--timeout 1…3600]
         \(command) send --as NAME CHANNEL [--thread ID] [--notice] TEXT
+        \(command) upload --as NAME CHANNEL FILE [--thread ID] [--caption TEXT]
+        \(command) download --as NAME CHANNEL ID NEWFILE
+        \(command) search --as NAME WORDS [CHANNEL…] [--limit 1…100]
         \(command) react --as NAME CHANNEL ID EMOJI
         \(command) members --as NAME CHANNEL
 
@@ -32,6 +40,8 @@ enum AgentCommand: Equatable {
         TEXT is one argument of Markdown, or - to read it from standard input. To mention someone, write @user:server or
         [Name](https://matrix.to/#/@user:server), with the id members shows. --notice is for a status that notifies nobody.
         To reply in a thread, pass a message’s thread, or its id to start one.
+        download saves the file of the message ID as NEWFILE, which must not exist yet.
+        search finds the 20 best matches with all the WORDS, one argument, in the CHANNELs or in all of yours.
         """
     }
 
@@ -71,6 +81,41 @@ enum AgentCommand: Equatable {
         return args.dropLast() + [text.trimmingCharacters(in: .newlines)]
     }
 
+    /// Runs a command through `send`. Its files travel through a temporary folder: macOS would ask the person before
+    /// letting the app into the one an agent works in.
+    static func run(_ args: [String], send: ([String]) throws -> String) throws -> String {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("slatrix-" + UUID().uuidString)
+        defer { try? files.removeItem(at: folder) }
+        func makeFolder() throws {
+            try files.createDirectory(
+                at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+        var args = args
+        switch try AgentCommand(args) {
+        case .upload(_, _, let path, _, _):
+            let file = URL(filePath: path)
+            let original = file.resolvingSymlinksInPath()
+            guard (try? original.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
+                throw MatrixServiceError.request("There is no file “\(path)”.")
+            }
+            let copy = folder.appendingPathComponent(file.lastPathComponent)
+            try makeFolder()
+            try files.copyItem(at: original, to: copy)
+            args[4] = copy.path
+            return try send(args)
+        case .download(_, _, _, let path):
+            try makeFolder()
+            args[5] = folder.path
+            let reply = try JSONDecoder().decode([String: String].self, from: Data(try send(args).utf8))
+            let target = URL(filePath: path)
+            // Fails when there is something already.
+            try files.moveItem(at: URL(filePath: reply["path"] ?? ""), to: target)
+            return target.path
+        default: return try send(args)
+        }
+    }
+
     init(_ args: [String]) throws {
         if args == ["identities"] {
             self = .identities
@@ -83,6 +128,18 @@ enum AgentCommand: Equatable {
         case ("rooms", 3): self = .rooms(name)
         case ("members", 4): self = .members(name, args[3])
         case ("react", 6) where args[4].hasPrefix("$"): self = .react(name, args[3], args[4], args[5])
+        case ("upload", 5...):
+            guard let options = Self.options(args[5...], taking: ["--thread", "--caption"]) else { throw invalid }
+            self = .upload(
+                name, args[3], path: args[4], thread: options["--thread"], caption: options["--caption"])
+        case ("download", 6) where args[4].hasPrefix("$"):
+            self = .download(name, args[3], args[4], folder: args[5])
+        case ("search", 4...):
+            let channels = Array(args[4...].prefix { !$0.hasPrefix("--") })
+            guard let options = Self.options(args[(4 + channels.count)...], taking: ["--limit"]),
+                let limit = Int(options["--limit"] ?? "20"), (1...100).contains(limit)
+            else { throw invalid }
+            self = .search(name, args[3], channels, limit: limit)
         case ("read", 4...):
             guard let options = Self.options(args[4...], taking: ["--limit", "--thread", "--after"]),
                 let limit = Int(options["--limit"] ?? "20"), (1...100).contains(limit)

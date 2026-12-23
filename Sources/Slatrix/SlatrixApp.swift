@@ -35,7 +35,7 @@ import SwiftUI
         do {
             let arguments = try AgentCommand.reading(.standardInput, for: arguments)
             guard (try? AgentCommand(arguments)) != nil else { fail(AgentCommand.usage(command)) }
-            print(try AgentSocket.request(arguments, url: socketURL))
+            print(try AgentCommand.run(arguments) { try AgentSocket.request($0, url: socketURL) })
         } catch { fail(error.localizedDescription) }
     }
 

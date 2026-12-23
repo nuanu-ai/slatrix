@@ -163,6 +163,72 @@ struct AccountTests {
         #expect(room.raw.all.count == 1)
     }
 
+    // capability: agents.files
+    @Test("An agent saves the file of a message it can read, and sends one only where it may")
+    func files() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let source = try encryptedSource()
+        let room = FakeOpenRoom(
+            "!dev:example.org",
+            cached: [FakeTimelineItem(fileEvent("$file", source: source, filename: "../report.txt"))])
+        room.eventTimestamps = ["$text": 1_000]
+        room.eventFiles = [
+            "$file": FileMessageContent(
+                filename: "../report.txt", caption: nil, formattedCaption: nil, source: source, info: nil)
+        ]
+        let client = FakeClient(rooms: [room])
+        client.file = Data("p95".utf8)
+        var access = AgentAccess(enabled: true, permissions: [room.id(): .read])
+        let bot = try accounts.signIn("@bot:example.org", client: client, in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: room.id(), name: "dev")]
+
+        let listed = try JSONDecoder().decode(
+            [AgentMessage].self, from: Data(try await accounts.execute(["read", "--as", "bot", "dev"]).utf8))
+        #expect(listed.first?.file?.name == "../report.txt")
+
+        let folder = scratch.path("folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let download = ["download", "--as", "bot", "dev", "$file", folder.path]
+        _ = try await accounts.execute(download)
+        #expect(try String(contentsOf: folder.appendingPathComponent("report.txt"), encoding: .utf8) == "p95")
+        await #expect(throws: (any Error).self) {
+            try await accounts.execute(["download", "--as", "bot", "dev", "$text", folder.path])
+        }
+
+        let mine = scratch.path("mine.txt")
+        try Data("mine".utf8).write(to: mine)
+        let refusal = await #expect(throws: MatrixServiceError.self) {
+            try await accounts.execute(["upload", "--as", "bot", "dev", mine.path])
+        }
+        #expect(refusal?.localizedDescription.contains("read") == true)
+
+        access.permissions[room.id()] = .off
+        try accounts.save(access, for: bot)
+        await #expect(throws: (any Error).self) { try await accounts.execute(download) }
+    }
+
+    // capability: agents.search
+    @Test("An agent finds messages only in channels open to it")
+    func search() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let rooms = ["!dev:example.org", "!ops:example.org"].map { FakeOpenRoom($0, cached: []) }
+        let client = SearchClient(rooms: rooms)
+        client.hits = [("!ops:example.org", "secret launch"), ("!dev:example.org", "launch")]
+        let access = AgentAccess(enabled: true, permissions: ["!dev:example.org": .read])
+        let bot = try accounts.signIn("@bot:example.org", client: client, in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: "!dev:example.org", name: "dev"), ChatRoom(id: "!ops:example.org", name: "ops")]
+        func found(_ channels: String...) async throws -> [AgentMessage] {
+            try JSONDecoder().decode(
+                [AgentMessage].self,
+                from: Data(try await accounts.execute(["search", "--as", "bot", "launch"] + channels).utf8))
+        }
+        let hits = try await found()
+        #expect(hits.map(\.body) == ["launch"] && hits.first?.channelName == "dev")
+        await #expect(throws: (any Error).self) { try await found("ops") }
+    }
+
     /// Runs a wait as its client does, hearing the answer unless it is gone by then.
     private func hear(
         _ accounts: Accounts, _ args: [String], isGone: Bool = false
@@ -487,4 +553,48 @@ private final class InvitingRoom: Room, @unchecked Sendable {
 
 private final class InvitingPowers: RoomPowerLevels, @unchecked Sendable {
     override func canOwnUserInvite() -> Bool { true }
+}
+
+/// Finds `hits` for any query, with nothing left to index.
+private final class SearchClient: Client, @unchecked Sendable {
+    private let list: [Room]
+    var hits: [(room: String, body: String)] = []
+    init(rooms: [Room]) {
+        list = rooms
+        super.init(noHandle: .init())
+    }
+    required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+    override func rooms() -> [Room] { list }
+    override func getRoom(roomId: String) throws -> Room? { list.first { $0.id() == roomId } }
+    override func runSearchBackfill(strategy: SearchBackfillStrategy) -> TaskHandle { Indexed(noHandle: .init()) }
+    override func searchService() -> SearchService { Service(hits) }
+
+    private final class Indexed: TaskHandle, @unchecked Sendable {
+        override func isFinished() -> Bool { true }
+        override func cancel() {}
+    }
+    private final class Service: SearchService, @unchecked Sendable {
+        private let hits: [(room: String, body: String)]
+        init(_ hits: [(room: String, body: String)]) {
+            self.hits = hits
+            super.init(noHandle: .init())
+        }
+        required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+        override func setQuery(query: String) async throws {}
+        override func paginationState() -> SearchServicePaginationState { .idle(endReached: true) }
+        override func subscribeToResults(listener: SearchServiceResultsListener) async -> TaskHandle {
+            listener.onUpdate(updates: [
+                .reset(
+                    values: hits.map {
+                        let event = textEvent("$" + $0.body, body: $0.body)
+                        return .message(
+                            roomId: $0.room,
+                            result: MessageSearchResult(
+                                eventId: "$" + $0.body, sender: event.sender, senderProfile: event.senderProfile,
+                                content: event.content, timestamp: event.timestamp))
+                    })
+            ])
+            return FakeCancellableHandle(noHandle: .init())
+        }
+    }
 }
