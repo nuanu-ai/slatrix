@@ -277,6 +277,11 @@ private struct InlineMedia: View {
                 Button(action: click) {
                     shape.fill(isSticker ? .clear : colors.sunken)
                         .overlay {
+                            if animation == nil, shown == nil, isVideo || !loadFailed {
+                                PictureBlur(hash: attachment.blurhash)
+                            }
+                        }
+                        .overlay {
                             if let animation {
                                 MediaImage(animation: animation)
                             } else if let shown {
@@ -929,6 +934,27 @@ final class InlinePlayerView: AVPlayerView {
 
 /// A still or a GIF that fills the box it is given at its own aspect. A GIF plays only while it is in a window, so a
 /// row scrolled away or reused stops it.
+/// A picture's blurred colors, filling its box until the picture has faded in over them.
+struct PictureBlur: View {
+    private static let decoded = NSCache<NSString, CGImage>()
+    let hash: String?
+
+    var body: some View {
+        if let image {
+            Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(Motion.uncovered)))
+        }
+    }
+
+    private var image: CGImage? {
+        guard let hash else { return nil }
+        if let image = Self.decoded.object(forKey: hash as NSString) { return image }
+        guard let image = BlurHash.image(hash) else { return nil }
+        Self.decoded.setObject(image, forKey: hash as NSString)
+        return image
+    }
+}
+
 struct MediaImage: NSViewRepresentable {
     var still: CGImage?
     var animation: NSImage?
