@@ -116,6 +116,6 @@ enum TimelineLayout {
 extension ChatMessage {
     /// Whether it is nothing but a picture, for the pictures sent with it to join.
     fileprivate var standsInGrid: Bool {
-        kind == "m.image" && attachment != nil && !isRedacted && !showsMessageBody && replyToID == nil
+        kind == "m.image" && attachment?.animated == false && !isRedacted && !showsMessageBody && replyToID == nil
     }
 }

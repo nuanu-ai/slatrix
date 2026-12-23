@@ -19,7 +19,7 @@ fun photoGrids(rows: List<ConversationRow>, restarts: (ConversationMessage) -> B
 }
 
 private val ConversationMessage.standsInGrid get() = kind == MessageKind.Attachment && attachment?.kind == MessageAttachment.Kind.Image &&
-    !attachment.isSticker && caption == null && replyTo == null && sendState != MessageSendState.Failed
+    !attachment.isSticker && !attachment.animated && caption == null && replyTo == null && sendState != MessageSendState.Failed
 
 /** A run of [photos] in the list as one row, under its first photo's ID, so one that joins later leaves the row in place. */
 data class PhotoRun(val photos: List<ConversationMessage>) : ConversationRow {

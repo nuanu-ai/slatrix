@@ -392,7 +392,7 @@ struct TimelineTable: NSViewRepresentable {
         }
         configuration.scroller.anchor = { [weak self] in self?.screenAnchor() }
         configuration.scroller.place = { [weak self] id in
-            guard let self, let row = rows.last(where: { $0.sentEventIDs.contains(id) }), let frame = frame(row.id)
+            guard let self, let shown = self.id(showing: id), savedEventID(shown) == id, let frame = frame(shown)
             else { return nil }
             return TimelineMemory.Anchor(eventID: id, offset: frame.top - viewport.top)
         }
@@ -697,6 +697,11 @@ struct TimelineTable: NSViewRepresentable {
             isThread: configuration?.context.isThread == true)
     }
 
+    private static func textWidth(rowWidth: CGFloat, _ m: Metrics, compact: Bool, isThread: Bool) -> CGFloat {
+        let beside = compact ? m(52) + m.sp8 : m.conversationText(thread: isThread)
+        return max(m(120), rowWidth - 2 * m.conversationInset(thread: isThread) - beside)
+    }
+
     static func estimateHeight(
         for entry: TimelineEntry, rowWidth: CGFloat, metrics m: Metrics, compact: Bool, isThread: Bool
     ) -> CGFloat {
@@ -708,9 +713,7 @@ struct TimelineTable: NSViewRepresentable {
         case .system: return compact ? m(22) : m(28)
         case .message(let row):
             let line = m.lineHeight(.reading)
-            let inset = m.conversationInset(thread: isThread)
-            let chrome: CGFloat = compact ? m(52) + m.sp8 : m.avatar + m.sp12
-            let textWidth = max(m(120), rowWidth - 2 * inset - chrome)
+            let textWidth = textWidth(rowWidth: rowWidth, m, compact: compact, isThread: isThread)
             let perLine = max(20, textWidth / (m.size(.reading) * 0.5))
             // Characters counted as UTF-8 lead bytes: a whole room is estimated at once, and grapheme breaking costs
             // more than this guess is worth. In compact mode the sender name flows inline on the first line.
@@ -911,7 +914,8 @@ struct TimelineTable: NSViewRepresentable {
 
     private func report(_ inView: [Int]) -> PaneReport {
         PaneReport(
-            newestInView: inView.last { rows[$0].messageEventID != nil }.flatMap { rows[$0].messageEventID },
+            newestInView: inView.reversed().lazy.filter { self.rows[$0].messageEventID != nil }
+                .compactMap { self.seen(self.rows[$0].anchorEventIDs, inRow: $0).last }.first,
             laidOut: rows.last { $0.messageEventID != nil }?.messageEventID)
     }
 
@@ -941,8 +945,9 @@ struct TimelineTable: NSViewRepresentable {
         }
         placeIsStale = false
         if configuration.isRead, let first = inView.first, let last = inView.last {
-            place?.show(
-                readings.starts[first]...(readings.starts[last + 1] - 1), atEnd: viewport.isAtBottom, of: messages)
+            let from = readings.starts[first] + seen(inRow: first).lowerBound
+            let to = readings.starts[last] + seen(inRow: last).upperBound - 1
+            if from <= to { place?.show(from...to, atEnd: viewport.isAtBottom, of: messages) }
         }
         if let key = configuration.memoryKey { matrix?.saw(place?.seen, in: key) }
     }
@@ -955,9 +960,10 @@ struct TimelineTable: NSViewRepresentable {
         // The service hears that this jump landed after this.
         let landing = jump.id == landedJump && !jump.landed.contains(nil)
         let back = landing ? WayBack.opened(jump.way, jump.back) : jump.back
-        let shown = Set(inView.flatMap { rows[$0].anchorEventIDs })
+        let shown = Set(inView.flatMap { seen(rows[$0].anchorEventIDs, inRow: $0) })
         let newest =
-            configuration.live && rows.last { $0.anchorEventID != nil }?.anchorEventID.map(shown.contains) == true
+            configuration.live
+            && rows.last { $0.anchorEventID != nil }?.anchorEventIDs.last.map(shown.contains) == true
         guard WayBack.showed(back, onScreen: shown, newest: newest) != back else { return }
         // SwiftUI state; never changed from inside its own update or layout.
         DispatchQueue.main.async { matrix.showed(shown, newest: newest, since: jump.id) }
@@ -999,10 +1005,62 @@ struct TimelineTable: NSViewRepresentable {
         table.convert(floatingDay.frame, from: scrollView).minY - scrollView.contentView.bounds.minY
     }
 
+    /// Where a row is, or for a picture that joined a grid, its line of pictures there.
     private func frame(_ id: String) -> Policy.RowFrame? {
         guard let row = index[id] else { return nil }
-        let rect = table.rect(ofRow: row)
+        let rect =
+            if rows[row].id != id, case .message(let entry) = rows[row].kind,
+                let place = entry.joined.firstIndex(where: { $0.message.id == id })
+            {
+                line(place + 1, inRow: row)
+            } else { table.rect(ofRow: row) }
         return Policy.RowFrame(id: id, top: rect.minY, height: rect.height)
+    }
+
+    /// The line of a grid that holds its picture at `place`; the whole of any other row.
+    private func line(_ place: Int, inRow row: Int) -> NSRect {
+        let rect = table.rect(ofRow: row)
+        guard case .message(let entry) = rows[row].kind, !entry.joined.isEmpty,
+            let context = configuration?.context, !entry.all.allSatisfy(\.mediaCollapsed)
+        else { return rect }
+        let m = context.metrics
+        let grid = PhotoGridLayout(m)
+        let across = Self.textWidth(rowWidth: rowWidth, m, compact: false, isThread: context.isThread)
+        let line = grid.line(of: place, across: across)
+        // The grid ends its row.
+        let top =
+            rect.maxY - MessageRow.bottomInset(m) - grid.size(of: entry.joined.count + 1, across: across).height
+        return NSRect(x: rect.minX, y: top + line.top, width: rect.width, height: line.height)
+    }
+
+    /// The places of the pictures of a grid that are on screen, for a row that is; everything in any other.
+    private func seen(inRow row: Int) -> Range<Int> {
+        guard case .message(let entry) = rows[row].kind, !entry.joined.isEmpty else { return 0..<1 }
+        let visible = visible
+        let count = entry.joined.count + 1
+        let first = (0..<count).first { line($0, inRow: row).maxY > visible.minY } ?? count
+        return first..<((first..<count).last { line($0, inRow: row).minY < visible.maxY }.map { $0 + 1 } ?? first)
+    }
+
+    private func seen(_ ids: [String], inRow row: Int) -> ArraySlice<String> {
+        let places = seen(inRow: row)
+        return ids.dropFirst(places.lowerBound).prefix(places.count)
+    }
+
+    /// The row that shows an event, or the picture of a grid that is it.
+    private func id(showing eventID: String) -> String? {
+        guard let row = rows.first(where: { $0.shows(eventID) }) else { return nil }
+        guard case .message(let entry) = row.kind else { return row.id }
+        return entry.joined.first { $0.message.eventID == eventID }?.message.id ?? row.id
+    }
+
+    /// `persistentAnchorEventID` of a row, or of a picture that joined a grid.
+    private func savedEventID(_ id: String) -> String? {
+        guard let row = index[id] else { return nil }
+        guard rows[row].id != id, case .message(let entry) = rows[row].kind else {
+            return rows[row].persistentAnchorEventID
+        }
+        return entry.joined.first { $0.message.id == id && $0.message.sendState == "sent" }?.message.eventID
     }
 
     /// The rows on screen that hold the view still: the first message, which unlike a day divider never moves among
@@ -1044,7 +1102,21 @@ struct TimelineTable: NSViewRepresentable {
     ) -> Policy.Position {
         Policy.position(
             of: viewport, live: live ?? configuration?.live ?? true,
-            visibleRows: visibleRows(excluding: excluded).prefix(standIns ? .max : 1).compactMap { frame(rows[$0].id) })
+            visibleRows: visibleRows(excluding: excluded).prefix(standIns ? .max : 1).flatMap(frames(ofRow:)))
+    }
+
+    /// A row, then a picture of each further line of its grid that is on screen, to stand in for it when earlier
+    /// pictures join the grid at its start.
+    private func frames(ofRow row: Int) -> [Policy.RowFrame] {
+        var ids = [rows[row].id]
+        if case .message(let entry) = rows[row].kind, !entry.joined.isEmpty {
+            var top = line(0, inRow: row).minY
+            for place in seen(inRow: row) where place > 0 && line(place, inRow: row).minY > top {
+                top = line(place, inRow: row).minY
+                ids.append(entry.joined[place - 1].message.id)
+            }
+        }
+        return ids.compactMap(frame)
     }
 
     /// Applies a change to rows or heights and puts the viewport back where the policy says, before display: where
@@ -1064,7 +1136,9 @@ struct TimelineTable: NSViewRepresentable {
         applying = true
         change()
         updateSpacer()
-        if let before, case .anchored(let id, let offset, let next) = held,
+        if case .anchored(let id, _, let next) = held, let row = index[id], rows[row].id != id, let line = next.first {
+            held = .anchored(rowID: line.rowID, offset: line.offset, next: Array(next.dropFirst()))
+        } else if let before, case .anchored(let id, let offset, let next) = held,
             let row = index[id], case .message(let entry) = rows[row].kind, let metrics = configuration?.context.metrics
         {
             measureAnchor(id)
@@ -1167,7 +1241,7 @@ struct TimelineTable: NSViewRepresentable {
             return settle(keeping: fallback)
         }
         opened = true
-        let focused = pendingFocus.flatMap { focus in rows.first { $0.shows(focus) }?.id }
+        let focused = pendingFocus.flatMap(id(showing:))
         if focused != nil { landed() }
         let remembered = configuration.live || restoresReadingPosition ? rememberedPosition : nil
         var opening = Policy.opening(
@@ -1256,7 +1330,7 @@ struct TimelineTable: NSViewRepresentable {
 
     /// The next settle may never see the original anchor after it changes height.
     private func measureAnchor(_ id: String) {
-        guard known[id] == nil || knownWidth[id] != width, let row = index[id] else { return }
+        guard let row = index[id], known[rows[row].id] == nil || knownWidth[rows[row].id] != width else { return }
         prepare(row)
         noteHeights([row])
     }
@@ -1416,7 +1490,9 @@ struct TimelineTable: NSViewRepresentable {
         var ways: [Int: CGFloat] = [:]
         if Motion.travelDuration > 0 {
             for (id, was) in tops {
-                if let row = index[id] { ways[row] = was - (table.rect(ofRow: row).minY - top) }
+                if let row = index[id], rows[row].id == id {
+                    ways[row] = was - (table.rect(ofRow: row).minY - top)
+                }
             }
         }
         let up = max(0, ways.values.max() ?? 0)
@@ -1643,9 +1719,9 @@ struct TimelineTable: NSViewRepresentable {
     private func afterScroll() {
         guard let configuration else { return }
         closeGap()
-        if let pendingFocus, let row = rows.first(where: { $0.shows(pendingFocus) }) {
+        if let shown = pendingFocus.flatMap(id(showing:)) {
             landed()
-            if let frame = frame(row.id),
+            if let frame = frame(shown),
                 let position = Policy.landing(on: frame, in: viewport, offset: configuration.jumpOffset)
             {
                 scrolledByReader = false
@@ -1765,12 +1841,10 @@ struct TimelineTable: NSViewRepresentable {
         }
         guard opened else { return }
         if case .anchored(let id, let offset, let next) = position(standIns: true) {
-            if let row = index[id], let eventID = rows[row].persistentAnchorEventID {
+            if let eventID = savedEventID(id) {
                 TimelineMemory.positions[key] = TimelineMemory.Anchor(eventID: eventID, offset: offset)
-            } else if let fallback = next.first(where: {
-                index[$0.rowID].flatMap { rows[$0].persistentAnchorEventID } != nil
-            }),
-                let row = index[fallback.rowID], let eventID = rows[row].persistentAnchorEventID
+            } else if let fallback = next.first(where: { savedEventID($0.rowID) != nil }),
+                let eventID = savedEventID(fallback.rowID)
             {
                 TimelineMemory.positions[key] = TimelineMemory.Anchor(eventID: eventID, offset: fallback.offset)
             } else {
@@ -1844,9 +1918,9 @@ struct TimelineTable: NSViewRepresentable {
 
     private var rememberedPosition: Policy.Position? {
         guard let key = configuration?.memoryKey, let anchor = TimelineMemory.positions[key],
-            let row = rows.first(where: { $0.shows(anchor.eventID) })
+            let id = id(showing: anchor.eventID)
         else { return nil }
-        return .anchored(rowID: row.id, offset: anchor.offset)
+        return .anchored(rowID: id, offset: anchor.offset)
     }
 
     // MARK: Hover
@@ -1895,12 +1969,21 @@ struct TimelineTable: NSViewRepresentable {
         if rows.indices.contains(row), case .message = rows[row].kind {
             hover(rows[row].id, fading: fading)
             if let photo = cell(ofRow: row)?.photo(at: point)?.message.id, photo != pointedPhoto {
-                pointedPhoto = photo
-                placeToolbar()
+                // On its way to the buttons the pointer may cross other pictures; one it stops on has them.
+                if !toolbar.isHidden, corridor.approaches(toolbar.buttons) {
+                    wait(ToolbarCorridor.patience) { [weak self] in self?.point(at: photo) }
+                } else {
+                    self.point(at: photo)
+                }
             }
         } else {
             hover(nil, fading: fading)
         }
+    }
+
+    private func point(at photo: String) {
+        pointedPhoto = photo
+        placeToolbar()
     }
 
     /// Has the row under a kept pointer say what it holds there.
@@ -2162,14 +2245,6 @@ extension TimelineEntry {
         if anchorEventID == eventID { return true }
         guard case .message(let entry) = kind else { return false }
         return entry.joined.contains { $0.message.eventID == eventID }
-    }
-
-    /// The messages and notices here that the server has.
-    fileprivate var sentEventIDs: [String] {
-        if case .message(let entry) = kind {
-            return entry.all.filter { $0.message.sendState == "sent" }.map(\.message.eventID)
-        }
-        return persistentAnchorEventID.map { [$0] } ?? []
     }
 
     /// Confirmed event ID safe to persist in `TimelineMemory` (excludes unsent local-echo transaction IDs).

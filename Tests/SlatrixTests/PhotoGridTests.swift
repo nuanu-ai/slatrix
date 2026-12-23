@@ -49,12 +49,16 @@ struct PhotoGridTests {
                         body: "", timestamp: time, kind: ChatMessage.systemKind,
                         systemEvent: RoomSystemEvent(kind: .joined, actorID: "@carol")))
             }
-            let media = ["picture": "m.image", "video": "m.video", "file": "m.file", "sticker": "m.sticker"][kind]
+            let media = [
+                "picture": "m.image", "gif": "m.image", "video": "m.video", "file": "m.file", "sticker": "m.sticker",
+            ][kind]
             var message = ChatMessage(
                 id: "\(index)", roomID: "!room:example.org", senderID: item.sender, senderName: item.sender,
                 body: "photo.jpg", timestamp: time, kind: media ?? "m.text", isRedacted: kind == "deleted",
                 sendState: item.state ?? "sent",
-                attachment: media.map { _ in MessageAttachment(name: "photo.jpg", url: "mxc://example.org/\(index)") },
+                attachment: media.map { _ in
+                    MessageAttachment(name: "photo.jpg", url: "mxc://example.org/\(index)", animated: kind == "gif")
+                },
                 mediaCaption: item.caption == true ? "Look at this" : nil)
             if item.reply == true { message.replyToID = "$parent" }
             message.reactions = (0..<(item.reactions ?? 0)).map {

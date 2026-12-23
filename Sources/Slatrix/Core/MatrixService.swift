@@ -4569,7 +4569,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 needsThumb
                 ? await Task.detached(priority: .userInitiated) { MediaImageDecoder.imageThumbnail(of: url) }.value
                 : nil
-            let blurhash = await Task.detached(priority: .userInitiated) { BlurHash.of(thumb?.url ?? url) }.value
+            let blurhash = await Task.detached(priority: .userInitiated) { BlurHash.of(url) }.value
             let info = ImageInfo(
                 height: shape?.height, width: shape?.width, mimetype: mime, size: fileBytes, thumbnailInfo: thumb?.info,
                 thumbnailSource: nil, blurhash: blurhash, isAnimated: animated ? true : nil)

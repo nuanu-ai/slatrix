@@ -431,6 +431,8 @@ struct TimelineView: View {
                     unreadReplies: !unreadThreads.isEmpty && unreadThreads.contains(message.eventID),
                     repliesDay: message.lastReply == nil ? nil : Calendar.current.startOfDay(for: now))
                 if joining.contains(row.id), case .message(var first)? = entries.last?.kind {
+                    // Held only here while it grows, or every picture would copy the ones before it.
+                    entries[entries.count - 1].kind = .end
                     first.joined.append(entry)
                     entries[entries.count - 1].kind = .message(first)
                 } else {

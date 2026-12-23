@@ -37,11 +37,11 @@ class PhotoGroupsTest {
         val kind = json["kind"]?.asString ?: "picture"
         val name = "photo$index.jpg"
         val attachment = when (kind) {
-            "picture", "sticker" -> MessageAttachment.Kind.Image
+            "picture", "gif", "sticker" -> MessageAttachment.Kind.Image
             "video" -> MessageAttachment.Kind.Video
             "file" -> MessageAttachment.Kind.File
             else -> null
-        }?.let { MessageAttachment(it, name, null, null, null, null, source, isSticker = kind == "sticker") }
+        }?.let { MessageAttachment(it, name, null, null, null, null, source, isSticker = kind == "sticker", animated = kind == "gif") }
         val messageKind = when (kind) {
             "text" -> MessageKind.Text
             "deleted" -> MessageKind.Deleted

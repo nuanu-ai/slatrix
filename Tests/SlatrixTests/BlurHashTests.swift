@@ -49,7 +49,9 @@ struct BlurHashTests {
         ])
     func refused(hash: String) { #expect(BlurHash.image(hash) == nil) }
 
-    private func file(_ width: Int, _ height: Int, _ fills: [(CGRect, CGColor)], in folder: TemporaryDirectory) throws
+    private func file(
+        _ width: Int, _ height: Int, _ fills: [(CGRect, CGColor)], noise: Bool = false, in folder: TemporaryDirectory
+    ) throws
         -> URL
     {
         let context = try #require(
@@ -59,6 +61,15 @@ struct BlurHashTests {
         for (rect, color) in fills {
             context.setFillColor(color)
             context.fill(rect)
+        }
+        if noise, let data = context.data {
+            // The upper half, too varied to pack small.
+            let bytes = data.assumingMemoryBound(to: UInt8.self)
+            var state: UInt32 = 7
+            for index in 0..<height / 2 * context.bytesPerRow {
+                state = state &* 1_664_525 &+ 1_013_904_223
+                bytes[index] = index % 4 == 3 ? 0xFF : UInt8(state >> 24)
+            }
         }
         let url = folder.url.appendingPathComponent("\(UUID().uuidString).png")
         let destination = try #require(
@@ -89,17 +100,18 @@ struct BlurHashTests {
     }
 
     // Its blurred colors would show as a solid box and then vanish around the shape.
-    @Test("A picture one can see through is sent without them")
-    @MainActor func seeThrough() async throws {
+    @Test("A picture one can see through is sent without them, a large one too", arguments: [200, 1_200])
+    @MainActor func seeThrough(side: Int) async throws {
         let folder = try TemporaryDirectory()
         let url = try file(
-            200, 200,
+            side, side,
             [(CGRect(x: 50, y: 50, width: 100, height: 100), CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))],
-            in: folder)
-        guard case .image(let info, _) = try await MatrixService.scratch().attachment(at: url).kind else {
+            noise: side > 200, in: folder)
+        guard case .image(let info, let thumbnail) = try await MatrixService.scratch().attachment(at: url).kind else {
             Issue.record("Not sent as a picture")
             return
         }
+        #expect((thumbnail != nil) == (side > 200))
         #expect(info.blurhash == nil)
     }
 

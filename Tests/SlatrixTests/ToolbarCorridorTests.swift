@@ -122,6 +122,18 @@ struct ToolbarCorridorTests {
                 buttons: buttons.offsetBy(dx: 0, dy: -28), reach: 22) == .follow)
     }
 
+    @Test(
+        "Inside a tall row, a pointer is on its way to the buttons while it moves about towards them",
+        arguments: [
+            (CGVector(dx: 300, dy: -150), true), (CGVector(dx: 300, dy: -100), true), (CGVector(dx: 120, dy: 0), true),
+            (CGVector(dx: 0, dy: -200), false), (CGVector(dx: -200, dy: 0), false), (CGVector(dx: 100, dy: 150), false),
+        ])
+    func approaching(_ delta: CGVector, _ expected: Bool) {
+        var corridor = ToolbarCorridor()
+        _ = travel(&corridor, from: CGPoint(x: 100, y: 300), by: delta)
+        #expect(corridor.approaches(buttons) == expected)
+    }
+
     @Test("Over a card hung above its row, the tolerance is measured from the card")
     func card() {
         let card = CGRect(x: 480, y: 75, width: 230, height: 30)

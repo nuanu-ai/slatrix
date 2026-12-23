@@ -24,7 +24,10 @@ struct PhotoGrid: View {
                     ForEach(Array(photos.enumerated()), id: \.element.message.id) { index, photo in
                         PhotoTile(
                             photo: photo, place: "Image \(index + 1) of \(photos.count)", matrix: matrix,
-                            context: context)
+                            context: context
+                        )
+                        // As an attachment on its own: an edit that replaces the picture starts over.
+                        .id(photo.message.attachment)
                     }
                 }
             }
@@ -54,6 +57,12 @@ struct PhotoGridLayout: Layout {
         let (columns, side) = tiles(across: width)
         func length(_ tiles: Int) -> CGFloat { CGFloat(tiles) * (side + gap) - gap }
         return CGSize(width: length(min(count, columns)), height: length((count + columns - 1) / columns))
+    }
+
+    /// Where the row of tiles that holds the one at `index` is, from the grid's top.
+    func line(of index: Int, across width: CGFloat) -> (top: CGFloat, height: CGFloat) {
+        let (columns, side) = tiles(across: width)
+        return (CGFloat(index / columns) * (side + gap), side)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
