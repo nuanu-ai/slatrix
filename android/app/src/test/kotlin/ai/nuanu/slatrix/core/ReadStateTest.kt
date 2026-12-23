@@ -17,4 +17,14 @@ class ReadStateTest {
             assertEquals(case["name"].asString, case["seen"].asBoolean, ReadState.seen(top, bottom, screenTop, screenBottom))
         }
     }
+
+    // capability: conversation.read
+    @Test fun `a conversation is read when every shared case says`() {
+        for (item in spec["reads"].asJsonArray) {
+            val case = item.asJsonObject
+            fun flag(name: String) = case[name]?.asBoolean ?: false
+            assertEquals(case["name"].asString, flag("reads"),
+                ReadState.reads(flag("opening"), flag("seen"), flag("encrypted"), flag("markedUnread")))
+        }
+    }
 }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import org.matrix.rustcomponents.sdk.ClientException
 import org.matrix.rustcomponents.sdk.ErrorKind
+import org.matrix.rustcomponents.sdk.EventTimelineItem
 import org.matrix.rustcomponents.sdk.Membership
 import org.matrix.rustcomponents.sdk.MessageLikeEventContent
 import org.matrix.rustcomponents.sdk.MessageType
@@ -17,9 +18,11 @@ import org.matrix.rustcomponents.sdk.Room
 import org.matrix.rustcomponents.sdk.RoomSendQueueUpdate
 import org.matrix.rustcomponents.sdk.SendQueueListener
 import org.matrix.rustcomponents.sdk.TaskHandle
+import org.matrix.rustcomponents.sdk.Timeline
 import org.matrix.rustcomponents.sdk.TimelineDiff
 import org.matrix.rustcomponents.sdk.TimelineEventContent
 import org.matrix.rustcomponents.sdk.TimelineItem
+import org.matrix.rustcomponents.sdk.TimelineListener
 
 /**
  * Slack's "Also send to #channel" for a thread reply: the channel gets a rich reply to it without rel_type m.thread,
@@ -200,4 +203,20 @@ internal fun jsonString(text: String): String = buildString {
         else -> append(char)
     }
     append('"')
+}
+
+/** The events a timeline holds as it opens, oldest first. */
+internal suspend fun Timeline.events(): List<EventTimelineItem> {
+    val loaded = CompletableDeferred<List<EventTimelineItem>>()
+    val handle = addListener(object : TimelineListener {
+        override fun onUpdate(diff: List<TimelineDiff>) {
+            if (loaded.isActive) loaded.complete(buildList<EventTimelineItem?> {
+                diff.forEach { change -> applyDiff(change) { it.asEvent() } }
+            }.filterNotNull())
+        }
+    })
+    return try { loaded.await() } finally {
+        runCatching { handle.cancel() }
+        handle.close()
+    }
 }

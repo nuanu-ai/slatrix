@@ -1,6 +1,7 @@
 package ai.nuanu.slatrix.core
 
 import org.matrix.rustcomponents.sdk.TimelineConfiguration
+import org.matrix.rustcomponents.sdk.TimelineFocus
 import org.matrix.rustcomponents.sdk.Timeline
 import org.matrix.rustcomponents.sdk.QueueWedgeError
 import org.matrix.rustcomponents.sdk.EventOrTransactionId
@@ -324,11 +325,21 @@ class MatrixRoomsTest {
         val rooms = MatrixRooms(backgroundScope, RoomsClient(listOf(alpha)))
 
         assertTrue(rooms.setUnread("!a:example.org", false))
-        assertEquals(listOf("read", "fully read", "unread false"), alpha.writes)
+        // The channel's own newest message first, as the room's newest may be a reply in a thread.
+        assertEquals(listOf("channel read", "read \$newest", "fully read \$newest", "unread false"), alpha.writes)
         assertTrue(rooms.setUnread("!a:example.org", true))
         assertEquals("unread true", alpha.writes.last())
         alpha.failWrites = true
         assertFalse(rooms.setUnread("!a:example.org", false))
+        rooms.close()
+    }
+
+    // capability: conversation.mark-read
+    @Test fun whatComesWhileAConversationIsMarkedReadStaysUnread() = runTest {
+        val alpha = TestRoom(roomInfo("!a:example.org", "Alpha", messages = 3u)).apply { onChannelRead = { newest = "\$later" } }
+        val rooms = MatrixRooms(backgroundScope, RoomsClient(listOf(alpha)))
+        assertTrue(rooms.setUnread("!a:example.org", false))
+        assertEquals(listOf("channel read", "read \$newest", "fully read \$newest", "unread false"), alpha.writes)
         rooms.close()
     }
 
@@ -1350,8 +1361,29 @@ private class RoomsClient(var cached: List<Room>) : Client(NoHandle) {
 
 private class TestRoom(var info: RoomInfo, var latest: LatestEventValue = LatestEventValue.None) : Room(NoHandle) {
     var timeline: Timeline? = null
+    /** The channel's own messages, without the replies in its threads. */
+    private val channel = object : Timeline(NoHandle) {
+        override suspend fun markAsRead(receiptType: ReceiptType) {
+            if (failWrites) throw IllegalStateException("Offline")
+            if (receiptType == ReceiptType.READ) writes += "channel read"
+            onChannelRead()
+        }
+    }
+    var onChannelRead: () -> Unit = {}
+    /** The room's newest event, which may be a reply in a thread. */
+    var newest = "\$newest"
+    private val whole = object : Timeline(NoHandle) {
+        override suspend fun latestEventId(): String = newest
+        override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) {
+            if (failWrites) throw IllegalStateException("Offline")
+            onMarkRead()
+            writes += (if (receiptType == ReceiptType.READ) "read " else "fully read ") + eventId
+        }
+    }
+    override suspend fun timeline(): Timeline = whole
     val opened = Channel<Unit>(Channel.UNLIMITED)
     override suspend fun timelineWithConfiguration(configuration: TimelineConfiguration): Timeline {
+        if (configuration.focus == TimelineFocus.Live(hideThreadedEvents = true)) return channel
         val now = timeline
         opened.trySend(Unit)
         return checkNotNull(now)
@@ -1371,11 +1403,7 @@ private class TestRoom(var info: RoomInfo, var latest: LatestEventValue = Latest
     var failFavourite = false
     val writes = mutableListOf<String>()
     var failWrites = false
-    override suspend fun markAsRead(receiptType: ReceiptType) {
-        if (failWrites) throw IllegalStateException("Offline")
-        onMarkRead()
-        writes += if (receiptType == ReceiptType.READ) "read" else "fully read"
-    }
+    override suspend fun markAsRead(receiptType: ReceiptType) = whole.sendReadReceipt(receiptType, newest)
     var onMarkRead: suspend () -> Unit = {}
     override suspend fun setUnreadFlag(newValue: Boolean) {
         if (failWrites) throw IllegalStateException("Offline")

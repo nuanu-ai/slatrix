@@ -37,6 +37,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.matrix.rustcomponents.sdk.DateDividerMode
 import org.matrix.rustcomponents.sdk.Client
 import org.matrix.rustcomponents.sdk.TypingNotificationsListener
 import org.matrix.rustcomponents.sdk.FormattedBody
@@ -67,7 +68,11 @@ import org.matrix.rustcomponents.sdk.SyncService
 import org.matrix.rustcomponents.sdk.SyncServiceState
 import org.matrix.rustcomponents.sdk.SyncServiceStateObserver
 import org.matrix.rustcomponents.sdk.TaskHandle
+import org.matrix.rustcomponents.sdk.TimelineConfiguration
+import org.matrix.rustcomponents.sdk.TimelineFilter
+import org.matrix.rustcomponents.sdk.TimelineFocus
 import org.matrix.rustcomponents.sdk.TimelineItemContent
+import uniffi.matrix_sdk_ui.TimelineReadReceiptTracking
 import uniffi.ruma_events.MessageLikeEventType
 import uniffi.ruma_events.StateEventType
 
@@ -264,8 +269,18 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         return withContext(Dispatchers.Default) { try {
             client.getRoom(roomId)?.use { room ->
                 if (!unread) {
-                    room.markAsRead(ReceiptType.READ)
-                    room.markAsRead(ReceiptType.FULLY_READ)
+                    // The room's newest event may be a reply in a thread. The SDK leaves those out of the channel's unread
+                    // count, and a receipt on one too, so the channel's own newest event gets its receipt first. The room's
+                    // is looked up before that goes out, so what comes meanwhile stays unread.
+                    room.timeline().use { whole ->
+                        val newest = whole.latestEventId()
+                        room.timelineWithConfiguration(TimelineConfiguration(TimelineFocus.Live(hideThreadedEvents = true), TimelineFilter.All, null,
+                            DateDividerMode.DAILY, TimelineReadReceiptTracking.DISABLED, false)).use { it.markAsRead(ReceiptType.READ) }
+                        if (newest != null) {
+                            whole.sendReadReceipt(ReceiptType.READ, newest)
+                            whole.sendReadReceipt(ReceiptType.FULLY_READ, newest)
+                        }
+                    }
                 }
                 if (unread) flag.raise(room) else flag.lower(room, seen)
             } != null

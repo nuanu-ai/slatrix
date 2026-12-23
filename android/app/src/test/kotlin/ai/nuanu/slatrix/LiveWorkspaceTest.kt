@@ -249,7 +249,7 @@ class LiveWorkspaceTest {
     }
 
     // capability: conversation.read
-    @Test fun anUndecryptedLatestMessageIsNotMarkedReadUntilItDecrypts() {
+    @Test fun theNewestMessageIsReportedAgainOnceItDecrypts() {
         val room = RoomSummary("!team:example.org", "Team", false, "", UnreadBadge.None, "T", 0)
         fun message(id: String, kind: MessageKind) = ConversationMessage(id, "\$$id", "@sam:example.org", "Sam", id, null,
             0, kind, MessageSendState.Sent, false, "S", 0)
@@ -260,12 +260,11 @@ class LiveWorkspaceTest {
                 LiveChannelScreen(room, timeline.value, ComposerState(loading = false), {}, {}, {}, {}, { reads += it }, {}, {}, {})
             }
         }
-        compose.waitForIdle()
-        assertEquals(emptyList<String>(), reads)
+        compose.waitUntil { reads.size == 1 }
 
         compose.runOnIdle { timeline.value = timeline.value.copy(rows = listOf(message("First", MessageKind.Text))) }
         compose.waitForIdle()
-        assertEquals(listOf("\$First"), reads)
+        assertEquals(listOf("\$First", "\$First"), reads)
     }
 
     // capability: conversation.jump-to-message
@@ -614,7 +613,12 @@ class LiveWorkspaceTest {
             override suspend fun paginateBackwards(numEvents: UShort): Boolean = true
             override suspend fun getEventTimelineItemByEventId(eventId: String): EventTimelineItem = items.first().asEvent()!!
             override suspend fun markAsRead(receiptType: ReceiptType) { tried = true; check(online) { "Offline" } }
-            override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) { check(online) { "Offline" }; reads += eventId }
+            override suspend fun latestEventId(): String? = (items.last().asEvent()?.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId
+            override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) {
+                tried = true
+                check(online) { "Offline" }
+                if (receiptType == ReceiptType.FULLY_READ) reads += eventId
+            }
         }
         private val client = object : Client(NoHandle) {
             override suspend fun getRecentEmojis(): List<RecentEmoji> = emptyList()

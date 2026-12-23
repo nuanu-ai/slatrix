@@ -8,12 +8,13 @@ struct ReadStatePolicyTests {
     private static let visible = ReadStateContext(
         accountID: "@reader:example.org", sessionGeneration: UUID(), timelineGeneration: UUID(),
         roomID: "!room:example.org", selectedRoomID: "!room:example.org", latestVisibleEventID: "$rendered",
-        isJoined: true, isMainTimeline: true, isLiveTimeline: true, isAtBottom: true, isWindowActive: true,
-        isWindowVisible: true, isWindowUnoccluded: true)
+        isJoined: true, isMainTimeline: true, isLiveTimeline: true, isCaughtUp: true, isAtBottom: true,
+        isWindowActive: true, isWindowVisible: true, isWindowUnoccluded: true)
     static let ineligible: [(String, Change)] = [
         ("preview", { $0.isPreview = true }), ("not joined", { $0.isJoined = false }),
         ("thread timeline", { $0.isMainTimeline = false }),
         ("historical or pinned focus", { $0.isLiveTimeline = false }),
+        ("sync not up yet", { $0.isCaughtUp = false }),
         ("reading older messages", { $0.isAtBottom = false }), ("inactive app", { $0.isWindowActive = false }),
         ("closed or minimized window", { $0.isWindowVisible = false }),
         ("occluded window", { $0.isWindowUnoccluded = false }), ("modal sheet", { $0.hasModal = true }),
@@ -25,6 +26,7 @@ struct ReadStatePolicyTests {
         ("missing session", { $0.sessionGeneration = nil }),
         ("missing timeline", { $0.timelineGeneration = nil }),
         ("no remote event", { $0.latestVisibleEventID = nil }),
+        ("newest message not decrypted", { $0.isLatestEncrypted = true }),
         ("local transaction", { $0.latestVisibleEventID = "transaction-123" }),
         ("control character in event", { $0.latestVisibleEventID = "$event\n" }),
         ("oversized event", { $0.latestVisibleEventID = "$" + String(repeating: "é", count: 1_024) }),
@@ -43,7 +45,6 @@ struct ReadStatePolicyTests {
     ]
     static let visitEnds: [(String, Change)] = [
         ("left the room", otherRoom), ("left main timeline", { $0.isMainTimeline = false }),
-        ("reopened", { $0.timelineGeneration = UUID() }),
         (
             "signed out",
             {
@@ -187,10 +188,68 @@ struct ReadStatePolicyTests {
         var hold = ReadStateHold()
         hold.markUnread(Self.visible)
         #expect(ReadStatePolicy.automaticTarget(Self.visible, hold: hold) == nil)
-        let newMessage = Self.changed { $0.latestVisibleEventID = "$arrived-after-mark-unread" }
+        // Also once a jump or the way back from it loads the conversation again.
+        let newMessage = Self.changed {
+            $0.latestVisibleEventID = "$arrived-after-mark-unread"
+            $0.timelineGeneration = UUID()
+        }
         hold.observe(newMessage)
         #expect(hold.blocks(newMessage))
         #expect(!ReadStatePolicy.isCurrent(target, in: Self.visible, hold: hold))
+    }
+
+    // capability: conversation.mark-unread
+    @Test("Marked unread before opening it has read it, a conversation stays unread after the hold ends too")
+    func markUnreadEndsOpening() {
+        let below = Self.changed { $0.isAtBottom = false }
+        var hold = ReadStateHold()
+        hold.select(below.roomID, eventID: nil, selectedRoomID: nil)
+        #expect(ReadStatePolicy.opening(below, hold: hold) != nil)
+        hold.markUnread(below)
+        hold.clearForExplicitRead(below)
+        #expect(!hold.blocks(below) && ReadStatePolicy.opening(below, hold: hold) == nil)
+    }
+
+    // capability: conversation.read
+    @Test("Opening a conversation reads it wherever it opens, but not before it is shown and sync is up")
+    func openingWaitsToBeShown() {
+        var hold = ReadStateHold()
+        hold.select(Self.visible.roomID, eventID: nil, selectedRoomID: nil)
+        let anywhere: [Change] = [
+            { $0.isLiveTimeline = false }, { $0.isAtBottom = false }, { $0.isLatestEncrypted = true },
+        ]
+        for change in anywhere { #expect(ReadStatePolicy.opening(Self.changed(change), hold: hold) != nil) }
+        let hidden: [Change] = [
+            { $0.isCaughtUp = false }, { $0.isWindowActive = false }, { $0.hasModal = true }, { $0.isCovered = true },
+            { $0.isMainTimeline = false }, { $0.latestVisibleEventID = nil }, Self.otherRoom,
+        ]
+        for change in hidden { #expect(ReadStatePolicy.opening(Self.changed(change), hold: hold) == nil) }
+    }
+
+    // capability: conversation.read
+    @Test("A newest message on screen is read even while reading what the conversation opened with keeps failing")
+    func seenWhileOpeningFails() {
+        var hold = ReadStateHold()
+        hold.select(Self.visible.roomID, eventID: nil, selectedRoomID: nil)
+        #expect(ReadStatePolicy.automaticTarget(Self.visible, hold: hold) != nil)
+    }
+
+    // capability: conversation.mark-unread
+    @Test("Following a quote within a conversation marked unread keeps it unread, and a click on it opens it anew")
+    func jumpWithinKeepsHold() {
+        let room = Self.visible.roomID
+        var hold = ReadStateHold()
+        hold.markUnread(Self.visible)
+        hold.select(room, eventID: "$quoted", selectedRoomID: room)
+        #expect(hold.blocks(Self.visible))
+        hold.select(room, eventID: nil, opensThread: true, selectedRoomID: room)
+        #expect(hold.blocks(Self.visible) && hold.opening == nil)
+        hold.select(room, eventID: nil, selectedRoomID: room)
+        #expect(ReadStatePolicy.opening(Self.visible, hold: hold) != nil)
+        hold.select(room, eventID: "$found", selectedRoomID: "!other:example.org")
+        #expect(ReadStatePolicy.opening(Self.visible, hold: hold) == nil)
+        hold.select(room, eventID: nil, opensThread: true, selectedRoomID: "!other:example.org")
+        #expect(ReadStatePolicy.opening(Self.visible, hold: hold) != nil)
     }
 
     @Test("Hiding and showing the window keeps a room marked unread")
@@ -212,7 +271,7 @@ struct ReadStatePolicyTests {
     }
 
     @Test(
-        "Leaving the room, reopening it or signing out ends the hold",
+        "Leaving the room or signing out ends the hold",
         arguments: visitEnds)
     func visitEndsHold(reason: String, change: Change) {
         var hold = ReadStateHold()
@@ -234,7 +293,7 @@ struct ReadStatePolicyTests {
     func rollbackMarkUnread() {
         var hold = ReadStateHold()
         let first = hold.markUnread(Self.visible)
-        hold.rollbackMarkUnread(Self.changed { $0.timelineGeneration = UUID() }, token: first)
+        hold.rollbackMarkUnread(Self.changed(Self.otherRoom), token: first)
         #expect(hold.blocks(Self.visible))
         // Re-arming on the same timeline produces a newer token; rolling back the older token keeps the newer hold.
         let second = hold.markUnread(Self.visible)

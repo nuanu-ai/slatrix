@@ -44,6 +44,14 @@ final class FakeLiveTimeline: Timeline, @unchecked Sendable {
     let paginations = Recorder<Void>()
     /// False until a listener is added: a timeline still being set up is not closed.
     var allListenersCancelled: Bool { lock.withLock { !handles.isEmpty && handles.allSatisfy(\.isCancelled) } }
+    /// Holds a read receipt on its way.
+    let receiptGate = Gate()
+    /// Why the next read receipt fails, as a lost connection would make it; it fails once.
+    var receiptFailure: Error? {
+        get { lock.withLock { failedReceipt } }
+        set { lock.withLock { failedReceipt = newValue } }
+    }
+    private var failedReceipt: Error?
     init(_ cached: [TimelineItem], pageGate: Gate = Gate(), forwardGate: Gate = Gate()) {
         self.cached = cached
         self.pageGate = pageGate
@@ -96,13 +104,26 @@ final class FakeLiveTimeline: Timeline, @unchecked Sendable {
         return true
     }
     override func sendReadReceipt(receiptType: ReceiptType, eventId: String) async throws {
+        await receiptGate.wait()
+        if let failure = lock.withLock({ () -> Error? in
+            defer { failedReceipt = nil }
+            return failedReceipt
+        }) {
+            throw failure
+        }
         receipts.append("\(receiptType == .read ? "read" : "fully"):\(eventId)")
     }
     /// As the SDK does, on the newest event this timeline was given.
     override func markAsRead(receiptType: ReceiptType) async throws {
-        let latest = lock.withLock { newest }
-        try await sendReadReceipt(receiptType: receiptType, eventId: latest ?? "")
+        try await sendReadReceipt(receiptType: receiptType, eventId: await latestEventId() ?? "")
     }
+    override func latestEventId() async -> String? { lock.withLock { unshown ?? newest } }
+    /// An event after the newest row that has none of its own, such as a reaction.
+    var unshownLatest: String? {
+        get { lock.withLock { unshown } }
+        set { lock.withLock { unshown = newValue } }
+    }
+    private var unshown: String?
     private lazy var newest: String? = cached.compactMap(Self.eventID).last
     private static func eventID(_ item: TimelineItem) -> String? { item.asEvent().map(eventID) }
     private static func eventID(_ event: EventTimelineItem) -> String {
@@ -176,7 +197,7 @@ final class FakeLiveTimeline: Timeline, @unchecked Sendable {
 /// A joined room whose event cache holds `cached`. Each timeline it builds is recorded; members wait on a gate.
 final class FakeOpenRoom: Room, @unchecked Sendable {
     private let identifier: String
-    private let cached: [TimelineItem]
+    var cached: [TimelineItem]
     let timelines = Recorder<FakeLiveTimeline>()
     let focuses = Recorder<TimelineFocus>()
     /// Holds reading the event cache, as a slow disk would.
@@ -230,7 +251,8 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     let sentSingleReceipts = Recorder<(type: ReceiptType, thread: ReceiptThread, eventID: String)>()
     let unreadFlags = Recorder<Bool>()
     override func membership() -> Membership { joined ? .joined : .invited }
-    override func markAsRead(receiptType: ReceiptType) async throws { markedReceipts.append(receiptType) }
+    /// The whole room's, which Mark as read opens for its newest event.
+    override func timeline() async throws -> Timeline { FakeWholeRoom(markedReceipts) }
     override func sendSingleReceipt(receiptType: ReceiptType, thread: ReceiptThread, eventId: String) async throws {
         sentSingleReceipts.append((receiptType, thread, eventId))
     }
@@ -418,4 +440,18 @@ final class FakeSendHandle: SendHandle, @unchecked Sendable {
     }
     required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
     override func transactionId() -> String { transaction }
+}
+
+/// A room's default timeline as Mark as read uses it: its newest event, and the receipts it gets.
+final class FakeWholeRoom: Timeline, @unchecked Sendable {
+    private let receipts: Recorder<ReceiptType>
+    init(_ receipts: Recorder<ReceiptType>) {
+        self.receipts = receipts
+        super.init(noHandle: .init())
+    }
+    required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+    override func latestEventId() async -> String? { "$latest" }
+    override func sendReadReceipt(receiptType: ReceiptType, eventId: String) async throws {
+        receipts.append(receiptType)
+    }
 }

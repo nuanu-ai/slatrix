@@ -25,8 +25,12 @@ import Foundation
     }
     func remove(_ identifier: String) { shown.removeAll { $0.identifier == identifier } }
     func clear() { shown = [] }
+    /// Holds an answer about what Notification Center shows, as a busy system would.
+    let shownGate = Gate()
     func deliveredNotifications() async -> [DeliveredNotification] {
         reads += 1
+        let shown = shown
+        await shownGate.wait()
         return shown
     }
 }
