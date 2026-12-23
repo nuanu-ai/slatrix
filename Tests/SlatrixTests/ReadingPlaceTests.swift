@@ -49,7 +49,8 @@ struct ReadingPlaceTests {
     private func rows(_ messages: [String]) -> [ReadingPlace.Message?] {
         messages.flatMap { message in
             let parts = message.split(separator: ":")
-            return [nil, ReadingPlace.Message(id: String(parts[parts.count - 1]), counts: parts.count == 1)]
+            let id = String(parts[parts.count - 1])
+            return [nil, parts[0] == "unsent" ? nil : ReadingPlace.Message(id: id, counts: parts.count == 1)]
         }
     }
 
@@ -62,20 +63,13 @@ struct ReadingPlaceTests {
     func shows(_ row: Spec.Shows) throws {
         let rows = rows(row.messages)
         var place = ReadingPlace(seen: row.seen, in: rows)
-        let last = try #require(rows.lastIndex { $0.map { row.onScreen.contains($0.id) } == true })
-        place.show(last, of: rows)
+        // Each message is the second of its two rows.
+        let shown = row.messages.indices.filter { index in row.onScreen.contains { row.messages[index].hasSuffix($0) } }
+            .map { $0 * 2 + 1 }
+        place.show(try #require(shown.first)...(try #require(shown.last)), atEnd: false, of: rows)
         #expect(place.seen == row.now, "\(row.name)")
         // However it got there, what is left below is what counting from the mark gives.
         #expect(place.count(around: false) == ReadingPlace(seen: row.now, in: rows).count(around: false))
-    }
-
-    // capability: conversation.new-below
-    @Test("A message still sending, under the newest one seen, leaves what is seen and the count as they are")
-    func showsUnsent() {
-        let rows = rows(["a", "b"]) + [nil]
-        var place = ReadingPlace(seen: "b", in: rows)
-        place.show(rows.count - 1, of: rows)
-        #expect(place.seen == "b" && place.count(around: false) == nil)
     }
 
     // capability: conversation.new-below

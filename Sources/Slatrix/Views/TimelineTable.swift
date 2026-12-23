@@ -896,8 +896,9 @@ struct TimelineTable: NSViewRepresentable {
             place?.update(messages)
         }
         placeIsStale = false
-        // Whatever row that is, the rule goes back from it to one it knows.
-        if configuration.isRead, let row = inView.last { place?.show(row, of: messages) }
+        if configuration.isRead, let first = inView.first, let last = inView.last {
+            place?.show(first...last, atEnd: viewport.isAtBottom, of: messages)
+        }
         if let key = configuration.memoryKey { matrix?.saw(place?.seen, in: key) }
     }
 

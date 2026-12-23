@@ -3811,6 +3811,36 @@ extension TimelineHostedTests {
     }
 
     // capability: conversation.new-below
+    @Test("Inside a long message still sending, what is above the screen isn't seen; at its end everything is")
+    func unsentSaysNothingOfAbove() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.readsConversation = false
+        var unsent = arriving(2..<3)
+        unsent[0].sendState = "failed"
+        unsent[0].body = String(repeating: "Line\n", count: 100)
+        harness.service.messages = old + arriving(0..<2) + unsent
+        // Your own message has brought the conversation to it.
+        try #require(await eventually { harness.cell(showing: "New-2") != nil })
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.distanceFromBottom - 100)
+        #expect(await shows(harness, "1 new message"))
+        try #require(harness.cell(showing: "New-2") != nil && harness.cell(showing: "New-1") == nil)
+        harness.service.readsConversation = true
+        harness.hosting.layoutSubtreeIfNeeded()
+        await drainMainActor()
+        harness.scroll(toTop: harness.clip.bounds.minY - 20)
+        await drainMainActor()
+        #expect(buttons(harness) == ["1 new message"])
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.distanceFromBottom)
+        harness.scroll(toTop: harness.clip.bounds.minY - 100)
+        #expect(await shows(harness))
+    }
+
+    // capability: conversation.new-below
     @Test("The newest message chosen, a message still to come from history no longer takes the screen")
     func recentDropsFocus() async throws {
         VoiceOver.listen()
