@@ -3031,12 +3031,12 @@ extension TimelineHostedTests {
         _ = await eventually { look()[1] < 0.002 }
         let rest = await settled()
         /// Which of the two were seen part of the way out.
-        func passed(_ leave: () -> Void) async throws -> [Bool] {
+        func passed(_ leave: () throws -> Void) async throws -> [Bool] {
             _ = try hover(harness, "Message 79")
             _ = try await shownToolbar(harness)
             _ = await eventually { look()[1] > rest[1] + 0.01 }
             let lit = await settled()
-            leave()
+            try leave()
             #expect(toolbar(harness) == nil, "Buttons on their way out take no clicks")
             var part = [false, false]
             _ = await eventually {
@@ -3057,12 +3057,20 @@ extension TimelineHostedTests {
         #expect(seen == [true, true])
 
         for _ in 0..<3 {
-            let left = try await passed {
+            let scrolled = try await passed {
                 NotificationCenter.default.post(
                     name: NSScrollView.willStartLiveScrollNotification, object: harness.scrollView)
             }
             NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: harness.scrollView)
-            #expect(!left[1], "Buttons left over rows that scroll")
+            #expect(!scrolled[1], "Buttons left over rows that scroll")
+
+            let start = harness.clip.bounds.minY
+            let moved = try await passed {
+                _ = try hover(harness, "Message 78")
+                harness.scroll(toTop: start - 1)
+            }
+            harness.scroll(toTop: start)
+            #expect(!moved[1], "Buttons left over rows that move once the pointer is on another")
         }
     }
 

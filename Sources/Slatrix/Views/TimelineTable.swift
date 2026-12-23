@@ -1922,6 +1922,8 @@ struct TimelineTable: NSViewRepresentable {
 
     /// Follows the pointer as rows move under it, and the hovered row as it changes.
     private func updateHover() {
+        // Buttons on their way out stay where their row no longer is.
+        toolbar.layer?.removeAnimation(forKey: Self.leaveKey)
         guard let window = scrollView.window, !movingRows else { return }
         let point = window.mouseLocationOutsideOfEventStream
         let inside = scrollView.bounds.contains(scrollView.convert(point, from: nil))
