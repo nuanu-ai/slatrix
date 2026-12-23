@@ -95,11 +95,11 @@ import Testing
         let (first, agent) = try await macs.macWithAgent()
         let identity = try #require(macs.server.identityKey)
         #expect(await eventually { agent.verification.deviceStatus == .verified })
-        for item in try macs.cloud.load() { try macs.cloud.remove(item.agent.id) }
+        try FileManager.default.removeItem(at: #require(macs.cloud.folder))
         _ = try await macs.reopen(first) {
             $0.map {
                 var agent = $0
-                (agent.recoveryKey, agent.shared) = (nil, nil)
+                agent.recoveryKey = nil
                 return agent
             }
         }
@@ -131,27 +131,71 @@ import Testing
         #expect(second.isAgent(kept))
 
         // A change made on the other Mac before it heard of this reaches iCloud last.
-        try macs.cloud.save(item, adding: true)
-        await first.syncAgents()
-        #expect(first.services.allSatisfy { $0.user?.id != "@me:localhost" })
-        #expect(first.pendingAgents.isEmpty)
-        #expect(try macs.cloud.load().isEmpty)
+        let late = try #require(macs.cloud.folder).appendingPathComponent(pending.id.uuidString)
+        try JSONEncoder().encode(item).write(to: late)
+        await second.syncAgents()
+        #expect(!FileManager.default.fileExists(atPath: late.path))
+        try JSONEncoder().encode(item).write(to: late)
+        let third = try await macs.mac()
+        for mac in [first, third] {
+            await mac.syncAgents()
+            #expect(mac.services.allSatisfy { $0.user?.id != "@me:localhost" })
+            #expect(mac.pendingAgents.isEmpty)
+        }
         await macs.stop()
     }
 
-    @Test("An arrival cut short is finished later, without the access its owner has since taken away")
+    @Test("An arrival cut short is finished at the next launch, without the access its owner has since taken away")
     func cutShort() async throws {
         let macs = try await Macs()
         let (first, agent) = try await macs.macWithAgent()
         try first.save(AgentAccess(enabled: true, permissions: ["!dev:localhost": .write]), for: agent)
         var second = try await macs.mac()
         await second.syncAgents()
-        second = try await macs.reopen(second) { _ in [] }
+        second = try await macs.reopen(second) {
+            $0.map {
+                var agent = $0
+                agent.arriving = .now
+                return agent
+            }
+        }
         let arrived = try #require(second.services.first { $0.user?.id == "@me:localhost" })
         try second.save(AgentAccess(), for: arrived)
         await second.syncAgents()
-        #expect(second.isAgent(arrived))
+        #expect(second.services.contains { $0 === arrived })
         #expect(second.access(for: arrived) == AgentAccess())
+        // It's over, so signing out is final.
+        try await arrived.logoutLocally()
+        second.signedOut(arrived)
+        await second.syncAgents(now: .now + 3600)
+        #expect(second.pendingAgents.count == 1)
+        await macs.stop()
+    }
+
+    @Test("An agent forgotten on another Mac while it signs in leaves nothing behind")
+    func forgottenOnTheWay() async throws {
+        let macs = try await Macs()
+        _ = try await macs.macWithAgent()
+        let id = try #require(macs.cloud.load().first).agent.id
+        let second = try await macs.mac()
+        let cloud = macs.cloud
+        macs.server.onNextLogin { try? cloud.forget(id) }
+        await second.syncAgents()
+        #expect(second.services.count == 1)
+        #expect(second.settingsAccounts.count == 1)
+        await macs.stop()
+    }
+
+    @Test("Two running copies of Slatrix sign an arriving agent in once")
+    func twoCopies() async throws {
+        let macs = try await Macs()
+        _ = try await macs.macWithAgent()
+        let second = try await macs.mac()
+        let copy = try await macs.copy(of: second)
+        async let one: Void = second.syncAgents()
+        await copy.syncAgents()
+        await one
+        #expect([second, copy].count { $0.services.contains { $0.user?.id == "@me:localhost" } } == 1)
         await macs.stop()
     }
 
@@ -167,7 +211,7 @@ import Testing
         await macs.stop()
     }
 
-    @Test("Access taken away while an agent arrives stays taken away in iCloud")
+    @Test("Access taken away while an agent arrives stays taken away, here and in iCloud")
     func revokedOnTheWay() async throws {
         let macs = try await Macs()
         let (first, agent) = try await macs.macWithAgent()
@@ -176,9 +220,10 @@ import Testing
         let second = try await macs.mac()
         let revoked = AgentCloud.Item(agent: item.agent, access: AgentAccess(enabled: true))
         let cloud = macs.cloud
-        macs.server.onNextLogin { try? cloud.save(revoked) }
+        macs.server.onNextLogin { try? cloud.update(revoked) }
         await second.syncAgents()
-        #expect(second.services.contains { $0.user?.id == "@me:localhost" })
+        let arrived = try #require(second.services.first { $0.user?.id == "@me:localhost" })
+        #expect(second.access(for: arrived) == revoked.access)
         #expect(try cloud.load().map(\.access) == [revoked.access])
         await macs.stop()
     }
@@ -210,6 +255,7 @@ import Testing
         macs.server.refuseLogins(nil)
         await second.syncAgents(now: start + 60)
         #expect(second.services.count == 1)
+        #expect(second.pendingAgents.count == 1)
         await second.syncAgents(now: start + 3600)
         #expect(second.services.contains { $0.user?.id == "@me:localhost" })
         await macs.stop()

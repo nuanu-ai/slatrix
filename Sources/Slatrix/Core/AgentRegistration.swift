@@ -25,8 +25,8 @@ struct SavedAgent: Codable, Identifiable {
     var phase: Phase
     /// Brings the account's encryption identity to its next device. Nil until the server has what it opens.
     var recoveryKey: String?
-    /// Whether it has been in iCloud, so that taking it out on another Mac isn't undone from here.
-    var shared: Bool?
+    /// When it began to sign in here after coming from another Mac. Nil once it has, and for one made here.
+    var arriving: Date?
 
     // Registration can be delegated to a host outside the account's Matrix domain.
     var registrationAddress: String {
