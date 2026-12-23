@@ -176,7 +176,13 @@ struct MessageJump: Equatable {
     /// The panes done with it, by thread, nil for the conversation's: each landed on it once, or a thread's pages
     /// didn't reach it. A pane done with it, however often built again, goes where its reader left it.
     var landed: Set<String?> = []
+    /// How the reader got to it, and the replies that leads back to, which go with whatever ends the jump.
+    var way = WayBack.Way.other
+    var back: [TimelineMemory.Anchor] = []
     let id = UUID()
+
+    /// Where on screen the way back returns its reply to.
+    var offset: CGFloat? { if case .back(let reply) = way { reply.offset } else { nil } }
 
     /// The message a pane scrolls to and highlights: the conversation's when `thread` is nil, else that thread's.
     func eventID(inThread thread: String?) -> String? {

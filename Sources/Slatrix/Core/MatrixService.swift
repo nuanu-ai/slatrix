@@ -1637,6 +1637,11 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     var shownThreadReport: PaneReport? {
         threadReport.flatMap { $0.identity == threadReadIdentity ? $0.report : nil }
     }
+    /// Whether the reader can see the conversation's pane, and the thread's: shown in the active window, uncovered.
+    var readsConversation = true
+    var readsThread = true
+    /// The newest message seen in the conversation on screen, for each timeline it shows; nil once another opens.
+    @ObservationIgnored var seenMark: (key: TimelineMemory.Key, eventID: String?)?
     /// A report from a pane on another timeline than the one on screen is dropped.
     func record(_ report: PaneReport, timeline: UUID) {
         guard timeline == shownTimelineID else { return }
@@ -2617,7 +2622,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     /// conversation stays as it is, taking its updates, until a timeline that holds the message takes its place; if
     /// none can, it stays, with the error.
     @discardableResult
-    func jumpToMessage(roomID id: String, eventID: String, threadRootHint: String? = nil) async -> String? {
+    func jumpToMessage(
+        roomID id: String, eventID: String, threadRootHint: String? = nil, way: WayBack.Way = .other
+    ) async -> String? {
         jumping = nil
         guard selectedRoomID == id, !isPreview, eventID.hasPrefix("$") else {
             jump = MessageJump(roomID: id, eventID: eventID, threadRootID: threadRootHint)
@@ -2627,14 +2634,14 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         jumping = token
         do {
             if threadRootHint == nil,
-                try await land(MessageJump(roomID: id, eventID: eventID), holding: eventID, token: token)
+                try await land(MessageJump(roomID: id, eventID: eventID, way: way), holding: eventID, token: token)
             {
                 return nil
             }
             guard jumping == token else { return nil }
             let root =
                 (try? await requireRoom(id).loadOrFetchEvent(eventId: eventID))?.threadRootEventId() ?? threadRootHint
-            let jump = MessageJump(roomID: id, eventID: eventID, threadRootID: root)
+            let jump = MessageJump(roomID: id, eventID: eventID, threadRootID: root, way: way)
             if let root, try await land(jump, holding: root, token: token) { return root }
             guard jumping == token else { return nil }
             let target = root ?? eventID
@@ -2642,7 +2649,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             if let root {
                 // Keep the jump target for the thread pane even if the main timeline could not locate the root yet.
                 jumping = nil
-                self.jump = jump
+                arrive(jump)
                 return root
             }
             throw MatrixServiceError.request("Couldn’t find that message.")
@@ -2652,6 +2659,19 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             errorMessage = Self.safeError(error)
             return nil
         }
+    }
+
+    /// The conversation goes to `jump`, which carries on the ways back it leaves; one that failed left them alone.
+    private func arrive(_ jump: MessageJump) {
+        var jump = jump
+        jump.back = WayBack.opened(jump.way, self.jump?.back ?? [])
+        self.jump = jump
+    }
+
+    /// The conversation's pane shows these messages, which ends the ways back to them.
+    func showed(_ onScreen: Set<String>, newest: Bool, since jump: UUID) {
+        guard let current = self.jump, current.id == jump else { return }
+        self.jump?.back = WayBack.showed(current.back, onScreen: onScreen, newest: newest)
     }
 
     /// Swaps in a timeline of the conversation that holds `target`: the live one, still open or else built aside, or
@@ -2664,7 +2684,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         func landed() {
             jumping = nil
             dropPrepared()
-            self.jump = jump
+            arrive(jump)
         }
         if eventID == nil, showRecentRoom(id, containing: target) {
             landed()
@@ -3179,6 +3199,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         shownSelection = token
         openState = .opening
         failedOpen = nil
+        if selectedRoomID != id { seenMark = nil }
         if selectedRoomID != id || !messages.isEmpty { shownTimelineID = token }
         if let live = liveTimeline {
             live.revision = timelineRevision

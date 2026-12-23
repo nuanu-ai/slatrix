@@ -127,8 +127,12 @@ enum TimelineScrollPolicy {
         return startsAtTop ? .top : .bottom
     }
 
-    /// Where a jump to `row` puts the viewport: nowhere when the reader already sees all of it.
-    static func landing(on row: RowFrame, in viewport: Viewport) -> Position? {
+    /// Where a jump to `row` puts the viewport: nowhere when the reader already sees all of it. The way back puts it at
+    /// `offset`, where the reader left it, unless none of it would show there now.
+    static func landing(on row: RowFrame, in viewport: Viewport, offset: CGFloat? = nil) -> Position? {
+        if let offset, offset < viewport.height, offset + row.height > 0 {
+            return .anchored(rowID: row.id, offset: offset)
+        }
         let shown = row.top >= viewport.top && row.top + row.height <= viewport.top + viewport.height
         return shown ? nil : .centered(rowID: row.id)
     }

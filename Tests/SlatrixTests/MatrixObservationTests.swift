@@ -304,7 +304,7 @@ struct MatrixObservationTests {
         let chatRoom = ChatRoom(id: room.id(), name: "Open")
         let view = TimelineView(
             matrix: service, room: chatRoom, thread: true, threadRootID: "$m1", savedIDs: [],
-            onThread: { _ in }, onReply: { _ in }, onEdit: { _ in }, onSave: { _ in }, onShowReply: { _ in })
+            onThread: { _ in }, onReply: { _ in }, onEdit: { _ in }, onSave: { _ in }, onShowReply: { _, _ in })
         let changes = Recorder<Void>()
         withObservationTracking {
             _ = view.reachedStart

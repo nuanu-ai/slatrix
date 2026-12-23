@@ -1376,7 +1376,12 @@ struct RootView: View {
                         onReply: { [session = matrix.notificationSessionID, timeline = matrix.timelineSelectionID] in
                             startReply($0, surface: .conversation, session: session, timeline: timeline)
                         }, onEdit: startEdit, onSave: toggleSave,
-                        onShowReply: { selectRoom(room.id, record: true, eventID: $0) }, onOpenProfile: openProfile,
+                        onShowReply: { quoted, reply in
+                            selectRoom(
+                                room.id, record: true, eventID: quoted, way: reply.map { .quote(in: $0) } ?? .other)
+                        },
+                        onBack: { selectRoom(room.id, record: true, eventID: $0.eventID, way: .back(to: $0)) },
+                        onOpenProfile: openProfile,
                         canPinMessages: canPin(room), onTogglePin: togglePin,
                         onReport: { [timeline = matrix.shownTimelineID] in matrix.record($0, timeline: timeline) },
                         onJumpToLatest: { selectRoom(room.id) }, unreadAnchor: unreadAnchor,
@@ -1573,7 +1578,8 @@ struct RootView: View {
                 onReply: { [session = matrix.notificationSessionID, timeline = matrix.timelineSelectionID] in
                     startReply($0, surface: .thread(rootID: root.eventID), session: session, timeline: timeline)
                 }, onEdit: startEdit, onSave: toggleSave,
-                onShowReply: { selectRoom(room.id, record: true, eventID: $0) }, onOpenProfile: openProfile,
+                onShowReply: { quoted, _ in selectRoom(room.id, record: true, eventID: quoted) },
+                onOpenProfile: openProfile,
                 canPinMessages: canPin(room), onTogglePin: togglePin,
                 onReport: { [identity = matrix.threadReadIdentity] in matrix.record($0, thread: identity) },
                 readKey: matrix.threadReadIdentity, onForward: startForward, onEditCaption: startCaption,
@@ -2153,7 +2159,7 @@ struct RootView: View {
     }
     private func selectRoom(
         _ id: String, record: Bool, eventID: String? = nil, thread: ChatMessage? = nil,
-        threadRootHint: String? = nil, openedWith: Int? = nil,
+        threadRootHint: String? = nil, way: WayBack.Way = .other, openedWith: Int? = nil,
         keepPendingNotification: Bool = false, restoringReply: MessageReplyTarget? = nil
     ) {
         sidebarDrawer = false
@@ -2273,7 +2279,7 @@ struct RootView: View {
                     if !shownRoom { await matrix.resumeRoom(id, at: resumeAnchor) }
                 } else if let destinationEventID {
                     replyRootID = await matrix.jumpToMessage(
-                        roomID: id, eventID: destinationEventID, threadRootHint: threadRootHint)
+                        roomID: id, eventID: destinationEventID, threadRootHint: threadRootHint, way: way)
                 } else if !shownRoom && (thread == nil || requiresRoomSelection) {
                     await matrix.selectRoom(id)
                 }
@@ -3591,6 +3597,8 @@ private struct ReadTracking: View {
         let threadAck = matrix.threadAckToken
         Color.clear
             .onChange(of: context) { _, context in onReadContext(context) }
+            .onChange(of: ReadStatePolicy.isShown(context), initial: true) { matrix.readsConversation = $1 }
+            .onChange(of: ThreadReadPolicy.isShown(thread), initial: true) { matrix.readsThread = $1 }
             .task(
                 id: ReadStatePolicy.automaticTarget(context, hold: inputs.readHold).map {
                     ReconnectReadKey(target: $0, reconnect: reconnect, ackToken: unreadAck)

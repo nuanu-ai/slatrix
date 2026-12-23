@@ -3577,6 +3577,166 @@ extension TimelineHostedTests {
 /// Budgets for the table at the scale of a busy room; see `PerformanceBudgetTests`.
 extension TimelineHostedTests {
     /// Lays out until `body` is on screen and returns how long that took.
+    // MARK: Reading place
+
+    /// The buttons over the composer, as VoiceOver names them.
+    private func buttons(_ harness: Harness) -> [String] {
+        ["Jump to recent", "new message", "Back to reply"].flatMap { accessible($0, in: harness.hosting) }
+            .filter { $0.accessibilityRole?() == .button }.compactMap { $0.accessibilityLabel?() }
+    }
+
+    /// Whether they become just these.
+    private func shows(_ harness: Harness, _ titles: String...) async -> Bool {
+        await eventually { buttons(harness) == titles }
+    }
+
+    private func press(_ title: String, _ harness: Harness) throws {
+        let button = try #require(accessible(title, in: harness.hosting).first { $0.accessibilityRole?() == .button })
+        try #require(button.accessibilityPerformPress?() == true)
+        harness.layout()
+    }
+
+    // capability: conversation.new-below
+    @Test("Scrolled up a little, the button counts what others write below, down again as it is read, and moves no row")
+    func countsNewBelow() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        let reading = try #require(harness.firstVisibleBody)
+        let top = try #require(harness.top(of: reading))
+        #expect(await shows(harness))
+        // Yours from another device, then someone else's.
+        let new = arriving(0..<6)
+        harness.service.messages = old + new.prefix(1)
+        #expect(await eventually { harness.rowCount > old.count + 2 } && buttons(harness).isEmpty)
+        harness.service.messages = old + new.prefix(2)
+        #expect(await shows(harness, "1 new message"))
+        harness.service.messages = old + new
+        #expect(await shows(harness, "3 new messages"))
+        #expect(abs(try #require(harness.top(of: reading)) - top) < 0.5)
+        // Older history changes nothing below; a deleted message no longer counts.
+        harness.service.messages = Self.messages(0..<20, prefix: "Older") + old + new
+        #expect(await eventually { harness.rowCount > 60 } && buttons(harness) == ["3 new messages"])
+        #expect(abs(try #require(harness.top(of: reading)) - top) < 0.5)
+        var left = new
+        left[5].isRedacted = true
+        harness.service.messages = Self.messages(0..<20, prefix: "Older") + old + left
+        #expect(await shows(harness, "2 new messages"))
+        // Reading down to the first of them, then back up.
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        let row = try #require((0..<harness.rowCount).last { table.rect(ofRow: $0).maxY > 0 }) - 1
+        let up = harness.clip.bounds.minY
+        // The second, third, fourth, fifth and sixth message and the deleted one are the last six rows.
+        harness.scroll(
+            toTop: table.rect(ofRow: row - 3).minY + 1 + Self.insets.bottom - harness.clip.bounds.height)
+        #expect(await shows(harness, "1 new message"))
+        harness.scroll(toTop: up)
+        #expect(await shows(harness, "1 new message"))
+        try press("1 new message", harness)
+        #expect(await shows(harness))
+        #expect(abs(harness.distanceFromBottom) < 1)
+    }
+
+    // capability: conversation.new-below
+    @Test("A conversation opened at its New line counts what is left below the screen")
+    func countsBelowTheNewLine() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let room = FakeOpenRoom(
+            Self.room.id,
+            cached: (0..<60).map { index in
+                FakeTimelineItem(
+                    textEvent(
+                        "$m-\(index)", body: "Early \(index)",
+                        sender: index % 3 == 0 ? Self.user : "@other:example.org"))
+            })
+        let harness = Harness(opening: room)
+        defer { harness.close() }
+        var fixture = harness.fixture(Self.room)
+        fixture.unreadAnchor = "$m-19"
+        harness.hosting.rootView = fixture
+        await harness.service.resumeRoom(Self.room.id, at: "$m-19")
+        await settle(harness) { harness.top(of: "Early 20") != nil }
+        let last = try #require(
+            (20..<60).last { index in
+                harness.rowFrame(showing: "$m-\(index)").map { $0.minY < harness.clip.bounds.maxY - Self.insets.bottom }
+                    == true
+            })
+        try #require(last < 50)
+        let left = (last + 1..<60).filter { $0 % 3 != 0 }.count
+        #expect(await shows(harness, "\(left) new messages"))
+    }
+
+    // capability: conversation.new-below
+    @Test("Around an older message, and back in a conversation left with a count, there is none")
+    func staleCountGoes() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.messages = old + arriving(0..<2)
+        #expect(await shows(harness, "1 new message"))
+        var fixture = harness.fixture(Self.room)
+        fixture.timeline = 1
+        harness.service.focusedEventID = "Message-5"
+        harness.hosting.rootView = fixture
+        #expect(await shows(harness, "Jump to recent"))
+        // Another conversation, then this one, read elsewhere meanwhile.
+        harness.service.focusedEventID = nil
+        await harness.service.selectRoom("!other:example.org")
+        harness.service.selectedRoomID = Self.room.id
+        fixture.timeline = 2
+        harness.hosting.rootView = fixture
+        await settle(harness) { harness.top(of: "New 1") != nil }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        #expect(await eventually { harness.top(of: "New 1") == nil } && buttons(harness).isEmpty)
+    }
+
+    // capability: conversation.new-below
+    @Test("What scrolls by unseen, in a window behind another, still counts until the reader is back at it")
+    func unseenStillCounts() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.readsConversation = false
+        harness.service.messages = old + arriving(0..<6)
+        #expect(await shows(harness, "3 new messages"))
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.distanceFromBottom - 40)
+        #expect(harness.cell(showing: "New-5") != nil)
+        await drainMainActor()
+        #expect(buttons(harness) == ["3 new messages"])
+        harness.service.readsConversation = true
+        #expect(await shows(harness))
+    }
+
+    // capability: conversation.new-below
+    @Test("A thread counts the replies below too")
+    func threadCountsReplies() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = Harness()
+        defer { harness.close() }
+        harness.service.threadMessages = old
+        var fixture = harness.fixture(Self.room)
+        fixture.thread = true
+        fixture.threadRootID = old[0].eventID
+        harness.hosting.rootView = fixture
+        await settle(harness) { harness.rowCount > 40 }
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.distanceFromBottom)
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.threadMessages = old + arriving(0..<2)
+        #expect(await shows(harness, "1 new message"))
+    }
+
     private func timeUntilShown(_ body: String, in harness: Harness, after change: () -> Void) async -> Duration {
         let start = ContinuousClock.now
         change()
@@ -3660,6 +3820,7 @@ extension TimelineHostedTests {
         #expect(steps > 1_000)
         #expect(worst < .milliseconds(300), "\(worst)")
     }
+
 
     // capability: conversation.intro
     @Test("A conversation whose loaded history shows nothing loads the rest and shows its intro")

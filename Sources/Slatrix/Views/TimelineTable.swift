@@ -82,7 +82,8 @@ struct TimelineMessageEntry: Hashable {
     var onEdit: (MessageActionTarget) -> Void = { _ in }
     var onSave: (ChatMessage) -> Void = { _ in }
     var onDelete: (MessageActionTarget) -> Void = { _ in }
-    var onShowReply: ((String) -> Void)?
+    /// Goes to a quoted message, from the reply that quotes it.
+    var onShowReply: ((String, String) -> Void)?
     var onOpenProfile: ((String, ChatUser?) -> Void)?
     var onTogglePin: ((ChatMessage) -> Void)?
     var onForward: ((MessageActionTarget) -> Void)?
@@ -111,7 +112,10 @@ struct TimelineMessageEntry: Hashable {
 @MainActor final class TimelineScroller {
     fileprivate var bottom: (() -> Void)?
     fileprivate var anchor: (() -> String?)?
+    fileprivate var place: ((String) -> TimelineMemory.Anchor?)?
     func scrollToBottom() { bottom?() }
+    /// Where on screen a message is; nil until the server has it.
+    func place(of eventID: String) -> TimelineMemory.Anchor? { place?(eventID) }
     /// While the newest message is on screen, the oldest message the screen depends on: the one above the first on
     /// screen, whose sender and time decide how that one is grouped.
     var screenAnchorEventID: String? { anchor?() }
@@ -130,6 +134,8 @@ struct TimelineTable: NSViewRepresentable {
     var focusedEventID: String?
     /// New with each jump, so jumping to the message already focused scrolls back to it.
     var jumpID: UUID?
+    /// Where the jump puts its message, when it goes back to where the reader left it.
+    var jumpOffset: CGFloat? = nil
     /// New with each message or file you send here.
     var sends = 0
     var startsAtUnread: Bool
@@ -146,9 +152,12 @@ struct TimelineTable: NSViewRepresentable {
     var onLoadNewer: () -> Void
     /// The jump this table landed on, once it centres its message.
     var onLand: (UUID) -> Void = { _ in }
-    /// Whether the newest message is on screen, whether to offer "Jump to recent", whether messages sit above the
-    /// top edge (nil until the table shows its rows), and what the read checks need of what it shows.
-    var onScroll: (Bool, Bool, Bool?, PaneReport) -> Void
+    /// Whether the newest message is on screen, whether to offer a way to it (nil for none) with how many new ones are
+    /// below, whether messages sit above the top edge (nil until the table shows its rows), and what the read checks
+    /// need of what it shows.
+    var onScroll: (Bool, Int?, Bool?, PaneReport) -> Void
+    /// Whether the reader can see the pane; what it shows otherwise isn't seen.
+    var isRead = true
     /// What the read checks take the report for; when it changes, the table reports again.
     var readKey: AnyHashable? = nil
     /// The header's and the composer's heights: rows scroll under both, and the reader sees only what is between.
@@ -274,8 +283,13 @@ struct TimelineTable: NSViewRepresentable {
     /// Whether the reader moved the view since the table last put it somewhere.
     private var scrolledByReader = false
     private var atOlderMessage = false
-    private var reported: (Bool, Bool, Bool?, PaneReport)?
-    private var reportedFlags: (Bool, Bool, Bool?)?
+    private var reported: (Bool, Int?, Bool?, PaneReport)?
+    private var reportedFlags: (Bool, Int?, Bool?)?
+    /// What the reader has seen, once the table shows the newest messages, and whether rows changed since.
+    private var place: ReadingPlace?
+    private var placeIsStale = false
+    /// The jump this table landed on.
+    private var landedJump: UUID?
     /// Trailing debounce so pausing mid-drag over an unread item still publishes `PaneReport` without firing every frame.
     private var liveScrollReportTask: DispatchWorkItem?
     /// Where the reader was before the scroll view laid out its clip, which a new size has already moved.
@@ -355,6 +369,11 @@ struct TimelineTable: NSViewRepresentable {
             self?.afterScroll()
         }
         configuration.scroller.anchor = { [weak self] in self?.screenAnchor() }
+        configuration.scroller.place = { [weak self] id in
+            guard let self, let row = rows.last(where: { $0.persistentAnchorEventID == id }), let frame = frame(row.id)
+            else { return nil }
+            return TimelineMemory.Anchor(eventID: id, offset: frame.top - viewport.top)
+        }
         // A jump that landed and went changes nothing; a new one goes again.
         if previous?.focusedEventID != configuration.focusedEventID
             || configuration.jumpID != nil && previous?.jumpID != configuration.jumpID
@@ -378,7 +397,7 @@ struct TimelineTable: NSViewRepresentable {
             reportedFlags = nil
         }
         // A jump within rows already shown changes none of them.
-        if opened, pendingFocus != nil || reported == nil { afterScroll() }
+        if opened, pendingFocus != nil || reported == nil || previous?.isRead != configuration.isRead { afterScroll() }
     }
 
     // MARK: Rows
@@ -398,6 +417,7 @@ struct TimelineTable: NSViewRepresentable {
         let next =
             [TimelineEntry(id: "spacer", kind: .spacer)] + entries + [TimelineEntry(id: "end", kind: .end)]
         guard next != rows || settingsChanged || needsOpen else { return }
+        placeIsStale = true
         let interval = Performance.begin(.timelineApply)
         defer { Performance.end(interval, ["rows": next.count]) }
         // Until rows with content open the table, there is nothing on screen to keep in place.
@@ -825,17 +845,56 @@ struct TimelineTable: NSViewRepresentable {
         return NSRect(x: 0, y: viewport.top, width: scrollView.contentView.bounds.width, height: viewport.height)
     }
 
-    private var report: PaneReport {
+    /// The rows the reader can see, any part of each.
+    private var rowsInView: [Int] {
         let visible = visible
-        let inView = Range(table.rows(in: visible))?.reversed().lazy.compactMap { row -> String? in
-            let rect = self.table.rect(ofRow: row)
-            guard
-                ReadStatePolicy.isSeen(
-                    top: rect.minY, bottom: rect.maxY, screenTop: visible.minY, screenBottom: visible.maxY)
-            else { return nil }
-            return self.rows[row].messageEventID
-        }.first
-        return PaneReport(newestInView: inView, laidOut: rows.last { $0.messageEventID != nil }?.messageEventID)
+        return (Range(table.rows(in: visible)) ?? 0..<0).filter {
+            let rect = table.rect(ofRow: $0)
+            return ReadStatePolicy.isSeen(
+                top: rect.minY, bottom: rect.maxY, screenTop: visible.minY, screenBottom: visible.maxY)
+        }
+    }
+
+    private func report(_ inView: [Int]) -> PaneReport {
+        PaneReport(
+            newestInView: inView.last { rows[$0].messageEventID != nil }.flatMap { rows[$0].messageEventID },
+            laidOut: rows.last { $0.messageEventID != nil }?.messageEventID)
+    }
+
+    /// Follows what the reader has seen, by what the read checks count as seen.
+    private func followReading(_ inView: [Int]) {
+        guard opened, let configuration, configuration.live else { return }
+        let matrix = configuration.context.matrix
+        let me = matrix?.user?.id
+        let messages = rows.lazy.map { $0.readingMessage(me: me) }
+        if place == nil {
+            // Another timeline of the conversation may have shown some of it already.
+            let kept = matrix?.seenMark.flatMap { $0.key == configuration.memoryKey ? $0.eventID : nil }
+            let line = index["unread"].flatMap { rows[$0...].lazy.compactMap(\.persistentAnchorEventID).first }
+            place = ReadingPlace(seen: kept ?? ReadingPlace.opening(messages, line: line), in: messages)
+        } else if placeIsStale {
+            place?.update(messages)
+        }
+        placeIsStale = false
+        if configuration.isRead, let row = inView.last(where: { rows[$0].messageEventID != nil }) {
+            place?.show(row, of: messages)
+        }
+        if !configuration.context.isThread, let key = configuration.memoryKey, key.roomID == matrix?.selectedRoomID {
+            matrix?.seenMark = (key, place?.seen)
+        }
+    }
+
+    /// Ends the ways back to what is on screen again, once a jump that has them landed.
+    private func followWaysBack(_ inView: [Int]) {
+        guard opened, pendingFocus == nil, let configuration, !configuration.context.isThread,
+            let matrix = configuration.context.matrix, let jump = matrix.jump, !jump.back.isEmpty,
+            jump.landed.contains(nil) || jump.id == landedJump
+        else { return }
+        let shown = Set(inView.compactMap { rows[$0].anchorEventID })
+        let newest = configuration.live && rows.last { $0.anchorEventID != nil }?.anchorEventID.map(shown.contains) == true
+        guard WayBack.showed(jump.back, onScreen: shown, newest: newest) != jump.back else { return }
+        // SwiftUI state; never changed from inside its own update or layout.
+        DispatchQueue.main.async { matrix.showed(shown, newest: newest, since: jump.id) }
     }
 
     private func frame(_ id: String) -> Policy.RowFrame? {
@@ -1009,11 +1068,15 @@ struct TimelineTable: NSViewRepresentable {
         let focused = pendingFocus.flatMap { focus in rows.first { $0.anchorEventID == focus }?.id }
         if focused != nil { landed() }
         let remembered = configuration.live || restoresReadingPosition ? rememberedPosition : nil
-        let opening = Policy.opening(
+        var opening = Policy.opening(
             focusedRowID: restoresReadingPosition ? nil : focused, unreadRowID: index["unread"] == nil ? nil : "unread",
             startsAtUnread: configuration.startsAtUnread, remembered: remembered, startsAtTop: openAtTop,
             contains: { index[$0] != nil })
         let held = known.count
+        if let offset = configuration.jumpOffset, case .centered(let id) = opening {
+            measureAnchor(id)
+            if let row = frame(id) { opening = Policy.landing(on: row, in: viewport, offset: offset) ?? opening }
+        }
         scroll(to: opening)
         settle(keeping: opening)
         stopLoading()
@@ -1022,6 +1085,7 @@ struct TimelineTable: NSViewRepresentable {
             switch opening {
             case .bottom: 0
             case .centered: 3
+            case _ where configuration.jumpOffset != nil: 3
             case _ where opening == remembered: 1
             case .top: 4
             default: 2
@@ -1461,20 +1525,18 @@ struct TimelineTable: NSViewRepresentable {
         closeGap()
         if let pendingFocus, let row = rows.first(where: { $0.anchorEventID == pendingFocus }) {
             landed()
-            if let frame = frame(row.id), let position = Policy.landing(on: frame, in: viewport) {
+            if let frame = frame(row.id), let position = Policy.landing(on: frame, in: viewport, offset: configuration.jumpOffset)
+            {
                 scrolledByReader = false
                 glide(to: position)
             }
             if !configuration.context.isThread { Performance.finishOnScreen(.roomOpen, ["rows": rows.count]) }
         }
         updateHover()
-        let viewport = viewport
-        let flags = (
-            viewport.isAtBottom,
-            opened
-                && Policy.showsJumpToLatest(viewport, live: configuration.live, scrolledByReader: scrolledByReader),
-            opened ? viewport.top > 0.5 : nil
-        )
+        let inView = rowsInView
+        followReading(inView)
+        followWaysBack(inView)
+        let flags = flags(configuration)
         // During trackpad momentum, only dispatch SwiftUI state updates immediately when chrome flags (bottom / jump
         // button / scrolled edge) flip; a 150 ms trailing debounce still reports read-state if the reader pauses with
         // a scrollbar thumb held down, without firing on every 120 Hz scroll frame.
@@ -1483,7 +1545,7 @@ struct TimelineTable: NSViewRepresentable {
             liveScrollReportTask = nil
             if reportedFlags.map({ $0 != flags }) ?? true {
                 reportedFlags = flags
-                let state = (flags.0, flags.1, flags.2, report)
+                let state = (flags.0, flags.1, flags.2, report(inView))
                 reported = state
                 DispatchQueue.main.async { configuration.onScroll(state.0, state.1, state.2, state.3) }
             } else {
@@ -1491,17 +1553,10 @@ struct TimelineTable: NSViewRepresentable {
                     MainActor.assumeIsolated {
                         guard let self, self.liveScrolling, let configuration = self.configuration else { return }
                         self.liveScrollReportTask = nil
-                        let viewport = self.viewport
-                        let state = (
-                            viewport.isAtBottom,
-                            self.opened
-                                && Policy.showsJumpToLatest(
-                                    viewport, live: configuration.live, scrolledByReader: self.scrolledByReader),
-                            self.opened ? viewport.top > 0.5 : nil,
-                            self.report
-                        )
+                        let flags = self.flags(configuration)
+                        let state = (flags.0, flags.1, flags.2, self.report(self.rowsInView))
                         if self.reported.map({ $0 != state }) ?? true {
-                            self.reportedFlags = (state.0, state.1, state.2)
+                            self.reportedFlags = flags
                             self.reported = state
                             configuration.onScroll(state.0, state.1, state.2, state.3)
                         }
@@ -1513,7 +1568,7 @@ struct TimelineTable: NSViewRepresentable {
         } else {
             liveScrollReportTask?.cancel()
             liveScrollReportTask = nil
-            let state = (flags.0, flags.1, flags.2, report)
+            let state = (flags.0, flags.1, flags.2, report(inView))
             if reported.map({ $0 != state }) ?? true {
                 reportedFlags = flags
                 reported = state
@@ -1524,10 +1579,18 @@ struct TimelineTable: NSViewRepresentable {
         checkHistory()
     }
 
+    private func flags(_ configuration: TimelineTable) -> (Bool, Int?, Bool?) {
+        let viewport = viewport
+        let far = Policy.showsJumpToLatest(viewport, live: configuration.live, scrolledByReader: scrolledByReader)
+        let new = viewport.isAtBottom ? nil : place?.count(around: !configuration.live)
+        return (viewport.isAtBottom, opened ? new ?? (far ? 0 : nil) : nil, opened ? viewport.top > 0.5 : nil)
+    }
+
     /// The focus is on screen; a jump that put it there landed, once.
     private func landed() {
         pendingFocus = nil
         guard let configuration, let jump = configuration.jumpID else { return }
+        landedJump = jump
         // SwiftUI state; never changed from inside its own update or layout.
         DispatchQueue.main.async { [weak self] in
             guard self?.scrollView.window != nil else { return }
@@ -1914,6 +1977,13 @@ extension TimelineEntry {
         }
     }
 
+    /// What the row holds of what the reader has seen: a message or notice the server has.
+    fileprivate func readingMessage(me: String?) -> ReadingPlace.Message? {
+        guard let id = persistentAnchorEventID else { return nil }
+        guard case .message(let entry) = kind else { return ReadingPlace.Message(id: id, counts: false) }
+        return ReadingPlace.Message(id: id, counts: entry.message.senderID != me && !entry.message.isRedacted)
+    }
+
     /// When a message or notice was sent; nil for other rows.
     fileprivate var sentAt: Date? {
         switch kind {
@@ -2298,7 +2368,8 @@ struct TimelineRow: View, Equatable {
                         return ReplyPreviewView(
                             matrix: matrix, message: message, preview: preview,
                             origin: needsOrigin ? context.actionTarget(for: message) : nil,
-                            onOpen: context.onShowReply, onOpenThread: context.onThread)
+                            onOpen: context.onShowReply.map { show in { show($0, message.eventID) } },
+                            onOpenThread: context.onThread)
                     },
                     attachment: message.attachment.map {
                         AttachmentView(

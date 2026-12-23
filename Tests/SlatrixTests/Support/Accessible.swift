@@ -47,7 +47,7 @@ import AppKit
 
     static func listen() {
         listeners += 1
-        if listeners == 1 { NSApp.accessibilitySetValue(true, forAttribute: enhanced) }
+        if listeners == 1 { NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced) }
     }
 
     static func done() {
