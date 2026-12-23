@@ -34,6 +34,8 @@ OWNER = "@owner:test.invalid"
 class Phone:
     def __init__(self, serial):
         self.serial = serial
+        if "1" not in (self.adb("shell", "getprop", name).strip() for name in ("ro.boot.qemu", "ro.kernel.qemu")):
+            raise SystemExit(f"{serial} is not an emulator: this would wipe the debug app on it")
 
     def adb(self, *args):
         return subprocess.run(["adb", "-s", self.serial, *args], check=True, capture_output=True, text=True).stdout
@@ -49,9 +51,17 @@ class Phone:
     def quit(self):
         self.adb("shell", "am", "force-stop", APP)
 
-    def dark(self, on):
-        """Changing it, Android makes the Activity anew with what it showed."""
-        self.adb("shell", "cmd", "uimode", "night", on)
+    def resumed(self):
+        return bool(re.search(r"topResumedActivity=.*" + re.escape(APP) + "/", self.adb("shell", "dumpsys", "activity", "activities")))
+
+    def night(self, *mode):
+        """The night mode, set to `mode` if given."""
+        return self.adb("shell", "cmd", "uimode", "night", *mode).split()[-1]
+
+    def activity(self):
+        """Which instance of the Activity there is; Android makes another when the night mode changes."""
+        found = re.search(r"Local Activity (\w+)", self.adb("shell", "dumpsys", "activity", APP + "/ai.nuanu.slatrix.MainActivity"))
+        return found and found[1]
 
     def key(self, name):
         self.adb("shell", "input", "keyevent", "KEYCODE_" + name)
@@ -79,12 +89,22 @@ class Phone:
         raise SystemExit(f"FAILED: nothing on screen says {label}")
 
     async def tap(self, label):
-        self.adb("shell", "input", "tap", *map(str, await self.shows(label)))
+        """Finds `label`, and returns what taps it."""
+        where = map(str, await self.shows(label))
+        return lambda: self.adb("shell", "input", "tap", *where)
 
     async def fill(self, label, text):
-        await self.tap(label)
+        (await self.tap(label))()
         self.adb("shell", "input", "text", text)
         self.key("ENTER")
+
+
+async def until(met, what):
+    for _ in range(50):
+        if met():
+            return
+        await asyncio.sleep(0.2)
+    raise SystemExit(f"FAILED: {what}")
 
 
 async def check(directory, phone):
@@ -127,6 +147,13 @@ async def check(directory, phone):
                 await asyncio.sleep(0.2)
             raise SystemExit(f"FAILED: {step}: {await unread(room, thread)} still unread")
 
+        async def reads(step, act, room, thread=None, waiting=1):
+            """`act` reads it, and nothing did before."""
+            if (left := await unread(room, thread)) != waiting:
+                raise SystemExit(f"FAILED: before {step}: {left} unread, not {waiting}")
+            act()
+            await becomes_read(step, room, thread)
+
         async def stays_unread(step, room, thread=None):
             await asyncio.sleep(2)
             if (left := await unread(room, thread)) != 1:
@@ -135,6 +162,7 @@ async def check(directory, phone):
 
         alpha, beta, gamma = await channel("alpha"), await channel("beta"), await channel("gamma")
         untouched = await unread(gamma)
+        night = phone.night()
         phone.adb("reverse", f"tcp:{port}", f"tcp:{port}")
         try:
             phone.install()
@@ -142,16 +170,13 @@ async def check(directory, phone):
             await phone.fill("^Homeserver$", f"http://127.0.0.1:{port}")
             await phone.fill("^Username$", "owner")
             await phone.fill("^Password$", password)
-            await phone.tap(r"\balpha\b")
-            await becomes_read("opening a channel reads it", alpha)
+            await reads("opening a channel reads it", await phone.tap(r"\balpha\b"), alpha, waiting=untouched)
             phone.key("BACK")
-            await phone.tap(r"\bbeta\b")
-            await becomes_read("opening the next one reads it", beta)
+            await reads("opening the next one reads it", await phone.tap(r"\bbeta\b"), beta, waiting=untouched)
             await send(alpha, "While you are in beta")
             await stays_unread("what comes to a channel that isn't open stays unread", alpha)
             phone.key("BACK")
-            await phone.tap(r"\balpha\b")
-            await becomes_read("coming back reads it", alpha)
+            await reads("coming back reads it", await phone.tap(r"\balpha\b"), alpha)
 
             await send(alpha, "While you are at the end")
             await becomes_read("what comes while the end is on screen is read", alpha)
@@ -160,14 +185,13 @@ async def check(directory, phone):
             await send(alpha, "While you are scrolled up")
             await phone.shows("^1 new message")
             await stays_unread("what comes while scrolled up stays unread", alpha)
-            await phone.tap("^1 new message")
-            await becomes_read("going down to it reads it", alpha)
+            await reads("going down to it reads it", await phone.tap("^1 new message"), alpha)
 
             phone.key("HOME")
+            await until(lambda: not phone.resumed(), "the app is still in front after Home")
             await send(alpha, "While the app is in the background")
             await stays_unread("what comes in the background stays unread", alpha)
-            phone.launch()
-            await becomes_read("returning to the app reads it", alpha)
+            await reads("returning to the app reads it", phone.launch, alpha)
 
             phone.quit()
             await send(alpha, "While the app is closed")
@@ -176,22 +200,23 @@ async def check(directory, phone):
             await stays_unread("after a restart, a channel nobody opened stays unread", alpha)
             if (left := [await unread(beta), await unread(gamma)]) != [0, untouched]:
                 raise SystemExit(f"FAILED: a restart changed what is read: {left}, not {[0, untouched]}")
-            await phone.tap(r"\balpha\b")
-            await becomes_read("opening it after a restart reads it", alpha)
+            await reads("opening it after a restart reads it", await phone.tap(r"\balpha\b"), alpha)
 
+            older = await send(alpha, "The root of an older thread")
+            await send(alpha, "A reply nobody opens", older)
             root = await send(alpha, "The root of a thread")
             await becomes_read("the root of a thread is read as it comes", alpha)
             await send(alpha, "A reply", root)
-            await phone.shows("1 reply")
-            await stays_unread("its reply stays unread in the channel", alpha, root)
-            await phone.tap("1 reply")
-            await becomes_read("opening the thread reads it", alpha, root)
+            await send(alpha, "Another reply", root)
+            await reads("opening a thread reads it", await phone.tap("2 replies"), alpha, root, waiting=2)
+            await stays_unread("another thread stays unread", alpha, older)
             await send(alpha, "While the thread is open")
             await stays_unread("what comes to the channel under the thread stays unread", alpha)
-            phone.key("BACK")
-            await becomes_read("closing the thread reads it", alpha)
+            await reads("closing the thread reads it", lambda: phone.key("BACK"), alpha)
 
-            phone.dark("yes")
+            before = phone.activity()
+            phone.night("no" if night == "yes" else "yes")
+            await until(lambda: phone.activity() not in (None, before), "Android didn't rebuild the screen")
             await send(alpha, "After Android rebuilt the screen")
             await becomes_read("a rebuilt screen reads what comes", alpha)
         except BaseException:
@@ -199,7 +224,7 @@ async def check(directory, phone):
             raise
         finally:
             phone.quit()
-            phone.dark("no")
+            phone.night(night)
             phone.adb("reverse", "--remove", f"tcp:{port}")
 
 
