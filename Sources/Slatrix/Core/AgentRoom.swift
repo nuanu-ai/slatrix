@@ -114,11 +114,6 @@ enum AgentRoom {
             try await load(room, root: nil, pageSize: 20) { !$0.isEmpty }.events.last?.id
         }
         let (changes, changed) = AsyncStream.makeStream(of: Int.self)
-        let end = Task {
-            try await Task.sleep(until: deadline)
-            changed.finish()
-        }
-        defer { end.cancel() }
         var listening: [(timeline: Timeline, handle: TaskHandle)] = []
         defer { for (_, handle) in listening { handle.cancel() } }
         for (index, room) in rooms.enumerated() {
@@ -132,6 +127,12 @@ enum AgentRoom {
             if last == nil { last = try await newest(in: room) }
             if let last { try await move(room.id(), last) }
         }
+        // Only now, so that what is there already is looked at however long getting here took.
+        let end = Task {
+            try await Task.sleep(until: deadline)
+            changed.finish()
+        }
+        defer { end.cancel() }
         var after = after
         for await index in changes {
             let room = rooms[index]
@@ -147,10 +148,8 @@ enum AgentRoom {
             after = nil
             var (news, heard) = ([ChatMessage](), start)
             for event in events {
-                if event.sender != user, let message = messages([event], in: room).first,
-                    root == nil || message.threadRootID == root
-                {
-                    // A key often comes just after its message.
+                if event.sender != user, let message = messages([event], in: room).first {
+                    // A key often comes just after its message, and only then does the message tell its thread.
                     let patience = 10 + message.timestamp.timeIntervalSinceNow
                     if message.isLocked, patience > 0, patience < 20 {
                         Task {
@@ -159,8 +158,8 @@ enum AgentRoom {
                         }
                         break
                     }
-                    var isNews = !mentionsOnly
-                    if mentionsOnly { isNews = await isAddressed(event, to: user, in: room) }
+                    var isNews = root == nil || message.threadRootID == root
+                    if isNews, mentionsOnly { isNews = await isAddressed(event, to: user, in: room) }
                     if isNews { news.append(message) }
                 }
                 heard = event.id

@@ -269,11 +269,13 @@ struct AgentRoomTests {
     /// What a wait answers with, and the event it goes on from.
     private func hear(
         _ room: Room, after: String, thread: String? = nil, mentionsOnly: Bool = false,
+        for time: Duration = .seconds(30),
         as user: String = "@bot:example.org"
     ) async throws -> (bodies: [String], place: String?) {
+        let places = Recorder<String>()
         let news = try await AgentRoom.wait(
-            in: [room], root: thread, after: after, mentionsOnly: mentionsOnly, user: user, until: .now + .seconds(30),
-            place: { _ in nil }, move: { _, _ in })
+            in: [room], root: thread, after: after, mentionsOnly: mentionsOnly, user: user, until: .now + time,
+            place: { _ in places.all.last }, move: { places.append($1) })
         return (news?.messages.map(\.body) ?? [], news?.place)
     }
 
@@ -290,13 +292,22 @@ struct AgentRoomTests {
         #expect(first.bodies == ["hi"] && first.place == "$hi")
 
         let opened = room.timelines.all.count
-        let waiting = Task { try await hear(room, after: "$hi").bodies }
+        let waiting = Task { try await hear(room, after: "$hi", thread: "$root").bodies }
         // One timeline listens and another reads.
         #expect(await eventually { room.timelines.all.count > opened + 1 })
-        let read = FakeTimelineItem(textEvent("$new", body: "secret", timestamp: now))
+        let read = FakeTimelineItem(textEvent("$new", body: "secret", timestamp: now, thread: "$root"))
         room.cached = known + [read]
         room.timelines.all[opened].emit([.set(index: 2, value: read)])
         #expect(try await waiting.value == ["secret"])
+    }
+
+    // capability: agents.wait
+    @Test("What came before a wait is heard even when its time runs out on the way")
+    func waitOutOfTime() async throws {
+        let room = FakeOpenRoom(
+            "!dev:example.org",
+            cached: ["old", "hi"].map { FakeTimelineItem(textEvent("$" + $0, body: $0)) })
+        #expect(try await hear(room, after: "$old", for: .zero).bodies == ["hi"])
     }
 
     // capability: agents.wait
