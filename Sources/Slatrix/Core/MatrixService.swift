@@ -2211,17 +2211,21 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         loadPersistedSendFailures(accountID: id)
         loadPersistedParticipatedThreads(accountID: id)
         beginInitialSendQueueReplay()
-        try await connectionRecovery.attach(
-            service, client: newClient, homeserverURL: homeserverURL,
-            onSendingResumed: { [weak self] in self?.refusedChanges?.cancel() },
-            onSendQueueUpdate: { [weak self] roomID, update in
-                guard let self, self.sessionGeneration == generation, self.connectionStopTask == nil else { return }
-                self.handleSendQueueUpdate(roomID: roomID, update: update)
-            },
-            onUpdate: { [weak self] feedback in
-                guard let self, self.sessionGeneration == generation, self.connectionStopTask == nil else { return }
-                self.applyConnection(feedback)
-            })
+        do {
+            try await connectionRecovery.attach(
+                service, client: newClient, homeserverURL: homeserverURL,
+                onSendingResumed: { [weak self] in self?.refusedChanges?.cancel() },
+                onSendQueueUpdate: { [weak self] roomID, update in
+                    guard let self, self.sessionGeneration == generation, self.connectionStopTask == nil else { return }
+                    self.handleSendQueueUpdate(roomID: roomID, update: update)
+                },
+                onUpdate: { [weak self] feedback in
+                    guard let self, self.sessionGeneration == generation, self.connectionStopTask == nil else { return }
+                    self.applyConnection(feedback)
+                })
+        } catch is CancellationError where sessionExpired {
+            // The server revoked the session meanwhile, which stopped recovery under this.
+        }
         Task { @MainActor [weak self] in
             guard let self, self.sessionGeneration == generation else { return }
             self.finishInitialSendQueueReplay()

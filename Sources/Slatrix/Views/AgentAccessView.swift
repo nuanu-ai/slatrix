@@ -96,7 +96,7 @@ struct AgentAccessView: View {
         if results.isEmpty, !query.isEmpty {
             Text("No matching channels").foregroundStyle(colors.textSecondary)
         }
-        LazyVStack(spacing: m.sp8) {
+        LazyVStack(spacing: 0) {
             ForEach(results) { room in
                 let duplicate = duplicates.contains(room.name)
                 HStack(spacing: m.sp8) {
@@ -116,8 +116,10 @@ struct AgentAccessView: View {
                         canPost: room.canPostMessages != false, busy: changing[room.id] != nil
                     ) { level in change(level, in: room.id) }
                 }
+                .padding(m.sp8).modifier(SidebarRowFill(selected: false))
+                if room.id != results.last?.id { Divider().overlay(colors.border).padding(.horizontal, m.sp8) }
             }
-        }
+        }.padding(.horizontal, -m.sp8)
     }
 
     private func change(_ level: AgentPermission, in roomID: String) {

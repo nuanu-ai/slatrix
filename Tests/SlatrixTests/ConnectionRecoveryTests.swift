@@ -683,7 +683,8 @@ struct ConnectionRecoveryTests {
         service.emit(.offline)
         try #require(await eventually { cancelledStall.isWaiting })
         network.continuation.yield(.offline)
-        try #require(await eventually { recovery.feedback.state == .offline })
+        // The SDK alone says offline too; only without a network is there nothing to retry.
+        try #require(await eventually { recovery.feedback.state == .offline && !recovery.feedback.canRetry })
         cancelledStall.release()
         await drainMainActor()
         #expect(service.stopCount == 0 && service.startCount == 0 && firedAttempts.isEmpty)
