@@ -1,6 +1,10 @@
 # /// script
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["aiohttp==3.14.5", "matrix-synapse==1.165.0"]
+#
+# # Synapse's own build strips its library, and macOS 27.2 doesn't load the result.
+# [tool.uv.extra-build-variables]
+# matrix-synapse = { CARGO_PROFILE_RELEASE_STRIP = "none" }
 # ///
 """uv run android/tests/reading.py --serial emulator-5554, after :app:assembleDebug.
 
