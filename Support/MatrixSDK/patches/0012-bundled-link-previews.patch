@@ -100,10 +100,20 @@ index 9ca4464..43b8402 100644
  
  #[derive(Clone, uniffi::Record)]
 diff --git a/crates/matrix-sdk-common/src/deserialized_responses.rs b/crates/matrix-sdk-common/src/deserialized_responses.rs
-index ef9e2b0..e676663 100644
+index ef9e2b0..b74bdd4 100644
 --- a/crates/matrix-sdk-common/src/deserialized_responses.rs
 +++ b/crates/matrix-sdk-common/src/deserialized_responses.rs
-@@ -580,6 +580,7 @@ impl TimelineEvent {
+@@ -19,7 +19,8 @@ use ruma::{
+     OwnedUserId,
+     events::{
+         AnySyncMessageLikeEvent, AnySyncTimelineEvent, AnyTimelineEvent, AnyToDeviceEvent,
+-        MessageLikeEventType, room::encrypted::EncryptedEventScheme,
++        MessageLikeEventType,
++        room::{encrypted::EncryptedEventScheme, message::UrlPreview},
+     },
+     push::Action,
+     serde::{
+@@ -580,6 +581,7 @@ impl TimelineEvent {
          push_actions: Option<Vec<Action>>,
          max_timestamp: MilliSecondsSinceUnixEpoch,
      ) -> Self {
@@ -111,7 +121,7 @@ index ef9e2b0..e676663 100644
          let raw = kind.raw();
  
          let timestamp = extract_timestamp(raw, max_timestamp);
-@@ -604,7 +605,7 @@ impl TimelineEvent {
+@@ -604,7 +606,7 @@ impl TimelineEvent {
              "`TimelineEvent::to_decrypted` has been called on an already decrypted `TimelineEvent`."
          );
  
@@ -120,35 +130,50 @@ index ef9e2b0..e676663 100644
  
          Self {
              // We could clone `self.event_id`, but we prefer to re-parse the
-@@ -953,6 +954,42 @@ pub enum TimelineEventKind {
+@@ -953,6 +955,57 @@ pub enum TimelineEventKind {
  }
  
  impl TimelineEventKind {
-+    /// Leaves out the link previews of a message when they can't be read,
-+    /// which would otherwise keep the whole message from being read.
++    /// Leaves out the link previews of a message, or of an edit bundled with
++    /// it, when they can't be read. They would otherwise keep all of it from
++    /// being read.
 +    fn without_unreadable_previews(mut self) -> Self {
 +        fn clean<T>(event: &mut Raw<T>) {
 +            const FIELDS: [&str; 2] = ["com.beeper.linkpreviews", "m.url_previews"];
 +
 +            let json = event.json().get();
-+            if !FIELDS.iter().any(|field| json.contains(field))
-+                || event.deserialize_as_unchecked::<AnySyncTimelineEvent>().is_ok()
-+            {
++            if !FIELDS.iter().any(|field| json.contains(field)) {
 +                return;
 +            }
-+
 +            let Ok(mut value) = event.deserialize_as_unchecked::<serde_json::Value>() else {
 +                return;
 +            };
-+            for content in ["/content", "/content/m.new_content"] {
-+                if let Some(content) =
-+                    value.pointer_mut(content).and_then(|content| content.as_object_mut())
-+                {
-+                    content.retain(|field, _| !FIELDS.contains(&field.as_str()));
-+                }
++
++            let mut cleaned = false;
++            for content in [
++                "/content",
++                "/content/m.new_content",
++                "/unsigned/m.relations/m.replace/content",
++                "/unsigned/m.relations/m.replace/content/m.new_content",
++            ] {
++                let Some(content) = value.pointer_mut(content).and_then(|c| c.as_object_mut())
++                else {
++                    continue;
++                };
++                // The two names are of one field, which can be there only once.
++                let mut found = false;
++                content.retain(|field, previews| {
++                    if !FIELDS.contains(&field.as_str()) {
++                        return true;
++                    }
++                    let keep = !found && Option::<Vec<UrlPreview>>::deserialize(&*previews).is_ok();
++                    found |= keep;
++                    cleaned |= !keep;
++                    keep
++                });
 +            }
-+            if let Ok(cleaned) = Raw::new(&value) {
-+                *event = cleaned.cast_unchecked();
++            if cleaned && let Ok(value) = Raw::new(&value) {
++                *event = value.cast_unchecked();
 +            }
 +        }
 +
@@ -163,3 +188,12 @@ index ef9e2b0..e676663 100644
      /// Returns a reference to the (potentially decrypted) Matrix event inside
      /// this `TimelineEvent`.
      pub fn raw(&self) -> &Raw<AnySyncTimelineEvent> {
+@@ -1352,6 +1405,8 @@ struct SyncTimelineEventDeserializationHelperV1 {
+ impl From<SyncTimelineEventDeserializationHelperV1> for TimelineEvent {
+     fn from(value: SyncTimelineEventDeserializationHelperV1) -> Self {
+         let SyncTimelineEventDeserializationHelperV1 { kind, timestamp, push_actions } = value;
++        // It may have been stored before previews were read.
++        let kind = kind.without_unreadable_previews();
+ 
+         // If `timestamp` is `None`, it is very likely that the event was
+         // serialised before the addition of the `timestamp` field. We _could_

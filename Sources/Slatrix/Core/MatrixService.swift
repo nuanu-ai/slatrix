@@ -3626,8 +3626,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             target = try requireTimeline()
         }
         let room = try requireRoom(roomID)
-        let mentions = mentions(message)
-        let content = try MatrixMapping.content(message, card: await card()).withMentions(mentions: mentions)
+        let mentioned = mentions(message)
+        let linkCard = await card()
+        let content = try MatrixMapping.content(message, card: linkCard).withMentions(mentions: mentioned)
         let echo = alsoToChannel && threadRootID != nil ? try await SentEcho(room) : nil
         // Thread timelines infer their own relation. Extra JSON cannot override
         // that fallback relation, so an explicit quote must use sendReply.
@@ -3653,7 +3654,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         if let echo {
             // A session that ended while the send was out has already let go of its copies.
             if session == sessionGeneration {
-                copyToChannel(message, once: echo, room: room, session: session)
+                copyToChannel(message, card: linkCard, once: echo, room: room, session: session)
             } else {
                 echo.cancel()
             }
@@ -3683,7 +3684,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     /// The channel's copy of a thread reply, sent once the reply has an event ID to quote. The send queue only takes
     /// replies that stay in the replied-to event's thread, so the copy goes out directly.
     /// `session` is the one the reply was sent in: a copy never goes out through a session that has since ended.
-    private func copyToChannel(_ message: ComposerFormat.Message, once echo: SentEcho, room: Room, session: UUID) {
+    private func copyToChannel(
+        _ message: ComposerFormat.Message, card: LinkCard?, once echo: SentEcho, room: Room, session: UUID
+    ) {
         pendingCopies.append(echo)
         Task {
             let replyID = await echo.sentEventID()
@@ -3691,7 +3694,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             guard let replyID, session == sessionGeneration else { return }
             do {
                 _ = try await room.sendRaw(
-                    eventType: "m.room.message", content: ChannelCopy.content(message, replyTo: replyID))
+                    eventType: "m.room.message", content: ChannelCopy.content(message, card: card, replyTo: replyID))
             } catch {
                 guard session == sessionGeneration else { return }
                 errorMessage = "Your reply is in the thread, but it couldn’t also be sent to the conversation."
@@ -4469,8 +4472,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             throw MatrixServiceError.request("This message can’t be edited.")
         }
         let message = ComposerFormat.message(draft: body)
-        let mentions = mentions(message)
-        let content = try MatrixMapping.content(message, card: await card()).withMentions(mentions: mentions)
+        let mentioned = mentions(message)
+        let content = try MatrixMapping.content(message, card: await card()).withMentions(mentions: mentioned)
         do {
             try await timeline.edit(
                 eventOrTransactionId: .eventId(eventId: target.message.eventID),

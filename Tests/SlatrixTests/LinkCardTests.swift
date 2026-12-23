@@ -203,6 +203,19 @@ struct LinkCardTests {
                     ]) { $1 }),
                 message("$second", 2, ["msgtype": "m.text", "body": "Fxied"]),
                 message("$first", 1, text("Read https://example.org/a")),
+                // A correction that came with the message it corrects.
+                message("$old", 0, ["msgtype": "m.text", "body": "Odl"]).merging([
+                    "unsigned": [
+                        "m.relations": [
+                            "m.replace": message(
+                                "$oldEdit", 4,
+                                text("* Old").merging([
+                                    "m.new_content": text("Old"),
+                                    "m.relates_to": ["rel_type": "m.replace", "event_id": "$old"],
+                                ]) { $1 })
+                        ]
+                    ]
+                ]) { $1 },
             ])
         let scratch = try TemporaryDirectory()
         let reader = try await signIn("reader", to: server, in: scratch)
@@ -211,7 +224,7 @@ struct LinkCardTests {
         let handle = await timeline.addListener(listener: received)
         defer { handle.cancel() }
         _ = try await timeline.paginateBackwards(numEvents: 20)
-        #expect(await eventually { received.messages.map(\.body) == ["Read https://example.org/a", "Fixed"] })
+        #expect(await eventually { received.messages.map(\.body) == ["Old", "Read https://example.org/a", "Fixed"] })
         #expect(received.messages.allSatisfy { $0.linkCard == nil })
     }
 

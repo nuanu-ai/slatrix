@@ -51,6 +51,19 @@ class MatrixForwardTest {
         assertNull(MatrixForward(ForwardClient(source, encrypted)).forward(text, source.id(), encrypted.id()))
     }
 
+    // capability: message.forward
+    @Test fun aLinksCardLosesItsPictureOnlyOnTheWayIntoAnEncryptedConversation() = runTest {
+        val source = ForwardRoom("!design:example.org")
+        fun card(image: String?) = MessageType.Text(TextMessageContent("https://example.org/a", null,
+            listOf(UrlPreview("https://example.org/a", "A page", null, image))))
+        for ((state, image) in listOf(EncryptionState.NOT_ENCRYPTED to "mxc://example.org/pic", EncryptionState.ENCRYPTED to null)) {
+            val destination = ForwardRoom("!general:example.org", state)
+            assertNull(MatrixForward(ForwardClient(source, destination))
+                .forward(card("mxc://example.org/pic"), source.id(), destination.id()))
+            assertEquals(card(image), destination.timeline.sent.single().type)
+        }
+    }
+
     @Test fun aConversationYouCantPostInOrHaveLeftIsRefused() = runTest {
         val source = ForwardRoom("!design:example.org")
         val readOnly = ForwardRoom("!announcements:example.org", canPost = false)

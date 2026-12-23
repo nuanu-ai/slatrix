@@ -47,7 +47,8 @@ struct SendToChannelTests {
         "The channel's copy of a thread reply, from spec/send-to-channel.json",
         arguments: try SharedSpec.decode("spec/send-to-channel.json", as: Spec.self).send)
     func copy(spec: Send) throws {
-        let content = try ChannelCopy.content(ComposerFormat.message(draft: spec.draft), replyTo: spec.replyTo)
+        let content = try ChannelCopy.content(
+            ComposerFormat.message(draft: spec.draft), card: nil, replyTo: spec.replyTo)
         #expect(try JSONDecoder().decode(JSON.self, from: Data(content.utf8)) == spec.content)
     }
 
@@ -93,18 +94,22 @@ struct SendToChannelServiceTests {
     func copiesOnceSent(sentBeforeTheSendReturns: Bool) async throws {
         let thread = FakeLiveTimeline([])
         configure(thread: thread)
+        let link = try #require(URL(string: "https://example.org/a"))
+        let card = LinkCard(link: link, title: "A page", detail: nil, image: "mxc://example.org/pic")
 
         if sentBeforeTheSendReturns {
             thread.sendGate.arm()
             let sending = Task {
-                try await service.sendMessage("On it", threadRootID: "$root", roomID: room.id(), alsoToChannel: true)
+                try await service.sendMessage(
+                    "On it", card: { card }, threadRootID: "$root", roomID: room.id(), alsoToChannel: true)
             }
             #expect(await eventually { thread.sendGate.isWaiting })
             room.queue(.sentEvent(transactionId: "txn-1", eventId: "$reply"))
             thread.sendGate.release()
             try await sending.value
         } else {
-            try await service.sendMessage("On it", threadRootID: "$root", roomID: room.id(), alsoToChannel: true)
+            try await service.sendMessage(
+                "On it", card: { card }, threadRootID: "$root", roomID: room.id(), alsoToChannel: true)
             room.queue(.sentEvent(transactionId: "txn-1", eventId: "$reply"))
         }
 
@@ -113,6 +118,14 @@ struct SendToChannelServiceTests {
         let fields = try copy()
         #expect(fields["body"] == .string("On it"))
         #expect(fields["m.relates_to"] == .object(["m.in_reply_to": .object(["event_id": .string("$reply")])]))
+        #expect(
+            fields["com.beeper.linkpreviews"]
+                == .array([
+                    .object([
+                        "matched_url": .string(link.absoluteString), "og:title": .string("A page"),
+                        "og:image": .string("mxc://example.org/pic"),
+                    ])
+                ]))
     }
 
     // capability: thread.send-to-channel
