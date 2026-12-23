@@ -6591,19 +6591,34 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
     }
     @ObservationIgnored private var signingSession: UUID?
-    /// Signs this device with the account's own identity, replacing one whose keys are gone. Element exchanges
-    /// encrypted messages only with signed devices. For an account that has no other device to vouch for this one.
-    func signDevice(password: String) async throws {
+    /// Signs this device with the account's own identity, since Element exchanges encrypted messages only with signed
+    /// devices. Returns the recovery key that brings the identity to the next device, when it made one.
+    func signDevice(password: String, recoveryKey: String?) async throws -> String? {
         let session = sessionGeneration
-        guard signingSession != session, let id = user?.id else { return }
+        guard signingSession != session, let id = user?.id else { return nil }
         let encryption = try requireClient().encryption()
         signingSession = session
         defer { if signingSession == session { signingSession = nil } }
         // Startup reads the saved device first; asking sooner would reset an identity that is already good.
         await encryption.waitForE2eeInitializationTasks()
-        guard encryption.verificationState() == .unverified, let reset = try await encryption.resetIdentity()
-        else { return }
-        try await reset.reset(auth: .password(passwordDetails: .init(identifier: id, password: password)))
+        switch (encryption.verificationState(), recoveryKey) {
+        case (.unknown, _), (.verified, .some): return nil
+        case (.unverified, let recoveryKey?):
+            // Other devices use this identity, so it's never reset here, even if the key fails to open it.
+            try await encryption.recover(recoveryKey: recoveryKey)
+            return nil
+        // Without a recovery key no device can bring back an identity this one lost.
+        case (.unverified, nil):
+            if let reset = try await encryption.resetIdentity() {
+                try await reset.reset(auth: .password(passwordDetails: .init(identifier: id, password: password)))
+            }
+        case (.verified, nil): break
+        }
+        return try await encryption.enableRecovery(
+            waitForBackupsToUpload: false, passphrase: nil, progressListener: RecoveryProgress())
+    }
+    private final class RecoveryProgress: EnableRecoveryProgressListener {
+        func onUpdate(status: EnableRecoveryProgress) {}
     }
     func recoverEncryption(recoveryKey: String) async throws {
         try await requireClient().encryption().recover(recoveryKey: recoveryKey)

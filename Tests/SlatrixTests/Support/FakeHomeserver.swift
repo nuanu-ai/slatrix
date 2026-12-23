@@ -35,10 +35,30 @@ final class FakeHomeserver: @unchecked Sendable {
     /// Accounts whose registration this server has seen, answered or not.
     private var registrations: [String] = []
     private func attempts(_ username: String) -> Int { registrations.count { $0 == username } }
-    private var deviceKeys: [String: Any]?
+    private var logins: [String: Int] = [:]
+    private var deviceKeys: [String: [String: [String: Any]]] = [:]
+    /// The public cross-signing keys, as uploaded: one account's worth.
+    private var identity: [String: [String: Any]] = [:]
+    private var accountData: [String: [String: Any]] = [:]
+    private var backup: [String: Any]?
     private var identityPassword: String?
     /// The password that authorized the account's cross-signing keys; nil until the server has them.
     var crossSigningPassword: String? { queue.sync { identityPassword } }
+    /// The account's identity as others see it. Resetting the identity changes it.
+    var identityKey: String? { queue.sync { Self.publicKey(identity["master_key"]) } }
+    /// The devices the account's current identity vouches for.
+    var signedDevices: Set<String> {
+        queue.sync {
+            guard let key = Self.publicKey(identity["self_signing_key"]) else { return [] }
+            return Set(
+                deviceKeys.flatMap { user, devices in
+                    devices.filter {
+                        ($0.value["signatures"] as? [String: [String: String]])?[user]?["ed25519:" + key] != nil
+                    }.keys
+                })
+        }
+    }
+    private static func publicKey(_ key: [String: Any]?) -> String? { (key?["keys"] as? [String: String])?.values.first }
     private var dropped: String?
     private var replayed = false
     var retriedDroppedSend: Bool { queue.sync { replayed } }
@@ -164,31 +184,61 @@ final class FakeHomeserver: @unchecked Sendable {
             let id =
                 ["waiting", "lost", "interrupted", "late", "nameless"].contains(user)
                 ? "@\(user):localhost" : "@me:localhost"
-            return (200, ["access_token": "test", "user_id": id, "device_id": "TEST"])
+            logins[id, default: 0] += 1
+            let device = logins[id] == 1 ? "TEST" : "TEST\(logins[id]!)"
+            return (200, ["access_token": "test", "user_id": id, "device_id": device])
         }
         if method == "POST", path.hasSuffix("/logout") { return (200, [:]) }
         if method == "PUT", path.hasSuffix("/displayname") { return (200, [:]) }
         if method == "POST", path.hasSuffix("/keys/upload") {
             let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
-            deviceKeys = body?["device_keys"] as? [String: Any] ?? deviceKeys
+            if let keys = body?["device_keys"] as? [String: Any], let user = keys["user_id"] as? String,
+                let device = keys["device_id"] as? String
+            {
+                deviceKeys[user, default: [:]][device] = keys
+            }
             return (200, ["one_time_key_counts": ["signed_curve25519": 50]])
         }
         if method == "POST", path.hasSuffix("/keys/query") {
-            guard let keys = deviceKeys, let user = keys["user_id"] as? String,
-                let device = keys["device_id"] as? String
-            else { return (200, ["device_keys": [:]]) }
-            return (200, ["device_keys": [user: [device: keys]]])
+            var answer: [String: Any] = ["device_keys": deviceKeys]
+            for (kind, key) in identity {
+                if let user = key["user_id"] as? String { answer[kind + "s"] = [user: key] }
+            }
+            return (200, answer)
         }
-        if method == "PUT", path.contains("/account_data/") { return (200, [:]) }
+        // /_matrix/client/v3/user/{user}/account_data/{type}
+        if segments.count == 7, segments[5] == "account_data" {
+            if method == "PUT" {
+                accountData[segments[6]] = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any]
+                return (200, [:])
+            }
+            if let content = accountData[segments[6]] { return (200, content) }
+        }
+        if path.hasSuffix("/room_keys/version") {
+            if method == "POST" {
+                backup = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any]
+                backup?.merge(["version": "1", "count": 0, "etag": "0"]) { $1 }
+            }
+            if let backup { return (200, backup) }
+        }
         if method == "POST", path.hasSuffix("/keys/device_signing/upload") {
             let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
             guard body?["master_key"] != nil, let auth = body?["auth"] as? [String: Any],
                 let password = auth["password"] as? String
             else { return (401, ["flows": [["stages": ["m.login.password"]]], "params": [:], "session": "identity"]) }
             identityPassword = password
+            identity = body?.filter { $0.key.hasSuffix("_key") }.compactMapValues { $0 as? [String: Any] } ?? [:]
             return (200, [:])
         }
-        if method == "POST", path.hasSuffix("/keys/signatures/upload") { return (200, ["failures": [:]]) }
+        if method == "POST", path.hasSuffix("/keys/signatures/upload") {
+            let body = try? JSONSerialization.jsonObject(with: payload) as? [String: [String: [String: Any]]]
+            for (user, objects) in body ?? [:] {
+                for (id, object) in objects where deviceKeys[user]?[id] != nil {
+                    deviceKeys[user]?[id]?["signatures"] = object["signatures"]
+                }
+            }
+            return (200, ["failures": [:]])
+        }
         if path.hasSuffix("/sync") {
             syncCount += 1
             if rejectsToken { return (401, ["errcode": "M_UNKNOWN_TOKEN", "error": "Revoked"]) }

@@ -199,9 +199,11 @@ import Observation
         guard let user = service.user, agent.accepts(user.id), let storeID = service.agentStoreID else {
             throw MatrixServiceError.request("Couldn’t restore the agent. Try again.")
         }
-        sign(service, for: agent)
         // Signing back in must never restore revoked privileges.
-        guard agent.phase != .configured else { return service }
+        guard agent.phase != .configured else {
+            sign(service, for: agent)
+            return service
+        }
         if agent.phase != .registered {
             agent.phase = .registered
             agent.userID = user.id
@@ -214,12 +216,23 @@ import Observation
         }
         agent.phase = .configured
         try updateAgent(agent)
+        sign(service, for: agent)
         return service
     }
 
-    /// Runs beside the setup, which doesn't depend on it, and again at every launch until it succeeds.
+    /// Runs after the setup, which doesn't depend on it, and again at every launch until it succeeds.
     private func sign(_ service: MatrixService, for agent: SavedAgent) {
-        Task { try? await service.signDevice(password: agent.password) }
+        Task {
+            guard
+                let key = try? await service.signDevice(password: agent.password, recoveryKey: agent.recoveryKey)
+            else { return }
+            // A key that isn't saved is replaced at the next launch.
+            let lease = creatingAgent ? nil : try beginSetup()
+            defer { try? lease?.close() }
+            guard var agent = savedAgents.first(where: { $0.id == agent.id }) else { return }
+            agent.recoveryKey = key
+            try updateAgent(agent)
+        }
     }
 
     /// Who is writing, once there is more than one account: your name, with your ID when another account shares it.
