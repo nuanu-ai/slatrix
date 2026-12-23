@@ -249,7 +249,7 @@ class LiveWorkspaceTest {
     }
 
     // capability: conversation.read
-    @Test fun anUndecryptedLatestMessageIsNotMarkedReadUntilItDecrypts() {
+    @Test fun theNewestMessageIsReportedAgainOnceItDecrypts() {
         val room = RoomSummary("!team:example.org", "Team", false, "", UnreadBadge.None, "T", 0)
         fun message(id: String, kind: MessageKind) = ConversationMessage(id, "\$$id", "@sam:example.org", "Sam", id, null,
             0, kind, MessageSendState.Sent, false, "S", 0)
@@ -260,12 +260,11 @@ class LiveWorkspaceTest {
                 LiveChannelScreen(room, timeline.value, ComposerState(loading = false), {}, {}, {}, {}, { reads += it }, {}, {}, {})
             }
         }
-        compose.waitForIdle()
-        assertEquals(emptyList<String>(), reads)
+        compose.waitUntil { reads.size == 1 }
 
         compose.runOnIdle { timeline.value = timeline.value.copy(rows = listOf(message("First", MessageKind.Text))) }
         compose.waitForIdle()
-        assertEquals(listOf("\$First"), reads)
+        assertEquals(listOf("\$First", "\$First"), reads)
     }
 
     // capability: conversation.jump-to-message

@@ -240,12 +240,12 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
      * far and no farther: to that message, or the newest reaction shown when it was read. The receipt can take until
      * after the reader left, and newer messages come meanwhile.
      */
-    fun read(open: OpenChannel, eventId: String, onRead: (throughTimestamp: Long) -> Unit) {
+    fun read(open: OpenChannel, eventId: String, seen: Boolean, onRead: (throughTimestamp: Long) -> Unit) {
         val conversation = open.conversation ?: return
         val messages = conversation.state.value.rows.filterIsInstance<ConversationMessage>()
         val message = messages.lastOrNull { it.eventId == eventId } ?: return
         val through = maxOf(message.timestamp, messages.maxOf { row -> row.reactions.maxOfOrNull { it.newestAt } ?: 0 })
-        session.launch { if (conversation.markRead(eventId)) onRead(through) }
+        session.launch { if (conversation.markRead(eventId, seen)) onRead(through) }
     }
 
     /**

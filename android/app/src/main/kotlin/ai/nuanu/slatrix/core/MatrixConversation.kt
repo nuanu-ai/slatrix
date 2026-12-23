@@ -339,6 +339,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private val sendLock = Mutex()
     private val readLock = Mutex()
     private var lastRead: Pair<String, Int>? = null
+    /** Until this visit has read the conversation. Opening one reads it, but not a jump to a message in it. */
+    @Volatile private var opening = threadRoot == null && (at == null || resume)
     /** Marked unread on this visit, so reading stops; guarded by [readLock]. */
     private var heldUnread = false
     private val unreadFlag by lazy { UnreadFlag.of(room.id()) }
@@ -1200,7 +1202,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         }
     }
 
-    suspend fun markRead(eventId: String): Boolean {
+    /** Reads the conversation to its newest message, [eventId], if it is [seen] or the conversation is just opening. */
+    suspend fun markRead(eventId: String, seen: Boolean = true): Boolean {
         if (!lifetime.isActive) return false
         // As the reader saw it: an edit or a reaction after this, or marking the channel unread, keeps it unread.
         val token = mutableState.value.ackToken
@@ -1208,42 +1211,53 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         // Goes on without its caller, so leaving the conversation doesn't leave what was read unread.
         return operations.async {
             for (wait in READ_RETRY_MILLIS) {
-                sendRead(eventId, token, raised)?.let { return@async it }
+                sendRead(eventId, seen, token, raised)?.let { return@async it }
                 delay(wait)
             }
-            sendRead(eventId, token, raised) ?: false
+            sendRead(eventId, seen, token, raised) ?: false
         }.await()
     }
 
     /** Null when the network lost it; [token] and [raised] are the conversation's when the message was seen. */
-    private suspend fun sendRead(eventId: String, token: Int, raised: Int): Boolean? = readLock.withLock {
+    private suspend fun sendRead(eventId: String, seen: Boolean, token: Int, raised: Int): Boolean? = readLock.withLock {
+        var live: Timeline? = null
         try {
-            val timeline = timeline()
+            var timeline = timeline()
             // Drain already-queued SDK diffs so a newly arrived undecrypted message isn't marked read prematurely.
             caughtUp()
-            if (heldUnread || threadRoot == null && raised != unreadFlag.raised || token != mutableState.value.ackToken || !isLatestRemote(eventId)) {
+            if (threadRoot == null && raised != unreadFlag.raised || token != mutableState.value.ackToken || !reads(eventId, seen)) {
                 return@withLock false
             }
             if (lastRead == eventId to token) return@withLock true
+            var newest = eventId
+            // Opened around an older message, these rows may end before the conversation does.
+            if (shown?.focused == true) {
+                timeline = room.timelineWithConfiguration(configuration(TimelineFocus.Live(hideThreadedEvents = true))).also { live = it }
+                newest = timeline.events().asReversed().filter { it.isRemote && it.content is TimelineItemContent.MsgLike }
+                    .firstNotNullOfOrNull { (it.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId } ?: return@withLock false
+            }
             // On the timeline's latest event, not the message: the SDK never points a receipt at your own
             // message, so after one the server would still count what others added to it, a reaction say, as
             // unread. A thread's timeline sends this for the thread; the channel's marker and unread flag stay.
             timeline.markAsRead(ReceiptType.READ)
             currentCoroutineContext().ensureActive()
-            if (!isLatestRemote(eventId)) return@withLock false
+            if (!reads(eventId, seen)) return@withLock false
             if (threadRoot != null) { lastRead = eventId to token; return@withLock true }
-            timeline.sendReadReceipt(ReceiptType.FULLY_READ, eventId)
+            timeline.sendReadReceipt(ReceiptType.FULLY_READ, newest)
             currentCoroutineContext().ensureActive()
-            if (!isLatestRemote(eventId)) return@withLock false
+            if (!reads(eventId, seen)) return@withLock false
             if (!unreadFlag.lower(room, raised)) return@withLock false
             currentCoroutineContext().ensureActive()
-            if (!isLatestRemote(eventId)) return@withLock false
+            if (!reads(eventId, seen)) return@withLock false
             lastRead = eventId to token
+            opening = false
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
+        } finally {
+            live?.close()
         }
     }
 
@@ -1269,6 +1283,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         forgetAnchor()
         val needsReset = !visitCleared
         visitCleared = false
+        opening = threadRoot == null
         val nextRoot = root?.asThreadRoot()
         if (threadRoot != null) {
             if (nextRoot != null) {
@@ -1503,11 +1518,13 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     }
 
     /** A timeline opened at an older message isn't the newest, and an undecrypted message isn't readable yet. */
-    private fun isLatestRemote(eventId: String): Boolean {
-        if (!lifetime.isActive || shown?.focused == true) return false
+    /** Whether [eventId] is still the newest message here, and reads the conversation. */
+    private fun reads(eventId: String, seen: Boolean): Boolean {
+        if (!lifetime.isActive) return false
         val rows = mutableState.value.rows
         val newest = rows.asReversed().firstOrNull { (it as? ConversationMessage)?.eventId != null } as? ConversationMessage
-        if (newest?.eventId != eventId || newest.kind == MessageKind.Encrypted) return false
+        if (newest?.eventId != eventId) return false
+        if (!ReadState.reads(opening, seen && shown?.focused != true, newest.kind == MessageKind.Encrypted, heldUnread)) return false
         val rootId = threadRoot ?: return true
         // Without a decrypted remote reply from someone else, Matrix's thread markAsRead targets the root and returns 400.
         return rows.any {

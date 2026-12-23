@@ -62,6 +62,7 @@ class ReadingPlaceScreenTest {
     private var connection by mutableStateOf(ConnectionState.Connected)
     private val opened = mutableListOf<String>()
     private val read = mutableListOf<String>()
+    private val below = mutableListOf<String>()
     private var font = 1.15f
     /** What a message opened by the reader does: shown at once, unless a check stands in for a server. */
     private var follow: (String) -> Unit = { jumps(it) }
@@ -77,7 +78,7 @@ class ReadingPlaceScreenTest {
             CompositionLocalProvider(LocalConnection provides connection, LocalDensity provides Density(LocalDensity.current.density, font)) {
                 SlatrixTheme {
                     LiveChannelScreen(room, state, ComposerState(loading = false), {}, {}, {}, {}, onRetry = {}, onRetrySend = {}, onDeleteUnsent = {}, threadRoot = "\$m1".takeIf { thread },
-                        onOpenMessage = { opened += it; follow(it) }, onRead = { read += it })
+                        onOpenMessage = { opened += it; follow(it) }, onRead = { read += it }, onNewestBelow = { below += it })
                 }
             }
         }
@@ -274,6 +275,13 @@ class ReadingPlaceScreenTest {
         assertEquals(emptyList<String>(), read)
         scrollTo(0)
         assertEquals(listOf("\$m61"), read)
+    }
+
+    // capability: conversation.read
+    @Test fun openingAtTheNewLineReportsTheNewestMessageBelowSoTheConversationIsRead() {
+        show((1..60).map { say(it) }) { copy(firstUnread = "\$m31", startsAtUnread = true) }
+        assertEquals(listOf("\$m60"), below)
+        assertEquals(emptyList<String>(), read)
     }
 
     @Test fun howeverManyMessagesComeAtOnceTheReaderStaysWhereTheyAre() {

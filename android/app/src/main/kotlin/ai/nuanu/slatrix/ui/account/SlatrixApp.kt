@@ -623,9 +623,10 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 onThreadRead(open.room.id, open.threadRoot, event, through)
             } else activity?.markRoomMessagesRead(open.room.id, throughTimestamp = through)
         }
+        val read = { event: String, seen: Boolean -> owner?.read(open, event, seen) { through -> clearRead(event, through) } ?: Unit }
         LiveChannelScreen(room, timeline, draft, { composer?.edit(it); if (draft.target !is ComposerTarget.Edit) open.typing?.changed(it) }, { composer?.send(); open.typing?.stopped() },
             { owner?.back() }, { conversation?.loadOlder() },
-            { event -> owner?.read(open, event) { through -> clearRead(event, through) } },
+            { event -> read(event, true) },
             { if (draft.error != null) composer?.retry() else if (conversation?.retry() != true) owner?.retry(open) },
             { conversation?.retrySend(it) }, { conversation?.deleteUnsent(it) },
             { root -> onOpenThread(root, row(root), null, false) },
@@ -662,7 +663,7 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                 // A thread over its channel may already have taken over.
                 else if (PushNotifications.watched == here) PushNotifications.watched = null
             },
-            onLanded = { conversation?.landed() },
+            onLanded = { conversation?.landed() }, onNewestBelow = { read(it, false) },
             onHighlightSeen = { seenRow ->
                 val eventId = seenRow.eventId
                 if (eventId != null) {
