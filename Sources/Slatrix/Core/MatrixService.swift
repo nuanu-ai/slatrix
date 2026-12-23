@@ -2600,12 +2600,15 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
 
     /// Puts the file of a message into `folder` and says where.
-    func agentDownload(_ file: AgentRoom.Attachment, to folder: URL) async throws -> URL {
+    func agentDownload(
+        _ file: AgentRoom.Attachment, to folder: URL, validate: () throws -> Void
+    ) async throws -> URL {
         let name = SharedContentMapping.safeFilename(file.name)
         let handle = try await requireClient().getMediaFile(
             mediaSource: file.source, filename: name, mimeType: file.type ?? "application/octet-stream",
             useCache: false,
             tempDir: nil)
+        try validate()
         let copy = folder.appendingPathComponent(name)
         // The SDK removes its own copy once it lets go of the handle.
         try FileManager.default.copyItem(at: URL(filePath: handle.path()), to: copy)
@@ -2621,6 +2624,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 throw MatrixServiceError.request("Still going through older messages. Search again in a minute.")
             }
             try await Task.sleep(for: .milliseconds(200))
+        }
+        guard searchIndexingState == .completed else {
+            throw MatrixServiceError.request("Older messages aren’t all indexed yet. Search again.")
         }
         return try requireClient().searchService()
     }

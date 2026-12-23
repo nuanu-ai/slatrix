@@ -472,9 +472,11 @@ import Observation
             let session = service.notificationSessionID
             let id = try destination(service, target, write: false).id
             let file = try await AgentRoom.attachment(of: message, in: service.agentRoom(id))
-            guard service.notificationSessionID == session, try destination(service, id, write: false).id == id
-            else { throw changed }
-            return try json(["path": await service.agentDownload(file, to: URL(filePath: folder)).path])
+            let copy = try await service.agentDownload(file, to: URL(filePath: folder)) {
+                guard service.notificationSessionID == session, try destination(service, id, write: false).id == id
+                else { throw changed }
+            }
+            return try json(["path": copy.path])
         case .search(let name, let text, let targets, let limit):
             let service = try account(name)
             let session = service.notificationSessionID

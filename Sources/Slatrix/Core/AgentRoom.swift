@@ -127,7 +127,7 @@ enum AgentRoom {
         for (index, room) in rooms.enumerated() {
             let timeline = try await open(room)
             // What the timeline holds already comes as the first change.
-            let collector = TimelineCollector { changed.yield(index) }
+            let collector = TimelineCollector { _ in changed.yield(index) }
             listening.append((timeline, await timeline.addListener(listener: collector)))
             // Each channel gets its place before any answers, so what comes to it meanwhile is news the next time.
             guard after == nil, try await place(room.id()) == nil else { continue }
@@ -161,7 +161,7 @@ enum AgentRoom {
                     let patience = 10 + message.timestamp.timeIntervalSinceNow
                     if message.isLocked, patience > 0, patience < 20 {
                         Task {
-                            try await Task.sleep(for: .seconds(patience))
+                            try? await Task.sleep(for: .seconds(patience))
                             changed.yield(index)
                         }
                         break
@@ -256,29 +256,38 @@ enum AgentRoom {
             parameters.mentions = Mentions(userIds: message.mentions, room: false)
         }
         let timeline = try await open(room)
-        let (changes, changed) = AsyncStream.makeStream(of: Void.self)
-        let collector = TimelineCollector { changed.yield() }
+        let (changes, changed) = AsyncStream.makeStream(of: [TimelineItem].self)
+        let collector = TimelineCollector { changed.yield($0) }
         let handle = await timeline.addListener(listener: collector)
         defer { handle.cancel() }
         let known = Set(collector.items.map { $0.uniqueId().id })
         try await validate()
         try await timeline.sendAttachment(params: parameters, attachment: kind).join()
-        // The queue doesn't say which event it made, so this is the new one of ours with the file's name.
-        for await _ in changes {
-            for item in collector.items where !known.contains(item.uniqueId().id) {
-                guard let event = item.asEvent(), event.isOwn,
-                    MatrixMapping.message(event, roomID: room.id(), ownUserID: nil)?.attachment?.name
-                        == file.lastPathComponent
-                else { continue }
-                if case .eventId(let id) = event.eventOrTransactionId { return id }
-                if case .sent(let id) = event.localSendState { return id }
-                if let failure = MessageSendFailure.failure(event.localSendState) {
-                    // Left there, it would go out later or hold up everything after it.
-                    _ = try? await timeline.abortSend(itemId: event.eventOrTransactionId, target: .event)
-                    throw failure.kind == .recoverable
-                        ? AgentCommand.unknownDelivery
-                        : MatrixServiceError.request("Not sent. The server didn’t take the file. It may be too big.")
+        // The queue doesn't say which message it made: it's the new one with the file's name that isn't sent yet. Every
+        // change is looked at in turn, so that state isn't missed.
+        var mine: String?
+        for await items in changes {
+            let item = items.first { item in
+                if let mine { return item.uniqueId().id == mine }
+                guard !known.contains(item.uniqueId().id), let event = item.asEvent(), !event.isRemote else {
+                    return false
                 }
+                return MatrixMapping.message(event, roomID: room.id(), ownUserID: nil)?.attachment?.name
+                    == file.lastPathComponent
+            }
+            guard let item, let event = item.asEvent() else {
+                if mine == nil { continue }
+                throw MatrixServiceError.request("Not sent. The upload was cancelled in Slatrix.")
+            }
+            mine = item.uniqueId().id
+            if case .eventId(let id) = event.eventOrTransactionId { return id }
+            if case .sent(let id) = event.localSendState { return id }
+            if let failure = MessageSendFailure.failure(event.localSendState) {
+                // Left there, it would go out later or hold up everything after it.
+                _ = try? await timeline.abortSend(itemId: event.eventOrTransactionId, target: .event)
+                throw failure.kind == .recoverable
+                    ? AgentCommand.unknownDelivery
+                    : MatrixServiceError.request("Not sent. The server didn’t take the file. It may be too big.")
             }
         }
         throw CancellationError()
@@ -419,15 +428,15 @@ extension ChatMessage {
 private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [TimelineItem] = []
-    private let changed: @Sendable () -> Void
-    init(_ changed: @escaping @Sendable () -> Void = {}) { self.changed = changed }
+    private let changed: @Sendable ([TimelineItem]) -> Void
+    init(_ changed: @escaping @Sendable ([TimelineItem]) -> Void = { _ in }) { self.changed = changed }
     var items: [TimelineItem] { lock.withLock { stored } }
     /// What reached the server, oldest first.
     var events: [EventTimelineItem] { items.compactMap { $0.asEvent() }.filter(\.isRemote) }
 
     func onUpdate(diff: [TimelineDiff]) {
         _ = lock.withLock { stored.apply(diff.map(\.change)) }
-        changed()
+        changed(items)
     }
 }
 

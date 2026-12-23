@@ -215,7 +215,7 @@ struct AgentRoomTests {
     // capability: agents.files
     @Test("An upload answers with its own message, and one the server turns down is taken back")
     func upload() async throws {
-        func send(_ outcome: EventSendState) async throws -> (id: String?, timeline: FileTimeline) {
+        func send(_ outcome: EventSendState?) async throws -> (id: String?, timeline: FileTimeline) {
             let timeline = FileTimeline(outcome)
             let id = try? await AgentRoom.upload(
                 URL(filePath: "/tmp/report.txt"),
@@ -234,6 +234,8 @@ struct AgentRoomTests {
         let refused = try await send(
             .sendingFailed(error: .genericApiError(msg: "media is too large to upload"), isRecoverable: false))
         #expect(refused.id == nil && refused.timeline.aborted.all == [.transactionId(transactionId: "new")])
+        // Cancelled in the window, it is gone from the timeline.
+        #expect(try await send(nil).id == nil)
     }
 
     // capability: agents.react
@@ -457,13 +459,14 @@ private final class FileRoom: Room, @unchecked Sendable {
     }
 }
 
-/// Holds an older file of the same name, and queues another as the SDK does: an echo first, then its `outcome`.
+/// Holds a file of the same name that failed earlier, and queues another as the SDK does: an echo first, then its `outcome`, or
+/// nothing when that is nil. A third one, sent from elsewhere, comes meanwhile.
 private final class FileTimeline: Timeline, @unchecked Sendable {
     let sent = Recorder<UploadParameters>()
     let aborted = Recorder<EventOrTransactionId>()
-    private let outcome: EventSendState
+    private let outcome: EventSendState?
     private let listeners = Recorder<TimelineListener>()
-    init(_ outcome: EventSendState) {
+    init(_ outcome: EventSendState?) {
         self.outcome = outcome
         super.init(noHandle: .init())
     }
@@ -478,7 +481,10 @@ private final class FileTimeline: Timeline, @unchecked Sendable {
     }
     override func addListener(listener: TimelineListener) async -> TaskHandle {
         listeners.append(listener)
-        if let old = try? file(.eventId(eventId: "$old"), nil) { listener.onUpdate(diff: [.reset(values: [old])]) }
+        let failed = EventSendState.sendingFailed(error: .missingMediaContent, isRecoverable: false)
+        if let old = try? file(.transactionId(transactionId: "old"), failed) {
+            listener.onUpdate(diff: [.reset(values: [old])])
+        }
         return FakeCancellableHandle(noHandle: .init())
     }
     override func sendAttachment(params: UploadParameters, attachment: AttachmentKind) throws
@@ -486,10 +492,12 @@ private final class FileTimeline: Timeline, @unchecked Sendable {
     {
         sent.append(params)
         let id = EventOrTransactionId.transactionId(transactionId: "new")
-        let (echo, done) = (try file(id, .notSentYet(progress: nil)), try file(id, outcome))
+        let (echo, done) = (try file(id, .notSentYet(progress: nil)), try outcome.map { try file(id, $0) })
+        let other = try file(.eventId(eventId: "$other"), nil)
         for listener in listeners.all {
+            listener.onUpdate(diff: [.insert(index: 1, value: other)])
             listener.onUpdate(diff: [.pushBack(value: echo)])
-            listener.onUpdate(diff: [.set(index: 1, value: done)])
+            listener.onUpdate(diff: [done.map { .set(index: 2, value: $0) } ?? .remove(index: 2)])
         }
         return Queued(noHandle: .init())
     }

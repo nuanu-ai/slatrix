@@ -203,9 +203,17 @@ struct AccountTests {
         }
         #expect(refusal?.localizedDescription.contains("read") == true)
 
+        // Closed to the agent while the file is on its way, the channel gives it nothing.
+        client.downloading.arm()
+        let late = scratch.path("late")
+        try FileManager.default.createDirectory(at: late, withIntermediateDirectories: false)
+        let closed = Task { try await accounts.execute(download.dropLast() + [late.path]) }
+        #expect(await eventually { client.downloading.isWaiting })
         access.permissions[room.id()] = .off
         try accounts.save(access, for: bot)
-        await #expect(throws: (any Error).self) { try await accounts.execute(download) }
+        client.downloading.release()
+        await #expect(throws: (any Error).self) { try await closed.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: late.path).isEmpty)
     }
 
     // capability: agents.search

@@ -65,7 +65,7 @@ struct AgentCommandTests {
         try Data("p95".utf8).write(to: report)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: report)
         var folder: URL?
-        _ = try AgentCommand.run(["upload", "--as", "bot", "#dev", link.path, "--caption", "--now"]) { args in
+        _ = try AgentCommand.run(["upload", "--as", "bot", "#dev", link.path, "--caption", "--now"]) { args throws in
             let copy = URL(filePath: args[4])
             folder = copy.deletingLastPathComponent()
             #expect(copy.lastPathComponent == "latest.txt" && copy != link)
