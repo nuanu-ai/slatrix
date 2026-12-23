@@ -2638,12 +2638,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             {
                 return nil
             }
-            guard jumping == token else { return nil }
             let root =
                 (try? await requireRoom(id).loadOrFetchEvent(eventId: eventID))?.threadRootEventId() ?? threadRootHint
             let jump = MessageJump(roomID: id, eventID: eventID, threadRootID: root, way: way)
             if let root, try await land(jump, holding: root, token: token) { return root }
-            guard jumping == token else { return nil }
             let target = root ?? eventID
             if try await land(jump, holding: target, around: target, token: token) { return root }
             if let root {
@@ -2675,11 +2673,12 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
 
     /// Swaps in a timeline of the conversation that holds `target`: the live one, still open or else built aside, or
-    /// one loaded around `eventID`. False when it doesn't hold it, or when a newer click dropped the jump.
+    /// one loaded around `eventID`. False when it doesn't hold it. A jump dropped by a newer click throws, so nothing
+    /// after it runs.
     private func land(_ jump: MessageJump, holding target: String, around eventID: String? = nil, token: UUID)
         async throws -> Bool
     {
-        guard jumping == token else { return false }
+        guard jumping == token else { throw CancellationError() }
         let id = jump.roomID
         func landed() {
             jumping = nil
@@ -2703,7 +2702,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         guard
             let (next, observer, listener) = try await openTimeline(
                 room, focus: focus, eventID: eventID, token: token, while: { self.jumping == token })
-        else { return false }
+        else { throw CancellationError() }
         guard Self.contains(observer.snapshot.items, target) else {
             listener.cancel()
             return false

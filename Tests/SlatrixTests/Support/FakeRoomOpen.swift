@@ -274,6 +274,8 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     }
     /// The events looked up one by one.
     let lookups = Recorder<String>()
+    /// Holds looking one up, as a slow server would.
+    let lookupGate = Gate()
     var eventTimestamps: [String: UInt64] = [:]
     var eventBodies: [String: String] = [:]
     override func member(userId: String) async throws -> RoomMember { throw URLError(.resourceUnavailable) }
@@ -299,6 +301,7 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     }
     override func loadOrFetchEvent(eventId: String) async throws -> TimelineEvent {
         lookups.append(eventId)
+        await lookupGate.wait()
         if let root = threadRoots[eventId] {
             return FakeThreadReply(
                 eventID: eventId, root: root, ts: eventTimestamps[eventId] ?? 0, body: eventBodies[eventId] ?? "Reply")
