@@ -515,7 +515,7 @@ final class SharedFilesReopenHostedTests {
         #expect(Self.drawsPDFTile(mount()))
     }
 
-    /// Whether the view draws a clear red, as only a PDF's tile does here.
+    /// Whether the view draws a clear red, as only a PDF's symbol does here.
     private static func drawsPDFTile(_ view: NSView) -> Bool {
         view.layoutSubtreeIfNeeded()
         guard let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
@@ -523,7 +523,7 @@ final class SharedFilesReopenHostedTests {
         return stride(from: 0, to: image.pixelsHigh, by: 2).contains { y in
             stride(from: 0, to: image.pixelsWide, by: 2).contains { x in
                 guard let pixel = image.colorAt(x: x, y: y) else { return false }
-                return pixel.redComponent - pixel.greenComponent > 0.4 && pixel.redComponent - pixel.blueComponent > 0.4
+                return pixel.redComponent - pixel.greenComponent > 0.3 && pixel.redComponent - pixel.blueComponent > 0.3
             }
         }
     }

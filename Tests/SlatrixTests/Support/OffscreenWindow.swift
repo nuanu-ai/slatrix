@@ -6,6 +6,9 @@ import AppKit
 func offscreenWindow(_ size: NSSize, styleMask: NSWindow.StyleMask = .borderless, key: Bool = false)
     -> OffscreenWindow
 {
+    // A press sent to an earlier test's window can stay the app's current event, and a table goes by it when asked what
+    // is under a point.
+    NSApplication.shared.setValue(nil, forKey: "currentEvent")
     let window = OffscreenWindow(
         contentRect: NSRect(origin: OffscreenWindow.origin, size: size), styleMask: styleMask, backing: .buffered,
         defer: false)

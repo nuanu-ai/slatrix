@@ -99,7 +99,7 @@ struct ThreadsFeedRowTests {
             feed.close()
 
             #expect(
-                abs(after - before) <= 3,
+                after == before,
                 "\(entry.name): loading height \(before) jumped to ready height \(after)")
         }
     }

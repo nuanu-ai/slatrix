@@ -294,9 +294,16 @@ struct ThreadFeedRow: View {
                     .foregroundStyle(colors.textSecondary)
                     .help(root.error ?? latest?.error ?? "Right-click to retry")
             case .snapshot, .loading:
-                Text(Self.plainPreview(shape)).font(m.font(role)).lineSpacing(spacing)
-                    .foregroundStyle(color)
-                    .redacted(reason: .placeholder).accessibilityHidden(true)
+                // As tall as the message will be. Whether SwiftUI's own text leaves its line spacing under the last of
+                // a limited number of lines depends on the macOS version.
+                NativeMessageBody(
+                    body: Self.plainPreview(shape), formattedBody: nil, showsSpoilerControl: false, largeEmoji: false,
+                    role: role, textColor: color
+                ).hidden()
+                    .overlay(alignment: .topLeading) {
+                        Text(Self.plainPreview(shape)).font(m.font(role)).lineSpacing(spacing).foregroundStyle(color)
+                            .redacted(reason: .placeholder).accessibilityHidden(true)
+                    }
             }
         }
         .lineLimit(limit)
