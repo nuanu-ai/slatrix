@@ -134,6 +134,15 @@ struct ToolbarCorridorTests {
         #expect(corridor.approaches(buttons) == expected)
     }
 
+    @Test("Under the buttons, the way to either end of them is a way to them")
+    func approachingAnEnd() {
+        for delta in [CGVector(dx: 60, dy: -44), CGVector(dx: -60, dy: -44)] {
+            var corridor = ToolbarCorridor()
+            _ = travel(&corridor, from: CGPoint(x: buttons.midX, y: 260), by: delta)
+            #expect(corridor.approaches(buttons))
+        }
+    }
+
     @Test("Over a card hung above its row, the tolerance is measured from the card")
     func card() {
         let card = CGRect(x: 480, y: 75, width: 230, height: 30)

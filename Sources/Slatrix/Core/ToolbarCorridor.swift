@@ -65,7 +65,10 @@ struct ToolbarCorridor {
         guard let point = last?.point else { return false }
         let nearest = CGPoint(
             x: min(max(point.x, buttons.minX), buttons.maxX), y: min(max(point.y, buttons.minY), buttons.maxY))
-        return [nearest, CGPoint(x: buttons.midX, y: buttons.midY)].contains { end in
+        let corners = [buttons.minX, buttons.maxX].flatMap { x in
+            [buttons.minY, buttons.maxY].map { CGPoint(x: x, y: $0) }
+        }
+        return ([nearest] + corners).contains { end in
             let way = CGVector(dx: end.x - point.x, dy: end.y - point.y)
             let along = velocity.dx * way.dx + velocity.dy * way.dy
             return along > 0 && along >= 0.8 * hypot(velocity.dx, velocity.dy) * hypot(way.dx, way.dy)

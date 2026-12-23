@@ -293,6 +293,12 @@ struct TimelineTable: NSViewRepresentable {
     /// The column width each cached height in `known` was measured at, so a resize re-measures only visible rows
     /// immediately and lets offscreen rows refresh lazily without evicting cells or flashing selections.
     private var knownWidth: [String: CGFloat] = [:]
+    /// How each open grid was laid out when the table took its row's height, by row ID: its lines are where that puts
+    /// them until the table takes another.
+    private var grids: [String: (layout: PhotoGridLayout, across: CGFloat, count: Int, below: CGFloat)] = [:]
+    /// The row and place of each picture of a grid, by `picture(_:)`.
+    private var pictures: [String: (row: Int, place: Int)] = [:]
+    private static func picture(_ id: String) -> String { "picture " + id }
     private var prefetching = false
     private var scrollingUp = true
     private var lastTop: CGFloat = 0
@@ -468,6 +474,7 @@ struct TimelineTable: NSViewRepresentable {
                     guard case .message(let entry) = next[offset].kind else { return false }
                     return entry.all.contains {
                         $0.message.sendState != "sent" && $0.message.senderID == me && index[$0.message.id] == nil
+                            && pictures[Self.picture($0.message.id)] == nil
                     }
                 }
             }()
@@ -572,10 +579,10 @@ struct TimelineTable: NSViewRepresentable {
 
     private func reindex() {
         index = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($1.id, $0) })
-        // A picture that joined a grid is still found where it shows.
-        for (row, entry) in rows.enumerated() {
+        pictures = [:]
+        for (row, entry) in rows.enumerated() where entry.isGrid {
             guard case .message(let entry) = entry.kind else { continue }
-            for photo in entry.joined where index[photo.message.id] == nil { index[photo.message.id] = row }
+            for (place, photo) in entry.all.enumerated() { pictures[Self.picture(photo.message.id)] = (row, place) }
         }
         days = rows.indices.filter { if case .day = rows[$0].kind { true } else { false } }
     }
@@ -650,8 +657,22 @@ struct TimelineTable: NSViewRepresentable {
             return context.isThread ? context.metrics.sp8 : context.metrics.conversationEnd
         default: break
         }
-        if let height = known[entry.id] { return height }
-        return estimate(entry)
+        let height = known[entry.id]
+        grids[entry.id] = grid(entry, width: height == nil ? width : knownWidth[entry.id] ?? width)
+        return height ?? estimate(entry)
+    }
+
+    private func grid(_ entry: TimelineEntry, width: CGFloat) -> (
+        layout: PhotoGridLayout, across: CGFloat, count: Int, below: CGFloat
+    )? {
+        guard case .message(let row) = entry.kind, !row.joined.isEmpty, !row.hidesMedia,
+            let context = configuration?.context
+        else { return nil }
+        let m = context.metrics
+        return (
+            PhotoGridLayout(m), Self.textWidth(rowWidth: width, m, compact: false, isThread: context.isThread),
+            row.joined.count + 1, MessageRow.bottomInset(m)
+        )
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -1009,32 +1030,25 @@ struct TimelineTable: NSViewRepresentable {
         table.convert(floatingDay.frame, from: scrollView).minY - scrollView.contentView.bounds.minY
     }
 
-    /// Where a row is, or for a picture that joined a grid, its line of pictures there.
+    /// Where a row is, or for `picture(_:)` its line in the grid that shows it.
     private func frame(_ id: String) -> Policy.RowFrame? {
-        guard let row = index[id] else { return nil }
-        if rows[row].id != id, case .message(let entry) = rows[row].kind,
-            let place = entry.joined.firstIndex(where: { $0.message.id == id }), let grid = grid(inRow: row)
-        {
-            let line = grid.layout.line(of: place + 1, across: grid.across)
+        if let picture = pictures[id] {
+            guard let grid = grid(inRow: picture.row) else { return nil }
+            let line = grid.layout.line(of: picture.place, across: grid.across)
             return Policy.RowFrame(id: id, top: grid.top + line.top, height: line.height)
         }
+        guard let row = index[id] else { return nil }
         let rect = table.rect(ofRow: row)
         return Policy.RowFrame(id: id, top: rect.minY, height: rect.height)
     }
 
-    /// The open grid a row shows: how it lays its pictures out, how many, and where it begins.
+    /// The open grid a row shows, and where in the table it begins. The grid ends its row.
     private func grid(inRow row: Int) -> (layout: PhotoGridLayout, across: CGFloat, count: Int, top: CGFloat)? {
-        guard case .message(let entry) = rows[row].kind, !entry.joined.isEmpty,
-            let context = configuration?.context,
-            !entry.hidesMedia
-        else { return nil }
-        let m = context.metrics
-        let layout = PhotoGridLayout(m)
-        let across = Self.textWidth(rowWidth: rowWidth, m, compact: false, isThread: context.isThread)
-        let count = entry.joined.count + 1
-        // The grid ends its row.
-        let end = table.rect(ofRow: row).maxY - MessageRow.bottomInset(m)
-        return (layout, across, count, end - layout.size(of: count, across: across).height)
+        // The table may take the row's height only now.
+        let end = table.rect(ofRow: row).maxY
+        guard let grid = grids[rows[row].id] else { return nil }
+        let height = grid.layout.size(of: grid.count, across: grid.across).height
+        return (grid.layout, grid.across, grid.count, end - grid.below - height)
     }
 
     /// The places of the pictures of a grid that are on screen, for a row that is; everything in any other.
@@ -1057,20 +1071,23 @@ struct TimelineTable: NSViewRepresentable {
         return ids.dropFirst(places.lowerBound).prefix(places.count)
     }
 
-    /// The row that shows an event, or the picture of a grid that is it.
+    /// The row that shows an event, or its picture in an open grid.
     private func id(showing eventID: String) -> String? {
-        guard let row = rows.first(where: { $0.shows(eventID) }) else { return nil }
-        guard case .message(let entry) = row.kind else { return row.id }
-        return entry.joined.first { $0.message.eventID == eventID }?.message.id ?? row.id
+        guard let row = rows.firstIndex(where: { $0.shows(eventID) }) else { return nil }
+        guard grid(inRow: row) != nil, case .message(let entry) = rows[row].kind,
+            let picture = entry.all.first(where: { $0.message.eventID == eventID })
+        else { return rows[row].id }
+        return Self.picture(picture.message.id)
     }
 
-    /// `persistentAnchorEventID` of a row, or of a picture that joined a grid.
+    /// The event by which `id(showing:)` finds a row or a picture again, once the server has it.
     private func savedEventID(_ id: String) -> String? {
-        guard let row = index[id] else { return nil }
-        guard rows[row].id != id, case .message(let entry) = rows[row].kind else {
-            return rows[row].persistentAnchorEventID
+        if let picture = pictures[id], case .message(let entry) = rows[picture.row].kind {
+            let message = entry.all[picture.place].message
+            return message.sendState == "sent" ? message.eventID : nil
         }
-        return entry.joined.first { $0.message.id == id && $0.message.sendState == "sent" }?.message.eventID
+        guard let row = index[id], grid(inRow: row) == nil else { return nil }
+        return rows[row].persistentAnchorEventID
     }
 
     /// The rows on screen that hold the view still: the first message, which unlike a day divider never moves among
@@ -1115,23 +1132,20 @@ struct TimelineTable: NSViewRepresentable {
             visibleRows: visibleRows(excluding: excluded).prefix(standIns ? .max : 1).flatMap(frames(ofRow:)))
     }
 
-    /// What of a row holds the view still: the row, and a picture of each line of its grid that is on screen. The row
-    /// goes when its first line is past the top, as the lines under it move when the pane's width or the grid's start
-    /// changes.
+    /// What of a row holds the view still: the row, or in an open grid a picture of each line on screen, as the lines
+    /// move in their row when it is laid out for another width or pictures join and leave.
     private func frames(ofRow row: Int) -> [Policy.RowFrame] {
-        var ids = [rows[row].id]
-        if case .message(let entry) = rows[row].kind, let grid = grid(inRow: row) {
-            var top: CGFloat = 0
-            let seen = seen(inRow: row)
-            for place in seen {
-                let line = grid.layout.line(of: place, across: grid.across).top
-                guard line > top else { continue }
-                if place == seen.lowerBound { ids = [] }
-                top = line
-                ids.append(entry.joined[place - 1].message.id)
-            }
+        guard let grid = grid(inRow: row), case .message(let entry) = rows[row].kind else {
+            return [frame(rows[row].id)].compactMap(\.self)
         }
-        return ids.compactMap(frame)
+        var lines: [Policy.RowFrame] = []
+        let all = entry.all
+        for place in seen(inRow: row) {
+            let top = grid.top + grid.layout.line(of: place, across: grid.across).top
+            guard top != lines.last?.top, let line = frame(Self.picture(all[place].message.id)) else { continue }
+            lines.append(line)
+        }
+        return lines.isEmpty ? [frame(rows[row].id)].compactMap(\.self) : lines
     }
 
     /// Applies a change to rows or heights and puts the viewport back where the policy says, before display: where
@@ -1151,9 +1165,7 @@ struct TimelineTable: NSViewRepresentable {
         applying = true
         change()
         updateSpacer()
-        if case .anchored(let id, _, let next) = held, let row = index[id], rows[row].id != id, let line = next.first {
-            held = .anchored(rowID: line.rowID, offset: line.offset, next: Array(next.dropFirst()))
-        } else if let before, case .anchored(let id, let offset, let next) = held,
+        if let before, case .anchored(let id, let offset, let next) = held,
             let row = index[id], case .message(let entry) = rows[row].kind, let metrics = configuration?.context.metrics
         {
             measureAnchor(id)
@@ -1262,7 +1274,7 @@ struct TimelineTable: NSViewRepresentable {
         var opening = Policy.opening(
             focusedRowID: restoresReadingPosition ? nil : focused, unreadRowID: index["unread"] == nil ? nil : "unread",
             startsAtUnread: configuration.startsAtUnread, remembered: remembered, startsAtTop: openAtTop,
-            contains: { index[$0] != nil })
+            contains: { index[$0] != nil || pictures[$0] != nil })
         let held = known.count
         if let offset = configuration.jumpOffset, case .centered(let id) = opening {
             measureAnchor(id)
@@ -1345,16 +1357,14 @@ struct TimelineTable: NSViewRepresentable {
 
     /// The next settle may never see the original anchor after it changes height.
     private func measureAnchor(_ id: String) {
-        guard let row = index[id], known[rows[row].id] == nil || knownWidth[rows[row].id] != width else { return }
+        guard let row = index[id] ?? pictures[id]?.row, known[rows[row].id] == nil || knownWidth[rows[row].id] != width
+        else { return }
         prepare(row)
         noteHeights([row])
     }
 
     private func scroll(to position: Policy.Position) {
-        switch position {
-        case .anchored(let id, _, _), .centered(let id): measureAnchor(id)
-        case .top, .bottom: break
-        }
+        if case .anchored(let id, _, _) = position { measureAnchor(id) }
         table.tile()
         let viewport = viewport
         guard
@@ -1508,9 +1518,7 @@ struct TimelineTable: NSViewRepresentable {
         var ways: [Int: CGFloat] = [:]
         if Motion.travelDuration > 0 {
             for (id, was) in tops {
-                if let row = index[id], rows[row].id == id {
-                    ways[row] = was - (table.rect(ofRow: row).minY - top)
-                }
+                if let row = index[id] { ways[row] = was - (table.rect(ofRow: row).minY - top) }
             }
         }
         let up = max(0, ways.values.max() ?? 0)

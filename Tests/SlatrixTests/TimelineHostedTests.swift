@@ -980,6 +980,71 @@ struct TimelineHostedTests {
     }
 
     // capability: message.photo-grid
+    @Test("A link to a picture lands on it when its grid, out of view, still has the height of a narrower pane")
+    func jumpToGridOfAnotherWidth() async throws {
+        let earlier = Self.messages(0..<60)
+        let messages = earlier + Self.photos(0..<60, after: earlier[59]) + Self.messages(60..<80)
+        let harness = Harness(messages: messages, width: 480, height: 700)
+        defer { harness.close() }
+        await settle(harness)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "$photo-1")
+        #expect(await eventually { isWhole("photo-1", in: harness) })
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        let row = try #require(harness.cell(showing: "$photo-0").map(table.row(for:)))
+        harness.scroll(toTop: table.rect(ofRow: row).minY - 1_250)
+        harness.window.setContentSize(NSSize(width: 900, height: 700))
+        harness.layout()
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "$photo-1")
+        #expect(await eventually { isWhole("photo-1", in: harness) })
+    }
+
+    // capability: message.photo-grid
+    @Test("Another text size keeps the pictures one is looking at on screen")
+    func gridInAnotherSize() async throws {
+        let earlier = Self.messages(0..<20)
+        let messages = earlier + Self.photos(0..<30, after: earlier[19]) + Self.messages(20..<40)
+        let harness = Harness(messages: messages, width: 900, height: 700)
+        defer { harness.close() }
+        var fixture = harness.fixture(Self.room)
+        fixture.zoom = 1.5
+        harness.hosting.rootView = fixture
+        await settle(harness)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "$photo-16")
+        #expect(await eventually { isWhole("photo-16", in: harness) })
+        fixture.zoom = 1
+        harness.hosting.rootView = fixture
+        await settle(harness)
+        await drainMainActor()
+        #expect(isWhole("photo-16", in: harness))
+    }
+
+    // capability: message.photo-grid
+    @Test("A picture that leaves the end of a grid moves none of the ones above it")
+    func lastPhotoLeaves() async throws {
+        let earlier = Self.messages(0..<10)
+        let later = Self.messages(10..<40)
+        var photos = Self.photos(0..<6, after: earlier[9])
+        let harness = Harness(messages: earlier + photos + later, height: 700)
+        defer { harness.close() }
+        await settle(harness)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "$photo-3")
+        #expect(await eventually { isWhole("photo-3", in: harness) })
+        // Its line a little past the header, the one above it out of view.
+        let tile = try #require(tiles(harness)["photo-3"])
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.headerBottom - tile.maxY + 10)
+        let before = try #require(tiles(harness)["photo-3"])
+        photos[5].mediaCaption = "The pier"
+        photos[5].body = "The pier"
+        let rows = harness.rowCount
+        harness.service.messages = earlier + photos + later
+        await settle(harness) { harness.rowCount == rows + 1 }
+        await drainMainActor()
+        harness.layout()
+        let after = try #require(tiles(harness)["photo-3"])
+        #expect(abs(after.maxY - before.maxY) < 1, "It moved from \(before.maxY) to \(after.maxY)")
+    }
+
+    // capability: message.photo-grid
     @Test("The buttons never pass to another picture when the one they were for leaves the grid")
     func pointedPhotoLeaves() async throws {
         let earlier = Self.messages(0..<2)
