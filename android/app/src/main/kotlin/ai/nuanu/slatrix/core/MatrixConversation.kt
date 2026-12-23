@@ -348,8 +348,11 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         var end: ReadEnd? = null
         @Volatile var done = false
     }
-    /** A message to read to, how far that goes, and the conversation's `ackToken` when it was shown. */
-    private class ReadEnd(val eventId: String, val through: Long, val token: Int)
+    /**
+     * How far the conversation went at one moment: its newest message, that one's time, its newest event, which can be a
+     * reaction to it, the `ackToken`, and where the New line was, which reading would move.
+     */
+    private data class ReadEnd(val eventId: String, val through: Long, val token: Int, val latestEventId: String = eventId, val line: String? = null)
     /** This visit's; none for a thread or a jump to a message, which doesn't open the unread ones. */
     @Volatile private var opening = Opening().takeIf { threadRoot == null && (at == null || resume) }
     /** Marked unread on this visit, so reading stops; guarded by [readLock]. */
@@ -604,7 +607,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                         rows = publishedRows, loading = stillSeeking && this@MatrixConversation.root == null,
                         preview = inPreview,
                         hasMore = it.hasMore || reset || swapped,
-                        focused = source.focused, highlight = arrivedAt ?: foundHighlight, firstUnread = unread,
+                        focused = source.focused, highlight = arrivedAt ?: foundHighlight,
+                        // Reading moves the SDK's marker, but this visit's New line stays, also when the phone turns.
+                        firstUnread = opening?.end.let { read -> if (read == null) unread else read.line },
                         jump = if (arrivedAt == null) it.jump else it.jump + 1, finding = it.finding.takeIf { arrivedAt == null }, landed = it.landed && arrivedAt == null,
                         startsAtUnread = it.startsAtUnread && arrivedAt == null,
                         ackToken = if (needsAck) it.ackToken + 1 else it.ackToken,
@@ -1218,14 +1223,14 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * first. [onRead] hears how far that went: to the message, or the newest reaction shown when it was read.
      */
     suspend fun markRead(eventId: String, seen: Boolean = true, onRead: (throughTimestamp: Long) -> Unit = {}): Boolean {
-        if (!lifetime.isActive) return false
+        val opens = opening?.takeUnless { it.done }
+        if (!lifetime.isActive || !seen && opens == null) return false
         // As the reader saw it: an edit or a reaction after this, or marking the channel unread, keeps it unread.
         val token = mutableState.value.ackToken
         val raised = unreadFlag.raised
         val messages = mutableState.value.rows.filterIsInstance<ConversationMessage>()
         val message = messages.lastOrNull { it.eventId == eventId } ?: return false
         val newest = ReadEnd(eventId, maxOf(message.timestamp, messages.maxOf { row -> row.reactions.maxOfOrNull { it.newestAt } ?: 0 }), token)
-        val opens = opening?.takeUnless { it.done }
         // Goes on without its caller, so leaving the conversation doesn't leave what was read unread.
         val through = operations.async {
             if (opens != null && !retrying { readOpened(opens, newest, raised) }) null
@@ -1257,19 +1262,18 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
                 opening.done = true
                 return@withLock false
             }
-            var latest = mutableState.value.rows.asReversed().firstNotNullOfOrNull { (it as? ConversationMessage)?.eventId }
-            var end = newest
+            var last = newest
             // Opened around an older message, these rows may end before the conversation does.
             if (shown?.focused == true) {
                 timeline = room.timelineWithConfiguration(configuration(TimelineFocus.Live(hideThreadedEvents = true))).also { live = it }
-                val last = timeline.events().lastOrNull { it.isRemote && it.content is TimelineItemContent.MsgLike } ?: return@withLock null
-                latest = (last.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId ?: return@withLock null
-                end = ReadEnd(latest, maxOf(newest.through, last.timestamp.toLong()), newest.token)
+                val item = timeline.events().lastOrNull { it.isRemote && it.content is TimelineItemContent.MsgLike } ?: return@withLock null
+                val id = (item.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId ?: return@withLock null
+                last = newest.copy(eventId = id, through = maxOf(newest.through, item.timestamp.toLong()))
             }
-            end = opening.end ?: end.also { opening.end = it }
-            // As in [sendRead], but never on what came after it opened.
-            if (end.eventId == latest && end.token == mutableState.value.ackToken) timeline.markAsRead(ReceiptType.READ)
-            else timeline.sendReadReceipt(ReceiptType.READ, end.eventId)
+            val end = opening.end ?: last.copy(latestEventId = timeline.latestEventId() ?: last.eventId, line = mutableState.value.firstUnread)
+                .also { opening.end = it }
+            // As [sendRead] does, but on what was the latest event then: what came since waits to be seen.
+            timeline.sendReadReceipt(ReceiptType.READ, end.latestEventId)
             currentCoroutineContext().ensureActive()
             timeline.sendReadReceipt(ReceiptType.FULLY_READ, end.eventId)
             currentCoroutineContext().ensureActive()
@@ -1325,10 +1329,10 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** Clears per-visit jump/unread state when parking a conversation in cache so Frame 1 of reuse never flashes it. */
     internal fun clearVisit() {
         target = null
-        forgetAnchor()
         visitCleared = true
         // Armed here and not by [revisit], which may come after the next visit has read it.
         opening = Opening().takeIf { threadRoot == null }
+        forgetLine()
         mutableState.update { it.copy(highlight = null, startsAtUnread = false, landed = false, seekingTarget = false) }
         operations.launch { readLock.withLock { heldUnread = false; lastRead = null } }
     }
@@ -1339,7 +1343,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      */
     fun revisit(root: ConversationMessage? = null, openedWith: Int? = null, listedRoot: Boolean = false) {
         target = null
-        forgetAnchor()
+        if (anchor != null) forgetLine()
         val needsReset = !visitCleared
         visitCleared = false
         val nextRoot = root?.asThreadRoot()
@@ -1817,8 +1821,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         }
     }, anchor)
 
-    private fun forgetAnchor() {
-        anchor ?: return
+    private fun forgetLine() {
         anchor = null
         mutableState.update { it.copy(firstUnread = null) }
         // Maps the rows again, now by the SDK's marker alone.

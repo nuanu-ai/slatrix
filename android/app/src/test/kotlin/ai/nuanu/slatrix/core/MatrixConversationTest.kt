@@ -405,7 +405,7 @@ class MatrixConversationTest {
         live.emit(listOf(TimelineDiff.PushBack(conversationItem("new", "\$new", "Latest", timestamp = 9_000u))))
         live.receiptFailure = IllegalStateException("Offline")
         advanceTimeBy(2_000)
-        live.emit(listOf(TimelineDiff.PushBack(conversationItem("later", "\$later", "After it opened", timestamp = 9_500u))))
+        live.unshownLatest = "\$reaction"
         live.receiptFailure = null
         assertTrue(read.await())
         assertEquals(ReceiptType.READ to "\$new", live.receipts.receive())
@@ -1895,9 +1895,16 @@ class MatrixConversationTest {
         val timeline = ConversationTimeline(items)
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         assertEquals("\$b", conversation.state.first { !it.loading }.firstUnread)
-        // Reading moves the marker after the newest message.
+        // Read on another device, it has no line; read here, it keeps its line for this visit.
         timeline.emit(listOf(TimelineDiff.Remove(1u), TimelineDiff.PushBack(readMarker())))
         conversation.state.first { it.firstUnread == null }
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("c", "\$c", "Later"))))
+        conversation.state.first { it.firstUnread == "\$c" }
+        assertTrue(conversation.markRead("\$c"))
+        timeline.emit(listOf(TimelineDiff.Remove(2u), TimelineDiff.PushBack(readMarker()), TimelineDiff.PushBack(conversationItem("d", "\$d", "Later still"))))
+        assertEquals("\$c", conversation.state.first { it.rows.messages.size == 4 }.firstUnread)
+        conversation.clearVisit()
+        conversation.state.first { it.firstUnread == "\$d" }
         conversation.close()
 
         val thread = MatrixConversation(backgroundScope, ConversationRoom(ConversationTimeline(items)), threadRoot = "\$a", work = work)
@@ -2744,16 +2751,14 @@ internal class ConversationTimeline(private val cached: List<TimelineItem>) : Ti
     var receiptSending: CompletableDeferred<Unit>? = null
     override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) {
         receiptFailure?.let { throw it }
+        receiptSending?.await()
         receipts.send(receiptType to eventId)
     }
     /** The events this timeline holds, as the SDK keeps them, and one after them it shows no row for, such as a reaction. */
     private val held = cached.map(::eventIdOf).toMutableList()
     var unshownLatest: String? = null
-    override suspend fun markAsRead(receiptType: ReceiptType) {
-        receiptFailure?.let { throw it }
-        receiptSending?.await()
-        receipts.send(receiptType to checkNotNull(unshownLatest ?: held.lastOrNull { it != null }))
-    }
+    override suspend fun latestEventId(): String? = unshownLatest ?: held.lastOrNull { it != null }
+    override suspend fun markAsRead(receiptType: ReceiptType) = sendReadReceipt(receiptType, checkNotNull(latestEventId()))
     private fun eventIdOf(item: TimelineItem) = (item.asEvent()?.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId
     fun emit(diff: List<TimelineDiff>) {
         // Some checks send changes no real timeline would, to see the conversation survive them.

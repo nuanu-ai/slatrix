@@ -36,16 +36,12 @@ struct ReadReceiptTarget: Equatable, Hashable {
 private struct ReadStateVisit: Equatable {
     let accountID: String
     let sessionGeneration: UUID
-    let timelineGeneration: UUID
     let roomID: String
 
     init?(_ context: ReadStateContext) {
-        guard let account = context.accountID, let session = context.sessionGeneration,
-            let timeline = context.timelineGeneration
-        else { return nil }
+        guard let account = context.accountID, let session = context.sessionGeneration else { return nil }
         accountID = account
         sessionGeneration = session
-        timelineGeneration = timeline
         roomID = context.roomID
     }
 }
@@ -55,8 +51,16 @@ private struct ReadStateVisit: Equatable {
 struct ConversationOpening: Equatable {
     let visit = UUID()
     let roomID: String
-    /// The newest message as it opened, once a read has begun, so no later attempt reads further.
-    var end: String?
+    /// Where reading it ends, once a read has begun, so no later attempt reads further.
+    var end: ReadEnd?
+}
+
+/// How far a conversation goes at one moment.
+struct ReadEnd: Equatable {
+    let messageID: String
+    /// Its newest event, which can be a reaction to that message.
+    let latestEventID: String
+    let ackToken: Int
 }
 
 /// Arm before requesting Mark unread, so an already-visible bottom cannot immediately clear it.
@@ -204,8 +208,7 @@ enum ReadStatePolicy {
     static func automaticTarget(_ context: ReadStateContext, hold: ReadStateHold = ReadStateHold())
         -> ReadReceiptTarget?
     {
-        // Reading what it opened with comes first.
-        guard hold.opening?.roomID != context.roomID, canRead(context),
+        guard canRead(context),
             reads(
                 opening: false, seen: context.isLiveTimeline && context.isAtBottom,
                 encrypted: context.isLatestEncrypted, markedUnread: hold.blocks(context)),

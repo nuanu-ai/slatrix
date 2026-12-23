@@ -318,23 +318,24 @@ struct ReadOpenedTests {
     }
 
     // capability: conversation.read
-    @Test("A receipt that failed goes out again for what the conversation opened with, not for what came since")
+    @Test("A receipt that failed goes out again for the newest event the conversation opened with, not for a later one")
     func retryReadsNoFurther() async throws {
         await service.selectRoom(room.id())
         let timeline = try #require(room.timelines.all.first)
+        timeline.unshownLatest = "$reaction"
         timeline.receiptGate.arm()
         timeline.receiptFailure = URLError(.networkConnectionLost)
-        var end: String?
+        var end: ReadEnd?
         let reading = Task {
             try await service.readOpened(
                 ConversationOpening(roomID: room.id()), retries: [.zero], reaches: { end = $0 }, isCurrent: { true })
         }
         #expect(await eventually { timeline.receiptGate.isWaiting })
-        timeline.emit([.pushBack(value: remote("$later"))])
-        #expect(await eventually { service.messages.last?.eventID == "$later" })
+        timeline.unshownLatest = "$laterReaction"
         timeline.receiptGate.release()
         try await reading.value
-        #expect(timeline.receipts.all == ["read:$m2", "fully:$m2"] && end == "$m2")
+        #expect(timeline.receipts.all == ["read:$reaction", "fully:$m2"])
+        #expect(end?.messageID == "$m2" && end?.latestEventID == "$reaction")
     }
 
     // capability: conversation.read
@@ -342,8 +343,33 @@ struct ReadOpenedTests {
     func laterAttemptReadsNoFurther() async throws {
         await service.selectRoom(room.id())
         try await service.readOpened(
-            ConversationOpening(roomID: room.id(), end: "$m1"), retries: [], reaches: { _ in }, isCurrent: { true })
+            ConversationOpening(
+                roomID: room.id(), end: ReadEnd(messageID: "$m1", latestEventID: "$m1", ackToken: 0)), retries: [],
+            reaches: { _ in }, isCurrent: { true })
         #expect(room.timelines.all.first?.receipts.all == ["read:$m1", "fully:$m1"])
+    }
+
+    // capability: conversation.read
+    @Test("A reaction that comes while the opening is read is read with the message it is on, once that is seen")
+    func reactionMeanwhile() async throws {
+        service.rooms = [ChatRoom(id: room.id(), name: "Opened")]
+        await service.selectRoom(room.id())
+        let timeline = try #require(room.timelines.all.first)
+        timeline.receiptGate.arm()
+        let reading = Task {
+            try await service.readOpened(
+                ConversationOpening(roomID: room.id()), retries: [], reaches: { _ in }, isCurrent: { true })
+        }
+        #expect(await eventually { timeline.receiptGate.isWaiting })
+        timeline.unshownLatest = "$reaction"
+        service.rooms = [ChatRoom(id: room.id(), name: "Opened", unread: 1)]
+        timeline.receiptGate.release()
+        try await reading.value
+        let seen = ReadReceiptTarget(
+            accountID: "@me:example.org", sessionGeneration: service.notificationSessionID,
+            timelineGeneration: service.timelineSelectionID, roomID: room.id(), eventID: "$m2")
+        try await service.markVisibleRead(seen, retries: []) { true }
+        #expect(timeline.receipts.all == ["read:$m2", "fully:$m2", "read:$reaction", "fully:$m2"])
     }
 
     // capability: conversation.read
@@ -366,7 +392,7 @@ struct ReadOpenedTests {
     }
 
     // capability: notifications.alert
-    @Test("Opening a conversation takes back its banners, but not one for a message that came after")
+    @Test("Opening a conversation reads it and takes back its banners, but not for a message that came after")
     func bannersOfWhatItOpenedWith() async throws {
         let center = FakeNotificationCenter()
         let delivery = DesktopNotificationDelivery(transport: center)
@@ -381,15 +407,17 @@ struct ReadOpenedTests {
         await service.selectRoom(room.id())
         try await alert("$m2")
         let timeline = try #require(room.timelines.all.first)
-        timeline.receiptGate.arm()
+        center.shownGate.arm()
         let reading = Task {
             try await service.readOpened(
                 ConversationOpening(roomID: room.id()), retries: [], reaches: { _ in }, isCurrent: { true })
         }
-        #expect(await eventually { timeline.receiptGate.isWaiting })
+        #expect(await eventually { center.shownGate.isWaiting })
+        timeline.emit([.pushBack(value: remote("$later"))])
         try await alert("$later")
-        timeline.receiptGate.release()
+        center.shownGate.release()
         try await reading.value
         #expect(center.shown.compactMap(\.target.eventID) == ["$later"])
+        #expect(timeline.receipts.all == ["read:$m2", "fully:$m2"])
     }
 }

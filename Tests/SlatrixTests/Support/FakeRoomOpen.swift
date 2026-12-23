@@ -115,9 +115,15 @@ final class FakeLiveTimeline: Timeline, @unchecked Sendable {
     }
     /// As the SDK does, on the newest event this timeline was given.
     override func markAsRead(receiptType: ReceiptType) async throws {
-        let latest = lock.withLock { newest }
-        try await sendReadReceipt(receiptType: receiptType, eventId: latest ?? "")
+        try await sendReadReceipt(receiptType: receiptType, eventId: await latestEventId() ?? "")
     }
+    override func latestEventId() async -> String? { lock.withLock { unshown ?? newest } }
+    /// An event after the newest row that has none of its own, such as a reaction.
+    var unshownLatest: String? {
+        get { lock.withLock { unshown } }
+        set { lock.withLock { unshown = newValue } }
+    }
+    private var unshown: String?
     private lazy var newest: String? = cached.compactMap(Self.eventID).last
     private static func eventID(_ item: TimelineItem) -> String? { item.asEvent().map(eventID) }
     private static func eventID(_ event: EventTimelineItem) -> String {

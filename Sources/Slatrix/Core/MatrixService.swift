@@ -5601,7 +5601,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     /// came later. `opening` keeps how far that was for an attempt after this one.
     func readOpened(
         _ opening: ConversationOpening, retries: [Duration] = receiptRetries,
-        reaches: @escaping @MainActor (String) -> Void, isCurrent: @escaping @MainActor () -> Bool
+        reaches: @escaping @MainActor (ReadEnd) -> Void, isCurrent: @escaping @MainActor () -> Bool
     ) async throws {
         guard let account = user?.id else { throw CancellationError() }
         let room = try requireRoom(opening.roomID)
@@ -5620,21 +5620,23 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 let (timeline, newest) = try await self.liveEnd(of: room)
                 try check()
                 if end == nil {
+                    end = newest
                     reaches(newest)
                     // Before anything newer can alert.
                     await self.notifications?.withdrawRooms([opening.roomID], includeThreads: false)
                 }
                 let through = end ?? newest
-                end = through
                 let target = ReadReceiptTarget(
                     accountID: account, sessionGeneration: session, timelineGeneration: self.selection,
-                    roomID: opening.roomID, eventID: through)
+                    roomID: opening.roomID, eventID: through.messageID)
                 guard self.lastAutomaticReceipt != target else { return }
                 try await UnreadSDKActions.acknowledge(
-                    timeline: timeline, eventID: through, isLatest: through == newest, validate: check)
+                    timeline: timeline, eventID: through.messageID, latestEventID: through.latestEventID,
+                    validate: check)
                 try await self.lowerUnreadFlag(of: room)
                 try check()
-                self.lastAutomaticReceipt = target
+                // What came since is still to be read.
+                if self.unreadAckToken == through.ackToken { self.lastAutomaticReceipt = target }
                 self.requestRefresh()
             }
         }
@@ -5648,27 +5650,32 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         locallyMarkedUnreadRooms.remove(id)
     }
 
-    /// The live timeline of the conversation on screen and its newest message, also when it is opened around an older
-    /// one, whose rows may end before the conversation does.
-    private func liveEnd(of room: Room) async throws -> (Timeline, String) {
+    /// The live timeline of the conversation on screen and how far it goes, also when it is opened around an older
+    /// message, whose rows may end before the conversation does.
+    private func liveEnd(of room: Room) async throws -> (Timeline, ReadEnd) {
+        let ackToken = unreadAckToken
+        func end(_ timeline: Timeline, _ message: String) async -> ReadEnd {
+            ReadEnd(messageID: message, latestEventID: await timeline.latestEventId() ?? message, ackToken: ackToken)
+        }
         func newest(_ messages: some Sequence<ChatMessage>) throws -> String {
             guard let newest = messages.first(where: { !$0.isSystem && $0.eventID.hasPrefix("$") }) else {
                 throw MatrixServiceError.noRoom
             }
             return newest.eventID
         }
-        if focusedEventID == nil { return (try requireTimeline(), try newest(messages.reversed())) }
+        if focusedEventID == nil {
+            let timeline = try requireTimeline()
+            return (timeline, await end(timeline, try newest(messages.reversed())))
+        }
         let live = try await room.timelineWithConfiguration(configuration: Self.liveConfiguration)
         let items = LatestItems()
         let listener = await live.addListener(listener: items)
         defer { listener.cancel() }
-        return (
-            live,
-            try newest(
-                items.values.reversed().lazy.compactMap { item in
-                    item.asEvent().flatMap { MatrixMapping.message($0, roomID: room.id(), ownUserID: self.user?.id) }
-                })
-        )
+        let message = try newest(
+            items.values.reversed().lazy.compactMap { item in
+                item.asEvent().flatMap { MatrixMapping.message($0, roomID: room.id(), ownUserID: self.user?.id) }
+            })
+        return (live, await end(live, message))
     }
 
     private func validatedReadTimeline(_ target: ReadReceiptTarget) throws -> Timeline {

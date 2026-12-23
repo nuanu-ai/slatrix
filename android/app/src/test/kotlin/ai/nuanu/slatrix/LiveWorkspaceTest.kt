@@ -613,7 +613,12 @@ class LiveWorkspaceTest {
             override suspend fun paginateBackwards(numEvents: UShort): Boolean = true
             override suspend fun getEventTimelineItemByEventId(eventId: String): EventTimelineItem = items.first().asEvent()!!
             override suspend fun markAsRead(receiptType: ReceiptType) { tried = true; check(online) { "Offline" } }
-            override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) { check(online) { "Offline" }; reads += eventId }
+            override suspend fun latestEventId(): String? = (items.last().asEvent()?.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId
+            override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) {
+                tried = true
+                check(online) { "Offline" }
+                if (receiptType == ReceiptType.FULLY_READ) reads += eventId
+            }
         }
         private val client = object : Client(NoHandle) {
             override suspend fun getRecentEmojis(): List<RecentEmoji> = emptyList()

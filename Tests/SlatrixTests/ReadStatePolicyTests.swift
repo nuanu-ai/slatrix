@@ -45,7 +45,6 @@ struct ReadStatePolicyTests {
     ]
     static let visitEnds: [(String, Change)] = [
         ("left the room", otherRoom), ("left main timeline", { $0.isMainTimeline = false }),
-        ("reopened", { $0.timelineGeneration = UUID() }),
         (
             "signed out",
             {
@@ -189,7 +188,11 @@ struct ReadStatePolicyTests {
         var hold = ReadStateHold()
         hold.markUnread(Self.visible)
         #expect(ReadStatePolicy.automaticTarget(Self.visible, hold: hold) == nil)
-        let newMessage = Self.changed { $0.latestVisibleEventID = "$arrived-after-mark-unread" }
+        // Also once a jump or the way back from it loads the conversation again.
+        let newMessage = Self.changed {
+            $0.latestVisibleEventID = "$arrived-after-mark-unread"
+            $0.timelineGeneration = UUID()
+        }
         hold.observe(newMessage)
         #expect(hold.blocks(newMessage))
         #expect(!ReadStatePolicy.isCurrent(target, in: Self.visible, hold: hold))
@@ -203,12 +206,8 @@ struct ReadStatePolicyTests {
         hold.select(below.roomID, eventID: nil, selectedRoomID: nil)
         #expect(ReadStatePolicy.opening(below, hold: hold) != nil)
         hold.markUnread(below)
-        let reloaded = Self.changed {
-            $0.isAtBottom = false
-            $0.timelineGeneration = UUID()
-        }
-        hold.observe(reloaded)
-        #expect(!hold.blocks(reloaded) && ReadStatePolicy.opening(reloaded, hold: hold) == nil)
+        hold.clearForExplicitRead(below)
+        #expect(!hold.blocks(below) && ReadStatePolicy.opening(below, hold: hold) == nil)
     }
 
     // capability: conversation.read
@@ -225,6 +224,14 @@ struct ReadStatePolicyTests {
             { $0.isMainTimeline = false }, { $0.latestVisibleEventID = nil }, Self.otherRoom,
         ]
         for change in hidden { #expect(ReadStatePolicy.opening(Self.changed(change), hold: hold) == nil) }
+    }
+
+    // capability: conversation.read
+    @Test("A newest message on screen is read even while reading what the conversation opened with keeps failing")
+    func seenWhileOpeningFails() {
+        var hold = ReadStateHold()
+        hold.select(Self.visible.roomID, eventID: nil, selectedRoomID: nil)
+        #expect(ReadStatePolicy.automaticTarget(Self.visible, hold: hold) != nil)
     }
 
     // capability: conversation.mark-unread
@@ -260,7 +267,7 @@ struct ReadStatePolicyTests {
     }
 
     @Test(
-        "Leaving the room, reopening it or signing out ends the hold",
+        "Leaving the room or signing out ends the hold",
         arguments: visitEnds)
     func visitEndsHold(reason: String, change: Change) {
         var hold = ReadStateHold()
@@ -282,7 +289,7 @@ struct ReadStatePolicyTests {
     func rollbackMarkUnread() {
         var hold = ReadStateHold()
         let first = hold.markUnread(Self.visible)
-        hold.rollbackMarkUnread(Self.changed { $0.timelineGeneration = UUID() }, token: first)
+        hold.rollbackMarkUnread(Self.changed(Self.otherRoom), token: first)
         #expect(hold.blocks(Self.visible))
         // Re-arming on the same timeline produces a newer token; rolling back the older token keeps the newer hold.
         let second = hold.markUnread(Self.visible)

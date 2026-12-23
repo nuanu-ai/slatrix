@@ -1166,6 +1166,8 @@ struct RootView: View {
             try await Task.sleep(for: .milliseconds(350))
             guard current() else { return }
             try await matrix.markVisibleRead(target, retries: retries, isCurrent: current)
+            // Read to its newest message, it has nothing left to read for having opened.
+            if readHold.opening?.roomID == target.roomID { readHold.opening = nil }
         } catch {
             // An unseen or offline snapshot stays unread; retry on the next visible live update.
         }
@@ -2175,7 +2177,8 @@ struct RootView: View {
     ) {
         sidebarDrawer = false
         cancelThreadOpen()
-        readHold.select(id, eventID: eventID, selectedRoomID: matrix.selectedRoomID)
+        // From Activity, Later or Search, a jump into the conversation selected before is a visit of its own.
+        readHold.select(id, eventID: eventID, selectedRoomID: route == .home ? matrix.selectedRoomID : nil)
         if !keepPendingNotification, let target = PlatformIntegration.shared.pendingNotification {
             PlatformIntegration.shared.consumeNotification(target)
         }

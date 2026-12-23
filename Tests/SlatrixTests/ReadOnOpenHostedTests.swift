@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import MatrixRustSDK
 import Testing
 
@@ -45,6 +45,9 @@ struct ReadOnOpenHostedTests {
         #expect(!harness.shows("$m99") && harness.shows("$m20"))
         try harness.arrive("$new")
         #expect(await eventually { harness.matrix.messages.last?.eventID == "$new" })
+        harness.matrix.rooms = [
+            ChatRoom(id: harness.room.id(), name: "gate", unreadMessages: 81, fullyReadEventID: "$m99")
+        ]
         await longEnoughToRead()
         #expect(receipts(harness).count == 2 && !harness.shows("$new"))
         harness.scroll(by: 100_000)
@@ -68,12 +71,21 @@ struct ReadOnOpenHostedTests {
     // capability: conversation.read
     @Test("A click on the channel that is open and read reads nothing that comes below the screen after it")
     func clickedAgain() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
         let harness = try open(Self.messages(0..<100), readTo: "$m99")
         defer { harness.close() }
         #expect(await harness.open(showing: "$m99"))
         #expect(await eventually { receipts(harness) == ["read:$m99", "fully:$m99"] })
-        NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": "next-conversation"])
+        // A click before the receipts are answered would send them again.
         await longEnoughToRead()
+        harness.matrix.rooms = [ChatRoom(id: harness.room.id(), name: "gate", fullyReadEventID: "$m99")]
+        #expect(
+            await eventually {
+                accessible("gate", in: harness.hosting).contains { $0.accessibilityPerformPress?() == true }
+            })
+        await longEnoughToRead()
+        #expect(receipts(harness).count == 2)
         harness.scroll(by: -3_000)
         #expect(await eventually { !harness.shows("$m99") })
         try harness.arrive("$new")
@@ -92,6 +104,24 @@ struct ReadOnOpenHostedTests {
             try #require(
                 MatrixNotificationTarget(accountID: "@me:example.org", roomID: harness.room.id(), eventID: "$m10")))
         #expect(await eventually { harness.shows("$m10") })
+        await longEnoughToRead()
+        #expect(receipts(harness).isEmpty)
+    }
+
+    // capability: conversation.read
+    @Test("A jump from another screen into a channel left before it was read leaves it unread")
+    func jumpAfterLeaving() async throws {
+        let harness = try open(Self.messages(0..<100), readTo: "$m19")
+        defer { harness.close() }
+        harness.matrix.status = .syncing
+        #expect(await harness.open(showing: "$m20"))
+        NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": "later"])
+        #expect(await eventually { !harness.shows("$m20") })
+        PlatformIntegration.shared.open(
+            try #require(
+                MatrixNotificationTarget(accountID: "@me:example.org", roomID: harness.room.id(), eventID: "$m10")))
+        #expect(await eventually { harness.shows("$m10") })
+        harness.matrix.status = .ready
         await longEnoughToRead()
         #expect(receipts(harness).isEmpty)
     }
