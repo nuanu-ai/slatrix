@@ -32,4 +32,38 @@ struct AgentAccessHostedTests {
             #expect(!accessible("#general, \(room.id)", in: hosting).isEmpty)
         }
     }
+
+    // capability: agents.access
+    @Test("A line parts one channel's name and permission from the next one's")
+    func linesBetweenChannels() async throws {
+        _ = NSApplication.shared
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let rooms = ["general", "releases"].map { ChatRoom(id: "!\($0):example.org", name: $0) }
+        let view = AgentAccessView(
+            name: "bot", rooms: rooms, access: AgentAccess(enabled: true), error: .constant(nil),
+            setEnabled: { _ in }, setPermission: { _, _ in })
+        let hosting = NSHostingView(
+            rootView: view.environmentObject(AppearanceStore()).environment(\.metrics, Metrics(zoom: 1)))
+        let window = offscreenWindow(NSSize(width: 640, height: 420))
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        try #require(await eventually { !accessible("#releases", in: hosting).isEmpty })
+        let heights = try rooms.map { room in
+            let frame = try #require(accessible("#\(room.name)", in: hosting).first?.accessibilityFrame?())
+            return hosting.bounds.height - window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY)).y
+        }
+        let image = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: image)
+        let scale = CGFloat(image.pixelsWide) / hosting.bounds.width
+        // Halfway between the names and the permissions, from the first channel's middle down to the second's.
+        let drawn = (Int(heights[0] * scale)...Int(heights[1] * scale)).map {
+            image.colorAt(x: image.pixelsWide / 2, y: $0)
+        }
+        #expect(drawn.first == drawn.last && drawn.contains { $0 != drawn.first })
+    }
 }
