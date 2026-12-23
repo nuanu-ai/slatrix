@@ -73,7 +73,8 @@ struct AgentCommandTests {
             #expect(Array(args[5...]) == ["--caption", "--now"])
             return ""
         }
-        #expect(try !FileManager.default.fileExists(atPath: #require(folder).path))
+        let used = try #require(folder)
+        #expect(!FileManager.default.fileExists(atPath: used.path))
         #expect(throws: (any Error).self) {
             try AgentCommand.run(["upload", "--as", "bot", "#dev", scratch.url.path]) { _ in "" }
         }
