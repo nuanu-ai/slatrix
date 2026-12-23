@@ -170,9 +170,13 @@ final class MessageBodyRenderer: @unchecked Sendable {
     private static func linkified(_ runs: [MessageBodyRun]) -> [MessageBodyRun] {
         split(runs, by: addresses, containing: ".") { match, source, style in
             let text = source.substring(with: match.range)
-            return match.url.flatMap { safeLink($0.absoluteString) }.map {
-                MessageBodyRun(text: text, style: style, link: $0)
+            guard var address = match.url?.absoluteString else { return nil }
+            // macOS 27 takes a domain typed without a scheme for https, earlier ones for http. A link's card is matched
+            // by its address, which has to be the same wherever the message is read.
+            if address.hasPrefix("https:"), !text.lowercased().hasPrefix("https:") {
+                address = "http" + address.dropFirst("https".count)
             }
+            return safeLink(address).map { MessageBodyRun(text: text, style: style, link: $0) }
         }
     }
 
