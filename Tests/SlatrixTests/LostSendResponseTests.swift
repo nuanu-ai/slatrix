@@ -271,6 +271,8 @@ struct LostSendResponseTests {
         await #expect(throws: MatrixServiceError.self) { try await earlyApp.retryConnection() }
         // Recovery detaches first and stops the SDK after; until that ends a sync already going can reach the server.
         await earlyRecovery.stop()
+        // The server hears this after whatever the SDK sent before it stopped.
+        _ = try? await earlyClient.displayName()
         let earlySyncs = earlyServer.syncRequests
         earlyWake.post(name: NSWorkspace.didWakeNotification, object: nil)
         earlyNet.continuation.yield(.offline)
@@ -281,7 +283,7 @@ struct LostSendResponseTests {
         earlyNet.continuation.finish()
 
         // Case 2: Mid-session revocation after recovery is attached must tear down recovery via connectionRecovery.stop().
-        let server = try await FakeHomeserver(room: "!room:localhost", messages: [], rejectsToken: false)
+        let server = try await FakeHomeserver(room: "!room:localhost", messages: [], rejectsToken: false, syncs: true)
         let scratch = try TemporaryDirectory()
         let client = try await signIn("me", to: server, in: scratch)
         let wake = NotificationCenter()
@@ -297,6 +299,7 @@ struct LostSendResponseTests {
         #expect(await eventually(timeout: .seconds(15)) { app.sessionExpired })
         #expect(await eventually(timeout: .seconds(15)) { !recovery.isAttached })
         await recovery.stop()
+        _ = try? await client.displayName()
         let syncsAfterRevoke = server.syncRequests
         wake.post(name: NSWorkspace.didWakeNotification, object: nil)
         net.continuation.yield(.offline)
