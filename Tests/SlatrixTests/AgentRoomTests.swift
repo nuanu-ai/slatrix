@@ -307,7 +307,13 @@ struct AgentRoomTests {
         let room = FakeOpenRoom(
             "!dev:example.org",
             cached: ["old", "hi"].map { FakeTimelineItem(textEvent("$" + $0, body: $0)) })
-        #expect(try await hear(room, after: "$old", for: .zero).bodies == ["hi"])
+        room.buildGate.arm()
+        let waiting = Task { try await hear(room, after: "$old", for: .zero).bodies }
+        #expect(await eventually { room.buildGate.isWaiting })
+        let late = ContinuousClock.now + .milliseconds(50)
+        #expect(await eventually { .now > late })
+        room.buildGate.release()
+        #expect(try await waiting.value == ["hi"])
     }
 
     // capability: agents.wait
