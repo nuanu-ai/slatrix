@@ -156,6 +156,17 @@ enum TimelineScrollPolicy {
         !live || scrolledByReader && viewport.distanceFromBottom > viewport.height * 2
     }
 
+    /// The last of `days`, the day dividers' rows in order, at or above `row`; nil above the first.
+    /// It runs with every frame of a scroll, so it halves the days rather than walk them.
+    static func day(at row: Int, in days: [Int]) -> Int? {
+        var known = 0..<days.count
+        while !known.isEmpty {
+            let middle = (known.lowerBound + known.upperBound) / 2
+            known = days[middle] <= row ? middle + 1..<known.upperBound : known.lowerBound..<middle
+        }
+        return known.lowerBound == 0 ? nil : known.lowerBound - 1
+    }
+
     /// A timeline opened at an older message turns live once the reader is at its newest message with nothing newer to
     /// load, as Slack's does. An open edit holds it back: only a timeline that holds a message can edit it.
     static func turnsLive(atBottom: Bool, live: Bool, hasNewer: Bool, editing: Bool) -> Bool {

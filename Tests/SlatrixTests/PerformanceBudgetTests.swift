@@ -142,6 +142,19 @@ struct PerformanceBudgetTests {
         #expect(time < .milliseconds(25), "\(time)")
     }
 
+    @Test("The day at the top of ten years of days is found for a scroll's 1,000 frames within budget")
+    func floatingDayBudget() async {
+        let days = Array(stride(from: 1, to: 7_300, by: 2))
+        var found: [Int?] = []
+        let time = await fastest(of: 3) {
+            let start = threadCPUTime()
+            found = (0..<1_000).map { TimelineScrollPolicy.day(at: $0, in: days) }
+            return threadCPUTime() - start
+        }
+        #expect(found[0] == nil && found[1] == 0 && found[2] == 0 && found[3] == 1 && found[999] == 499)
+        #expect(time < .milliseconds(5), "\(time)")
+    }
+
     @Test("Rendering 1,000 formatted message bodies stays within budget")
     func richTextBudget() async {
         var last: RenderedMessageBody?

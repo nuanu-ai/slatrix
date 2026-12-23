@@ -932,7 +932,7 @@ struct TimelineTable: NSViewRepresentable {
         let m = context.metrics
         let rest = viewport.top + m.sp8 - m(TimelineDayDivider.gap)
         let top = table.row(at: NSPoint(x: 1, y: rest))
-        guard let day = days.lastIndex(where: { $0 <= top }), case .day(let label) = rows[days[day]].kind else {
+        guard let day = Policy.day(at: top, in: days), case .day(let label) = rows[days[day]].kind else {
             return
         }
         id = rows[days[day]].id
