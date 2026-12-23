@@ -434,11 +434,14 @@ enum MatrixMapping {
         size.map { $0 <= maximumAutomaticPreviewBytes } ?? false
     }
 
-    static func content(_ message: ComposerFormat.Message) throws -> RoomMessageEventContentWithoutRelation {
+    static func content(
+        _ message: ComposerFormat.Message, card: LinkCard? = nil
+    ) throws -> RoomMessageEventContentWithoutRelation {
         try messageEventContentNew(
             msgtype: .text(
                 content: TextMessageContent(
-                    body: message.body, formatted: message.html.map { FormattedBody(format: .html, body: $0) })))
+                    body: message.body, formatted: message.html.map { FormattedBody(format: .html, body: $0) },
+                    urlPreviews: card.map { [$0.preview] } ?? [])))
     }
 
     /// Fills the shared rich-text cache with the HTML bodies of these items.
@@ -643,7 +646,13 @@ enum MatrixMapping {
             message.body = value.body
             message.isEdited = value.isEdited
             switch value.msgType {
-            case .text(let text): message.formattedBody = htmlBody(text.formatted)
+            case .text(let text):
+                message.formattedBody = htmlBody(text.formatted)
+                if !text.urlPreviews.isEmpty {
+                    message.linkCard = LinkCard(
+                        text.urlPreviews,
+                        in: MessageBodyRenderer.shared.render(body: value.body, formattedBody: message.formattedBody))
+                }
             case .notice(let text):
                 message.kind = "m.notice"
                 message.formattedBody = htmlBody(text.formatted)
@@ -3580,10 +3589,24 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         try await watcher.start()
     }
 
-    /// `draft` is the composer's Matrix HTML. `alsoToChannel` copies a thread reply to the channel once it's sent.
+    /// The card of a link, from what the homeserver reads there; nil when that is nothing to show. An encrypted room's
+    /// is made only when the sender `asked`, and without the picture, which the server would see people fetch.
+    func linkCard(for link: URL, roomID: String, asked: Bool) async -> LinkCard? {
+        guard let client = try? requireClient(), let room = try? requireRoom(roomID) else { return nil }
+        // The first asks the server when it isn't known here yet, but takes a failure for an open room.
+        let open = await !room.isEncrypted() && room.encryptionState() == .notEncrypted
+        guard open || asked, let found = try? await client.getUrlPreview(url: link.absoluteString, ts: nil),
+            var card = LinkCard(link: link, openGraph: found)
+        else { return nil }
+        if !open { card.image = nil }
+        return card
+    }
+
+    /// `draft` is the composer's Matrix HTML. `card` may take a moment; the message goes where it was written, even if
+    /// the reader moves on meanwhile. `alsoToChannel` copies a thread reply to the channel once it's sent.
     func sendMessage(
-        _ draft: String, threadRootID: String? = nil, replyToID: String? = nil, roomID: String? = nil,
-        alsoToChannel: Bool = false
+        _ draft: String, card: () async -> LinkCard? = { nil }, threadRootID: String? = nil, replyToID: String? = nil,
+        roomID: String? = nil, alsoToChannel: Bool = false
     ) async throws {
         try assertActiveSession()
         try assertDestination(roomID)
@@ -3603,8 +3626,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             target = try requireTimeline()
         }
         let room = try requireRoom(roomID)
-        let content = try MatrixMapping.content(message).withMentions(
-            mentions: mentions(message))
+        let mentions = mentions(message)
+        let content = try MatrixMapping.content(message, card: await card()).withMentions(mentions: mentions)
         let echo = alsoToChannel && threadRootID != nil ? try await SentEcho(room) : nil
         // Thread timelines infer their own relation. Extra JSON cannot override
         // that fallback relation, so an explicit quote must use sendReply.
@@ -4436,14 +4459,17 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
     }
 
-    func editMessage(_ target: MessageActionTarget, body: String) async throws {
+    func editMessage(
+        _ target: MessageActionTarget, body: String, card: () async -> LinkCard? = { nil }
+    ) async throws {
         try assertActiveSession()
         let (timeline, current) = try actionTimeline(target)
         guard current.supportsTextEditing, current.senderID == user?.id else {
             throw MatrixServiceError.request("This message can’t be edited.")
         }
         let message = ComposerFormat.message(draft: body)
-        let content = try MatrixMapping.content(message).withMentions(mentions: mentions(message))
+        let mentions = mentions(message)
+        let content = try MatrixMapping.content(message, card: await card()).withMentions(mentions: mentions)
         do {
             try await timeline.edit(
                 eventOrTransactionId: .eventId(eventId: target.message.eventID),

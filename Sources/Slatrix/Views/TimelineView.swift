@@ -814,6 +814,7 @@ struct MessageRow: View {
     var replierAvatar: AvatarView? = nil
     var replyPreview: ReplyPreviewView? = nil
     var attachment: AttachmentView? = nil
+    var linkCard: LinkCardView? = nil
     /// In place of `attachment`, with what each picture carries on the picture.
     var photos: PhotoGrid? = nil
     var actions = MessageRowActions()
@@ -1057,6 +1058,7 @@ struct MessageRow: View {
             photos.rowPart().padding(.top, m(6)).id(message.id)
         } else {
             if let attachment { attachment.rowPart().padding(.top, m(6)).id(message.id) }
+            if let linkCard { linkCard.rowPart().padding(.top, m(6)).id(message.id) }
             answers
         }
         if pendingSend, let failure = sendFailure {

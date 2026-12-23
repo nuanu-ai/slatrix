@@ -5,7 +5,8 @@ import Testing
 
 @testable import Slatrix
 
-private final class DeliveryTimeline: TimelineListener, @unchecked Sendable {
+/// What a timeline of the real SDK holds.
+final class DeliveryTimeline: TimelineListener, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [TimelineItem] = []
     let roomID: String

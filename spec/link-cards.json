@@ -1,0 +1,50 @@
+{
+  "about": "Which link of a message gets a card, and which card a message shows. The sender's app makes the card and puts it in the message, so everyone sees it with the message and nobody's server learns who reads what. body and html are the message's, html left out for plain text; makes is the link the sender's app makes a card of, null for none. cards are those a message came with, each with the link it says it is of; shows is the place of the one shown, null for none. A card shows only for a link the message has, under that link's own address, so it can't pass for another site.",
+  "cases": [
+    { "name": "A link in a message", "body": "Read https://example.org/rollouts before the call", "makes": "https://example.org/rollouts" },
+    { "name": "No link", "body": "See you at noon", "makes": null },
+    { "name": "Of several links, the first", "body": "https://example.org/a or https://example.org/b", "makes": "https://example.org/a" },
+    {
+      "name": "A link behind a word",
+      "body": "Read the notes", "html": "Read <a href=\"https://example.org/notes\">the notes</a>",
+      "makes": "https://example.org/notes"
+    },
+    { "name": "A link into the app opens there", "body": "https://matrix.to/#/!room:example.org", "makes": null },
+    { "name": "The link after one into the app", "body": "https://matrix.to/#/!room:example.org and https://example.org/a", "makes": "https://example.org/a" },
+    { "name": "A mail address", "body": "Write to sam@example.org", "makes": null },
+    {
+      "name": "A link in code is code",
+      "body": "curl https://example.org/a", "html": "<code>curl https://example.org/a</code>",
+      "makes": null
+    },
+    {
+      "name": "A hidden link stays hidden",
+      "body": "https://example.org/a", "html": "<span data-mx-spoiler>https://example.org/a</span>",
+      "makes": null
+    },
+    {
+      "name": "The card of the message's link shows",
+      "body": "https://example.org/a", "makes": "https://example.org/a",
+      "cards": [{ "link": "https://example.org/a", "title": "Rollouts" }], "shows": 0
+    },
+    {
+      "name": "A card of a link the message doesn't have never shows",
+      "body": "https://example.org/a", "makes": "https://example.org/a",
+      "cards": [{ "link": "https://example.com/a", "title": "Rollouts" }], "shows": null
+    },
+    {
+      "name": "A card without a title has nothing to show",
+      "body": "https://example.org/a", "makes": "https://example.org/a",
+      "cards": [{ "link": "https://example.org/a", "title": "  " }], "shows": null
+    },
+    {
+      "name": "Of several cards, the first that can show",
+      "body": "https://example.org/a or https://example.org/b", "makes": "https://example.org/a",
+      "cards": [
+        { "link": "https://example.com/c", "title": "Elsewhere" }, { "link": "https://example.org/b", "title": "B" },
+        { "link": "https://example.org/a", "title": "A" }
+      ],
+      "shows": 1
+    }
+  ]
+}

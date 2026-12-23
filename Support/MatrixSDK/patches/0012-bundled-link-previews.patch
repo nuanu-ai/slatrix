@@ -1,0 +1,101 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 05833d5..bf4d11d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -85,6 +85,7 @@ ruma = { git = "https://github.com/ruma/ruma", rev = "f5e5e1c885f598036fd4326c56
+     "unstable-msc3488",
+     "unstable-msc3489",
+     "unstable-msc4075",
++    "unstable-msc4095",
+     "unstable-msc4140",
+     "unstable-msc4143",
+     "unstable-msc4171",
+diff --git a/bindings/matrix-sdk-ffi/src/ruma.rs b/bindings/matrix-sdk-ffi/src/ruma.rs
+index 9ca4464..43b8402 100644
+--- a/bindings/matrix-sdk-ffi/src/ruma.rs
++++ b/bindings/matrix-sdk-ffi/src/ruma.rs
+@@ -53,10 +53,11 @@ use ruma::{
+                 MessageType as RumaMessageType,
+                 NoticeMessageEventContent as RumaNoticeMessageEventContent,
+                 RoomMessageEventContentWithoutRelation,
++                PreviewImage, PreviewImageSource,
+                 TextMessageEventContent as RumaTextMessageEventContent, UnstableAmplitude,
+                 UnstableAudioDetailsContentBlock as RumaUnstableAudioDetailsContentBlock,
+                 UnstableVoiceContentBlock as RumaUnstableVoiceContentBlock,
+-                VideoInfo as RumaVideoInfo,
++                UrlPreview as RumaUrlPreview, VideoInfo as RumaVideoInfo,
+                 VideoMessageEventContent as RumaVideoMessageEventContent,
+             },
+         },
+@@ -491,8 +492,11 @@ impl TryFrom<MessageType> for RumaMessageType {
+                 }))
+             }
+             MessageType::Text { content } => {
++                let url_previews: Vec<_> =
++                    content.url_previews.into_iter().map(Into::into).collect();
+                 Self::Text(assign!(RumaTextMessageEventContent::plain(content.body), {
+                     formatted: content.formatted.map(Into::into),
++                    url_previews: (!url_previews.is_empty()).then_some(url_previews),
+                 }))
+             }
+             MessageType::Location { content } => {
+@@ -532,6 +536,12 @@ impl TryFrom<RumaMessageType> for MessageType {
+                 content: TextMessageContent {
+                     body: c.body.clone(),
+                     formatted: c.formatted.as_ref().map(Into::into),
++                    url_previews: c
++                        .url_previews
++                        .into_iter()
++                        .flatten()
++                        .filter_map(UrlPreview::from_ruma)
++                        .collect(),
+                 },
+             },
+             RumaMessageType::Location(c) => {
+@@ -1000,6 +1010,46 @@ pub struct NoticeMessageContent {
+ pub struct TextMessageContent {
+     pub body: String,
+     pub formatted: Option<FormattedBody>,
++    /// Previews of links in the body that the sender put in the message, as
++    /// MSC4095 has it.
++    #[uniffi(default = [])]
++    pub url_previews: Vec<UrlPreview>,
++}
++
++/// A preview of a link that the sender of a message put in it.
++#[derive(Clone, uniffi::Record)]
++pub struct UrlPreview {
++    /// The link as the body has it.
++    pub matched_url: String,
++    pub title: Option<String>,
++    pub description: Option<String>,
++    /// The `mxc` address of its picture. An encrypted picture is left out.
++    pub image_url: Option<String>,
++}
++
++impl UrlPreview {
++    /// `None` for one that doesn't say which link it is of.
++    fn from_ruma(value: RumaUrlPreview) -> Option<Self> {
++        Some(Self {
++            matched_url: value.matched_url?,
++            title: value.title,
++            description: value.description,
++            image_url: value.image.and_then(|image| match image.source {
++                PreviewImageSource::Url(url) => Some(url.to_string()),
++                PreviewImageSource::EncryptedImage(_) => None,
++            }),
++        })
++    }
++}
++
++impl From<UrlPreview> for RumaUrlPreview {
++    fn from(value: UrlPreview) -> Self {
++        assign!(Self::matched_url(value.matched_url), {
++            title: value.title,
++            description: value.description,
++            image: value.image_url.map(|url| PreviewImage::plain(url.into())),
++        })
++    }
+ }
+ 
+ #[derive(Clone, uniffi::Record)]

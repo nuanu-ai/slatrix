@@ -2718,6 +2718,7 @@ struct TimelineRow: View, Equatable {
                             pendingSend: own && message.sendState != "sent",
                             actions: context.rowAttachmentActions(for: message))
                     },
+                    linkCard: message.linkCard.map { LinkCardView(matrix: matrix, card: $0) },
                     photos: row.joined.isEmpty
                         ? nil
                         : PhotoGrid(photos: row.all, matrix: matrix, context: context),

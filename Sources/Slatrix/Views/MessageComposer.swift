@@ -19,16 +19,21 @@ struct MessageComposer: View {
     /// Whether the @ list offers @room: only someone whose power level lets them notify the room.
     var canMentionRoom = false
     var isEditing: Bool = false
-    var onSend: (String, [URL]) async throws -> Void
+    var onSend: ((String, [URL]) async throws -> Void)? = nil
     var onTyping: (Bool) -> Void
     var onCancelEdit: (() -> Void)? = nil
-    var onSendText: ((String) async throws -> Void)? = nil
+    /// The card of its link comes when it's made, so where the message goes is settled before.
+    var onSendText: ((String, () async -> LinkCard?) async throws -> Void)? = nil
     /// Sends a file; the second argument indicates whether this upload should carry an active reply quote.
     var onSendFile: ((URL, Bool) async throws -> Void)? = nil
     /// Sends text paired with a single attachment as one captioned media message.
     var onSendCaptionedFile: ((URL, String) async throws -> Void)? = nil
     var queuedFiles: Binding<[URL]>? = nil
     var sendingState: Binding<Bool>? = nil
+    /// Makes the cards of the links written here; without it messages go without cards.
+    var linkCards: (() -> LinkCardDraft)? = nil
+    /// Loads the picture of a link's card.
+    var matrix: MatrixService? = nil
     var onError: ((String) -> Void)? = nil
     var allowsSend = true
     var onDiscardAttachments: (([URL]) -> Void)? = nil
@@ -69,6 +74,7 @@ struct MessageComposer: View {
     @State private var mentionIndex = 0
     @State private var typingTask: Task<Void, Never>?
     @State private var linkDraft: ComposerLinkDraft?
+    @State private var links: LinkCardDraft?
     @FocusState private var linkFocused: Bool
     @EnvironmentObject private var appearance: AppearanceStore
     @Environment(Popovers.self) private var popovers: Popovers?
@@ -225,7 +231,15 @@ struct MessageComposer: View {
                 .alignmentGuide(.top) { $0[.bottom] + m.sp8 }
         }
         .preference(key: ComposerAccessoryHeightKey.self, value: floatingHeight > 0 ? floatingHeight + m.sp8 : 0)
-        .onAppear { isActive = true }
+        .onAppear {
+            isActive = true
+            if links == nil { links = linkCards?() }
+        }
+        .task(id: text) {
+            // An address being typed isn't one yet.
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            links?.follow(text)
+        }
         // Once as an edit or reply opens; opened under a cover, the editor takes the keyboard as it would after any cover.
         .task(id: isEditing || isReplying || requiresTextForSend) {
             guard isEditing || isReplying || requiresTextForSend else { return }
@@ -272,6 +286,8 @@ struct MessageComposer: View {
         let showsSelectionBar =
             hasSelection && editor.isFocused && !inputDisabled && linkDraft == nil && !showFormattingBar
         let showsReplyHint = requiresTextForSend && !attachments.isEmpty
+        // A file's caption goes without a card.
+        let link = attachments.isEmpty && !inputDisabled ? links : nil
         return VStack(alignment: .leading, spacing: m.sp8) {
             if let topOverlay {
                 topOverlay.frame(maxWidth: .infinity)
@@ -305,13 +321,31 @@ struct MessageComposer: View {
             .padding(.horizontal, m.sp12).padding(.vertical, m.sp8)
             .background(colors.overlay, in: RoundedRectangle(cornerRadius: m.radiusLarge))
             .elevation(.e2, cornerRadius: m.radiusLarge)
+            if let link, let card = link.card {
+                LinkCardView(matrix: matrix, card: card)
+                    .background(colors.overlay, in: RoundedRectangle(cornerRadius: m.radiusLarge))
+                    .elevation(.e2, cornerRadius: m.radiusLarge)
+                    .overlay(alignment: .topTrailing) {
+                        CloseButton(label: "Remove preview", action: link.remove).help("Remove preview")
+                            .background(colors.overlay, in: Circle()).elevation(.e2, cornerRadius: m.iconButton / 2)
+                            .offset(x: m.sp8, y: -m.sp8)
+                    }
+                    .transition(.opacity)
+            } else if let link, link.offer != nil {
+                Button("Add link preview", systemImage: "link", action: link.accept)
+                    .buttonStyle(.textLink).font(m.font(.caption))
+                    .padding(.horizontal, m.sp12).padding(.vertical, m.sp8)
+                    .background(colors.overlay, in: RoundedRectangle(cornerRadius: m.radiusLarge))
+                    .elevation(.e2, cornerRadius: m.radiusLarge)
+                    .transition(.opacity)
+            }
             if let accessories { accessories.transition(.opacity) }
         }
         .animation(
             Motion.overlay,
             value: [
                 showsSelectionBar, linkDraft != nil, !mentionMatches.isEmpty, errorMessage != nil,
-                attachmentError != nil, showsReplyHint, accessories != nil,
+                attachmentError != nil, showsReplyHint, accessories != nil, link?.card != nil, link?.offer != nil,
             ])
     }
 
@@ -629,7 +663,7 @@ struct MessageComposer: View {
         let files = isEditing ? [] : attachments
         Task { @MainActor in
             do {
-                if let onSendText, let onSendFile {
+                if let onSendText {
                     let hasBody = !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     if !isEditing, hasBody, files.count == 1, let onSendCaptionedFile {
                         let file = files[0]
@@ -640,11 +674,12 @@ struct MessageComposer: View {
                     } else {
                         var carryReply = !hasBody
                         if hasBody {
-                            try await onSendText(body)
+                            try await onSendText(body) { files.isEmpty ? await links?.card(for: body) : nil }
                             text = ""
+                            links?.sent()
                             if isEditing { onCancelEdit?() }
                         }
-                        if !isEditing {
+                        if !isEditing, let onSendFile {
                             for file in files {
                                 try await onSendFile(file, carryReply)
                                 carryReply = false
@@ -654,7 +689,7 @@ struct MessageComposer: View {
                         }
                     }
                 } else {
-                    try await onSend(body, files)
+                    try await onSend?(body, files)
                     text = ""
                     if isEditing {
                         onCancelEdit?()
