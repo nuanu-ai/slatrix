@@ -1,6 +1,6 @@
 import Foundation
 
-struct AgentForm: Codable {
+struct AgentForm: Codable, Equatable {
     var homeserver, username, displayName: String
 
     var validUsername: Bool {
@@ -15,7 +15,7 @@ struct AgentForm: Codable {
     }
 }
 
-struct SavedAgent: Codable, Identifiable {
+struct SavedAgent: Codable, Equatable, Identifiable {
     enum Phase: String, Codable { case unconfirmed, approval, registered, configured }
     let id: UUID
     var slot = UUID().uuidString
@@ -25,6 +25,8 @@ struct SavedAgent: Codable, Identifiable {
     var phase: Phase
     /// Brings the account's encryption identity to its next device. Nil until the server has what it opens.
     var recoveryKey: String?
+    /// Whether it has been in iCloud, so that forgetting it on another Mac isn't undone from here.
+    var shared: Bool?
 
     // Registration can be delegated to a host outside the account's Matrix domain.
     var registrationAddress: String {

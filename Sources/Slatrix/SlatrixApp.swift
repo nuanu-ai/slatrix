@@ -46,7 +46,7 @@ import SwiftUI
 struct SlatrixApp: App {
     @NSApplicationDelegateAdaptor(SlatrixAppDelegate.self) private var appDelegate
     @FocusedValue(\.accountActionsEnabled) private var accountActionsEnabled
-    @State private var accounts = Accounts()
+    @State private var accounts = Accounts(cloud: AgentCloud())
     @State private var socket = AgentSocket(url: SlatrixEntry.socketURL)
     private var matrix: MatrixService { accounts.current }
     @StateObject private var appearance = AppearanceStore()
@@ -69,6 +69,11 @@ struct SlatrixApp: App {
                 } catch {
                     matrix.errorMessage = "Couldn’t start agent access. Check whether another copy of Slatrix is open."
                 }
+            }
+            .task(id: accounts.sharesAgents) { await accounts.syncAgents() }
+            // iCloud Keychain doesn't say when something arrives.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await accounts.syncAgents() }
             }
             .onChange(of: accounts.hasAgents, initial: true) { _, hasAgents in
                 // A debug build's command would reach its own data, not the person's.

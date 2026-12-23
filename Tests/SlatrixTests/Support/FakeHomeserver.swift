@@ -36,6 +36,9 @@ final class FakeHomeserver: @unchecked Sendable {
     private var registrations: [String] = []
     private func attempts(_ username: String) -> Int { registrations.count { $0 == username } }
     private var logins: [String: Int] = [:]
+    private var loginError: String?
+    /// Turns every sign-in down with this error code, or accepts them again.
+    func refuseLogins(_ code: String?) { queue.sync { loginError = code } }
     private var deviceKeys: [String: [String: [String: Any]]] = [:]
     /// The public cross-signing keys, as uploaded: one account's worth.
     private var identity: [String: [String: Any]] = [:]
@@ -58,7 +61,9 @@ final class FakeHomeserver: @unchecked Sendable {
                 })
         }
     }
-    private static func publicKey(_ key: [String: Any]?) -> String? { (key?["keys"] as? [String: String])?.values.first }
+    private static func publicKey(_ key: [String: Any]?) -> String? {
+        (key?["keys"] as? [String: String])?.values.first
+    }
     private var dropped: String?
     private var replayed = false
     var retriedDroppedSend: Bool { queue.sync { replayed } }
@@ -178,6 +183,7 @@ final class FakeHomeserver: @unchecked Sendable {
             let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
             let identifier = body?["identifier"] as? [String: String]
             let user = identifier?["user"] ?? ""
+            if let loginError { return (403, ["errcode": loginError, "error": "Refused"]) }
             if ["interrupted", "late"].contains(user), attempts(user) < 2 {
                 return (403, ["errcode": "M_FORBIDDEN", "error": "No such account"])
             }

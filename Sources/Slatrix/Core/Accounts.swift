@@ -8,6 +8,7 @@ import Observation
     private(set) var restored = false
     private let credentials: SecureSessionStore
     private let roots: [URL]
+    private let cloud: AgentCloud?
     private(set) var services: [MatrixService]
     private(set) var current: MatrixService
     // A quick return must not reuse a view whose attachment store has already closed.
@@ -17,6 +18,8 @@ import Observation
 
     private var savedAgents: [SavedAgent] = []
     private(set) var creatingAgent = false
+    /// Agents from another Mac whose password the server turned down, so coming back to the app doesn't try it again.
+    private var refused: Set<UUID> = []
 
     var pendingAgents: [SavedAgent] {
         savedAgents.filter { agent in
@@ -85,7 +88,9 @@ import Observation
 
     private func beginSetup() throws -> FileHandle {
         let lease = try credentials.lockAgents()
-        savedAgents = try credentials.agents()
+        let saved = try credentials.agents()
+        // Coming back to the app reads them again, which redraws nothing unless they changed.
+        if saved != savedAgents { savedAgents = saved }
         return lease
     }
 
@@ -93,6 +98,7 @@ import Observation
         let lease = try beginSetup()
         defer { try? lease.close() }
         guard !creatingAgent, let agent = pendingAgents.first(where: { $0.id == id }) else { return }
+        if agent.shared == true { try cloud?.remove(id) }
         try updateAgent(agent, remove: true)
     }
 
@@ -226,12 +232,53 @@ import Observation
             guard
                 let key = try? await service.signDevice(password: agent.password, recoveryKey: agent.recoveryKey)
             else { return }
-            // A key that isn't saved is replaced at the next launch.
-            let lease = creatingAgent ? nil : try beginSetup()
-            defer { try? lease?.close() }
-            guard var agent = savedAgents.first(where: { $0.id == agent.id }) else { return }
-            agent.recoveryKey = key
-            try updateAgent(agent)
+            try keep(key, for: agent.id)
+            await syncAgents()
+        }
+    }
+
+    /// A key that couldn't be saved is replaced at the next launch.
+    private func keep(_ recoveryKey: String, for id: UUID) throws {
+        let lease = creatingAgent ? nil : try beginSetup()
+        defer { try? lease?.close() }
+        guard var agent = savedAgents.first(where: { $0.id == id }) else { return }
+        agent.recoveryKey = recoveryKey
+        try updateAgent(agent)
+    }
+
+    /// Whether this Mac exchanges agents. An agent's account never opens before its owner's.
+    var sharesAgents: Bool { restored && services.contains { $0.user != nil && !isAgent($0) } }
+
+    /// Sends this Mac's agents to the owner's other Macs and signs in the ones that came from there.
+    func syncAgents() async {
+        guard let cloud, sharesAgents, !creatingAgent, let lease = try? beginSetup() else { return }
+        defer { try? lease.close() }
+        guard let items = try? cloud.load() else { return }
+        for var agent in savedAgents where agent.shared != true && agent.recoveryKey != nil {
+            guard let service = services.first(where: { $0.user?.id == agent.userID }) else { continue }
+            agent.shared = true
+            do {
+                try cloud.save(.init(agent: agent, access: access(for: service)), adding: true)
+                try updateAgent(agent)
+            } catch { continue }
+        }
+        let arrived = items.filter { item in
+            !refused.contains(item.agent.id) && !savedAgents.contains { $0.userID == item.agent.userID }
+                && !services.contains {
+                    $0.user?.id == item.agent.userID && $0.credentials.slot != item.agent.slot
+                }
+        }
+        guard !arrived.isEmpty else { return }
+        creatingAgent = true
+        defer { creatingAgent = false }
+        for item in arrived {
+            do {
+                let service = try await connect(item.agent)
+                try save(item.access, for: service)
+                if !savedAgents.contains(where: { $0.id == item.agent.id }) { try updateAgent(item.agent) }
+            } catch MatrixServiceError.wrongPassword {
+                refused.insert(item.agent.id)
+            } catch {}
         }
     }
 
@@ -253,9 +300,12 @@ import Observation
         return services.filter { $0.user.map { MatrixID.localpart($0.id) } == name }
     }
 
-    init(credentials: SecureSessionStore = .shared, roots: [URL] = SessionStores.roots) {
+    init(
+        credentials: SecureSessionStore = .shared, roots: [URL] = SessionStores.roots, cloud: AgentCloud? = nil
+    ) {
         self.credentials = credentials
         self.roots = roots
+        self.cloud = cloud
         let first = MatrixService(credentials: credentials, storeRoots: roots)
         current = first
         services = [first]
@@ -358,6 +408,10 @@ import Observation
         let url = Self.accessURL(id, root: roots[0])
         try JSONEncoder().encode(access).write(to: url, options: .atomic)
         grants[id] = access
+        // Another Mac starts with the access the agent has when it gets there.
+        if let agent = agent(for: service), agent.shared == true {
+            try cloud?.save(.init(agent: agent, access: access))
+        }
     }
 
     func execute(_ arguments: [String]) async throws -> String {
