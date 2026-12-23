@@ -137,14 +137,8 @@ struct TimelineView: View {
     private var jumpTarget: String? {
         thread ? threadRootID.flatMap { matrix.jump?.eventID(inThread: $0) } : matrix.jump?.eventID(inThread: nil)
     }
-    /// The reply the way back leads to. The first quote's waits for its jump to land, as the reply may still be on screen
-    /// then; from one to the next the button stays.
-    private var wayBack: TimelineMemory.Anchor? {
-        guard !thread, let jump = matrix.jump,
-            jump.landed.contains(nil) || jump.back.count > 1 || jump.offset != nil
-        else { return nil }
-        return jump.back.last
-    }
+    /// The reply the way back leads to.
+    private var wayBack: TimelineMemory.Anchor? { thread ? nil : matrix.jump?.back.last }
     private var hasNewer: Bool { !thread && matrix.focusedEventID != nil && matrix.hasMoreForwardHistory }
     private var turnsLive: Bool {
         TimelineScrollPolicy.turnsLive(atBottom: atBottom, live: live, hasNewer: hasNewer, editing: editing)

@@ -375,7 +375,6 @@ struct TimelineTable: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in self?.placeToolbar() }
         }
         configuration.scroller.bottom = { [weak self] in
-            self?.pendingFocus = nil
             self?.glide(to: .bottom)
             self?.afterScroll()
         }
@@ -902,16 +901,18 @@ struct TimelineTable: NSViewRepresentable {
         if let key = configuration.memoryKey { matrix?.saw(place?.seen, in: key) }
     }
 
-    /// Ends the ways back to what is on screen again, once a jump that has them landed.
+    /// Ends the ways back to what is on screen again.
     private func followWaysBack(_ inView: [Int]) {
         guard opened, pendingFocus == nil, let configuration, configuration.isRead, !configuration.context.isThread,
-            let matrix = configuration.context.matrix, let jump = matrix.jump, !jump.back.isEmpty,
-            jump.landed.contains(nil) || jump.id == landedJump
+            let matrix = configuration.context.matrix, let jump = matrix.jump
         else { return }
+        // The service hears that this jump landed after this.
+        let landing = jump.id == landedJump && !jump.landed.contains(nil)
+        let back = landing ? WayBack.opened(jump.way, jump.back) : jump.back
         let shown = Set(inView.compactMap { rows[$0].anchorEventID })
         let newest =
             configuration.live && rows.last { $0.anchorEventID != nil }?.anchorEventID.map(shown.contains) == true
-        guard WayBack.showed(jump.back, onScreen: shown, newest: newest) != jump.back else { return }
+        guard WayBack.showed(back, onScreen: shown, newest: newest) != back else { return }
         // SwiftUI state; never changed from inside its own update or layout.
         DispatchQueue.main.async { matrix.showed(shown, newest: newest, since: jump.id) }
     }

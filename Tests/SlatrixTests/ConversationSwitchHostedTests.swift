@@ -508,6 +508,9 @@ struct ConversationSwitchHostedTests {
         !accessible("Back to reply", in: harness.hosting).isEmpty
     }
 
+    /// The ways back change with the landing, which the service hears a turn after the row shows.
+    private func landed(_ harness: Harness) -> Bool { harness.matrix.jump?.landed.contains(nil) == true }
+
     // capability: conversation.back-from-quote
     @Test(
         "After following a quote, Back to reply returns the reply to where it was on screen",
@@ -568,9 +571,9 @@ struct ConversationSwitchHostedTests {
         try follow("$q-110", harness)
         try #require(await eventually { harness.sample().rows["$q-60"] != nil && leadsBack(harness) })
         try follow("$q-60", harness)
-        try #require(await eventually { harness.sample().rows["$q-10"] != nil })
+        try #require(await eventually { harness.sample().rows["$q-10"] != nil && landed(harness) })
         try press("Back to reply", in: harness.hosting)
-        #expect(await eventually { harness.sample().rows["$q-60"] != nil })
+        #expect(await eventually { harness.sample().rows["$q-60"] != nil && landed(harness) })
         #expect(leadsBack(harness))
         try press("Back to reply", in: harness.hosting)
         #expect(await eventually { harness.sample().rows["$q-110"] != nil && !leadsBack(harness) })

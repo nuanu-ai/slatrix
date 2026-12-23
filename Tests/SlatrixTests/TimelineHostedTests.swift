@@ -62,7 +62,7 @@ struct TimelineHostedTests {
                 matrix: service, room: room, thread: thread, threadRootID: threadRootID, savedIDs: [],
                 onThread: { _ in },
                 onReply: { _ in }, onEdit: { _ in }, onSave: { _ in }, canPinMessages: canPinMessages,
-                onTogglePin: onTogglePin, onReport: onReport,
+                onTogglePin: onTogglePin, onReport: onReport, onJumpToLatest: { _ = service.leaveJump() },
                 unreadAnchor: unreadAnchor, insets: TimelineHostedTests.insets
             )
             // As the app's room pane, a table per timeline the service opens.

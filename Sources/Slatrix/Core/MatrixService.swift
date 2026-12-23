@@ -2628,51 +2628,66 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
 
     /// Opens a conversation scrolled to a message, which it highlights. A thread reply opens the conversation at its
-    /// thread's root, which it returns for the thread to open at the reply. Inside the conversation on screen, that
-    /// conversation stays as it is, taking its updates, until a timeline that holds the message takes its place; if
-    /// none can, it stays, with the error.
+    /// thread's root, which it returns for the thread to open at the reply. One navigation from the click until that
+    /// root is at hand: a newer one drops all of it. Inside the conversation on screen, that conversation stays as it
+    /// is, taking its updates, until a timeline that holds the message takes its place; if none can, it stays, with
+    /// the error. `opened` runs once the conversation is ready for use, its thread's root perhaps still to load.
     @discardableResult
     func jumpToMessage(
-        roomID id: String, eventID: String, threadRootHint: String? = nil, way: WayBack.Way = .other
-    ) async -> String? {
-        jumping = nil
-        guard selectedRoomID == id, !isPreview, eventID.hasPrefix("$") else {
-            jump = MessageJump(roomID: id, eventID: eventID, threadRootID: threadRootHint)
-            return await open(id, at: eventID, threadRootHint: threadRootHint)
-        }
+        roomID id: String, eventID: String, threadRootHint: String? = nil, way: WayBack.Way = .other,
+        opened: () -> Void = {}
+    ) async -> ChatMessage? {
         let token = UUID()
+        defer { if jumping == token { jumping = nil } }
         jumping = token
         do {
-            if threadRootHint == nil,
-                try await land(MessageJump(roomID: id, eventID: eventID, way: way), holding: eventID, token: token)
-            {
-                return nil
+            let rootID: String?
+            if selectedRoomID == id, !isPreview, eventID.hasPrefix("$") {
+                rootID = try await jumpInside(id, to: eventID, threadRootHint: threadRootHint, way: way, token: token)
+            } else {
+                jump = MessageJump(roomID: id, eventID: eventID, threadRootID: threadRootHint)
+                rootID = await open(id, at: eventID, threadRootHint: threadRootHint)
             }
-            let root =
-                (try? await requireRoom(id).loadOrFetchEvent(eventId: eventID))?.threadRootEventId() ?? threadRootHint
-            let jump = MessageJump(roomID: id, eventID: eventID, threadRootID: root, way: way)
-            if let root, try await land(jump, holding: root, token: token) { return root }
-            let target = root ?? eventID
-            if try await land(jump, holding: target, around: target, token: token) { return root }
-            if let root {
-                // Keep the jump target for the thread pane even if the main timeline could not locate the root yet.
-                jumping = nil
-                arrive(jump)
-                return root
-            }
-            throw MatrixServiceError.request("Couldn’t find that message.")
+            opened()
+            guard let rootID else { return nil }
+            return try await ThreadRootResolver.resolve(
+                roomID: id, rootID: rootID, candidates: messages.filter { !$0.isSystem },
+                load: { try await messagePreview(roomID: $0, eventID: $1) },
+                validate: { guard jumping == token else { throw CancellationError() } })
         } catch {
             guard jumping == token else { return nil }
-            jumping = nil
-            errorMessage = Self.safeError(error)
+            errorMessage =
+                error is ThreadRootResolver.Failure ? "Couldn’t find that message." : Self.safeError(error)
             return nil
         }
     }
 
-    /// The conversation goes to `jump`, which carries on the ways back it leaves; one that failed left them alone.
+    /// `jumpToMessage` in the conversation on screen, up to its thread's root's ID.
+    private func jumpInside(
+        _ id: String, to eventID: String, threadRootHint: String?, way: WayBack.Way, token: UUID
+    ) async throws -> String? {
+        if threadRootHint == nil,
+            try await land(MessageJump(roomID: id, eventID: eventID, way: way), holding: eventID, token: token)
+        {
+            return nil
+        }
+        let root =
+            (try? await requireRoom(id).loadOrFetchEvent(eventId: eventID))?.threadRootEventId() ?? threadRootHint
+        var jump = MessageJump(roomID: id, eventID: eventID, threadRootID: root, way: way)
+        if let root, try await land(jump, holding: root, token: token) { return root }
+        let target = root ?? eventID
+        if try await land(jump, holding: target, around: target, token: token) { return root }
+        guard let root else { throw MatrixServiceError.request("Couldn’t find that message.") }
+        // Only the thread has somewhere to go; the conversation stays, its ways back with it.
+        jump.landed = [nil]
+        arrive(jump)
+        return root
+    }
+
+    /// The panes go to `jump`, which carries on the ways back; they change once the conversation lands on it.
     private func arrive(_ jump: MessageJump) {
         var jump = jump
-        jump.back = WayBack.opened(jump.way, self.jump?.back ?? [])
+        jump.back = self.jump?.back ?? []
         self.jump = jump
     }
 
@@ -2691,7 +2706,6 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         guard jumping == token else { throw CancellationError() }
         let id = jump.roomID
         func landed() {
-            jumping = nil
             dropPrepared()
             arrive(jump)
         }
@@ -2701,10 +2715,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         let room = try requireRoom(id)
         // An invitation on screen stays as it is.
-        guard room.membership() != .invited else {
-            jumping = nil
-            return true
-        }
+        guard room.membership() != .invited else { return true }
         let focus =
             eventID.map {
                 TimelineFocus.event(eventId: $0, numContextEvents: 30, threadMode: .automatic(hideThreadedEvents: true))
@@ -2735,11 +2746,12 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             errorMessage = "This message hasn’t been sent yet."
             return nil
         }
+        let navigation = jumping
         if threadRootHint == nil, await openLive(id, holding: eventID) { return nil }
         let token = selection
         let root =
             (try? await requireRoom(id).loadOrFetchEvent(eventId: eventID))?.threadRootEventId() ?? threadRootHint
-        guard selection == token else { return nil }
+        guard selection == token, jumping == navigation else { return nil }
         if root != nil, resuming {
             await setupRoom(id, focus: .live(hideThreadedEvents: true), eventID: nil)
             return nil
@@ -2760,9 +2772,11 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         return await setupRoom(id, focus: .live(hideThreadedEvents: true), eventID: nil, containing: eventID)
     }
 
-    /// The reader went to the newest message: the ways back end, and a jump still loading is dropped. Whether one was.
+    /// The reader went to the newest message: the ways back end, the conversation has no message left to go to, and a
+    /// jump still opening is dropped. Whether one was.
     func leaveJump() -> Bool {
         defer { jumping = nil }
+        jump?.landed.insert(nil)
         jump?.back = []
         return jumping != nil
     }
@@ -2781,9 +2795,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             anchor.map { Self.contains(kept.observer.snapshot.items, $0) } ?? true
         }
         if let live = liveTimeline, live.roomID == id, holds(live) {
-            // Already on screen; this drops any other conversation that was still opening, or jump being prepared.
+            // Already on screen; this drops any other conversation that was still opening.
             if anchor == nil { jump = nil }
-            jumping = nil
             selection = live.token
             let currentRoom = rooms.first(where: { $0.id == id })
             if currentRoom?.hasUnread == true || (currentRoom?.mentions ?? 0) > 0
@@ -2797,7 +2810,6 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         guard let kept = recentTimelines.entry(id), holds(kept) else { return false }
         if anchor == nil { jump = nil }
-        jumping = nil
         _ = recentTimelines.take(id)
         selection = kept.token
         showConversation(id, eventID: nil, token: kept.token)
@@ -4130,8 +4142,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
 
     /// The pane showing `thread`, or the conversation's for nil, landed on the jump, which has nowhere left to go there.
     func landed(_ jump: UUID, inThread thread: String?) {
-        guard self.jump?.id == jump else { return }
-        self.jump?.landed.insert(thread)
+        guard var landed = self.jump, landed.id == jump, landed.landed.insert(thread).inserted else { return }
+        if thread == nil { landed.back = WayBack.opened(landed.way, landed.back) }
+        self.jump = landed
     }
 
     private func actionMedia(_ target: MessageActionTarget) throws -> ShownMedia {

@@ -2274,12 +2274,13 @@ struct RootView: View {
                         return
                     }
                 }
-                var replyRootID: String?
+                var replyRoot: ChatMessage?
                 if let resumeAnchor, eventID == nil {
                     if !shownRoom { await matrix.resumeRoom(id, at: resumeAnchor) }
                 } else if let destinationEventID {
-                    replyRootID = await matrix.jumpToMessage(
-                        roomID: id, eventID: destinationEventID, threadRootHint: threadRootHint, way: way)
+                    replyRoot = await matrix.jumpToMessage(
+                        roomID: id, eventID: destinationEventID, threadRootHint: threadRootHint, way: way,
+                        opened: { if navigationGeneration == generation { pendingRoomID = nil } })
                 } else if !shownRoom && (thread == nil || requiresRoomSelection) {
                     await matrix.selectRoom(id)
                 }
@@ -2296,22 +2297,6 @@ struct RootView: View {
                     }
                 }
                 // A jump to a thread reply opens its thread beside the conversation, as Slack does.
-                let resolvedRootID = replyRootID ?? threadRootHint
-                var replyRoot = resolvedRootID.flatMap { root in
-                    matrix.messages.first { !$0.isSystem && $0.eventID == root }
-                }
-                if replyRoot == nil, thread == nil, let rootID = resolvedRootID {
-                    replyRoot = try? await ThreadRootResolver.resolve(
-                        roomID: id, rootID: rootID, candidates: matrix.messages,
-                        load: { try await matrix.messagePreview(roomID: $0, eventID: $1) },
-                        validate: {
-                            guard navigationGeneration == generation, composerIdentity == identity,
-                                matrix.selectedRoomID == id
-                            else { throw CancellationError() }
-                        })
-                }
-                guard navigationGeneration == generation, composerIdentity == identity, matrix.selectedRoomID == id
-                else { return }
                 if let targetThread = thread ?? replyRoot ?? leftThread {
                     if !(shownThread && threadReadyID == targetThread.eventID) {
                         await loadThread(
@@ -2328,9 +2313,7 @@ struct RootView: View {
     /// A live conversation scrolls to its newest message itself; what was still opening in it is dropped.
     private func jumpToLatest(_ id: String) {
         guard matrix.focusedEventID == nil else { return selectRoom(id) }
-        guard matrix.leaveJump() else { return }
-        navigationGeneration = UUID()
-        pendingRoomID = nil
+        if matrix.leaveJump() { pendingRoomID = nil }
     }
     /// A thread in the conversation on screen opens beside it, which stays as it is; one elsewhere opens with its
     /// conversation.
