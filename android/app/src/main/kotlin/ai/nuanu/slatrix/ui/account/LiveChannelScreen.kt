@@ -152,7 +152,9 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     /** Told whether the reader is looking at the newest messages, where one that arrives is seen. */
     onWatching: (Boolean) -> Unit = {},
     /** Told once the conversation is where it opens, at a jump or the New line. */
-    onLanded: () -> Unit = {}) {
+    onLanded: () -> Unit = {},
+    /** The newest message, while it isn't seen: opening a conversation reads it all the same. */
+    onNewestBelow: (eventId: String) -> Unit = {}) {
     val colors = SlatrixTheme.colors
     val context = LocalContext.current
     val list = rememberLazyListState()
@@ -252,8 +254,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     LaunchedEffect(position, jumped && ready) { if (jumped && ready) position.watch { onScreen() } }
     val offline = connectionLost()
     LaunchedEffect(date, opened, offline) { if (opened) date.run(covered = offline) }
-    val latest = (state.rows.lastOrNull { it is ConversationMessage && it.eventId != null } as ConversationMessage?)
-        ?.takeIf { it.kind != MessageKind.Encrypted }
+    val latest = state.rows.lastOrNull { it is ConversationMessage && it.eventId != null } as ConversationMessage?
     val connected = LocalConnection.current == ConnectionState.Connected
     var reconnects by remember { mutableIntStateOf(0) }
     val hadConnection = remember { object { var value = connected } }
@@ -267,11 +268,12 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val covered = viewing?.let { (id) -> state.rows.any { it.id == id && (it as? ConversationMessage)?.viewable == true } } == true
     val reading = resumed && ready && !covered && !state.failed
     val read by rememberUpdatedState(onRead)
+    val below by rememberUpdatedState(onNewestBelow)
     val latestRow = remember(shown, latest?.id) { rowOf(latest) }
     LaunchedEffect(latestRow?.id, latestRow is PhotoRun, latest?.id, latest?.eventId, latest?.kind, state.ackToken, reading, jumped, reconnects) {
         val event = latest?.eventId ?: return@LaunchedEffect
         if (!reading || !jumped) return@LaunchedEffect
-        snapshotFlow { sees(latest, latestRow) }.distinctUntilChanged().collect { visible -> if (visible) read(event) }
+        snapshotFlow { sees(latest, latestRow) }.distinctUntilChanged().collect { visible -> if (visible) read(event) else below(event) }
     }
     val highlightSeen by rememberUpdatedState(onHighlightSeen)
     val highlightedRow = state.highlight?.let { targetId ->

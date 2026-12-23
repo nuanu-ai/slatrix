@@ -576,6 +576,7 @@ struct RootView: View {
             .background(
                 ReadTracking(
                     matrix: matrix, inputs: readInputs, onReadContext: { readHold.observe($0) },
+                    readOpening: { await readOpening() },
                     acknowledgeTimeline: { await acknowledgeVisibleTimeline() },
                     acknowledgeThread: { await acknowledgeVisibleThread() },
                     acknowledgeActivity: { newlySeen in
@@ -1167,6 +1168,22 @@ struct RootView: View {
             try await matrix.markVisibleRead(target, retries: retries, isCurrent: current)
         } catch {
             // An unseen or offline snapshot stays unread; retry on the next visible live update.
+        }
+    }
+
+    private func readOpening() async {
+        guard let opening = ReadStatePolicy.opening(readContext, hold: readHold) else { return }
+        let current = {
+            PlatformIntegration.canRead(hostWindow.window) && modals.current == nil
+                && ReadStatePolicy.opening(readContext, hold: readHold)?.visit == opening.visit
+        }
+        do {
+            try await Task.sleep(for: .milliseconds(350))
+            guard current() else { return }
+            try await matrix.readOpened(opening, reaches: { readHold.opening?.end = $0 }, isCurrent: current)
+            if readHold.opening?.visit == opening.visit { readHold.opening = nil }
+        } catch {
+            // It is read on the next connection or message, or when the reader comes back to it.
         }
     }
 
@@ -2158,7 +2175,10 @@ struct RootView: View {
     ) {
         sidebarDrawer = false
         cancelThreadOpen()
-        readHold = ReadStateHold()
+        // From Activity, Later or Search, a jump into the conversation selected before is a visit of its own.
+        readHold.select(
+            id, eventID: eventID, opensThread: thread != nil,
+            selectedRoomID: route == .home ? matrix.selectedRoomID : nil)
         if !keepPendingNotification, let target = PlatformIntegration.shared.pendingNotification {
             PlatformIntegration.shared.consumeNotification(target)
         }
@@ -3470,10 +3490,11 @@ private struct ReadInputs {
             accountID: matrix.user?.id, sessionGeneration: matrix.notificationSessionID,
             timelineGeneration: matrix.timelineSelectionID, roomID: matrix.selectedRoomID ?? "",
             selectedRoomID: matrix.selectedRoomID,
-            latestVisibleEventID: latest?.kind == "m.room.encrypted" ? nil : latest?.eventID,
-            isPreview: matrix.isPreview, isJoined: shownRoom(matrix, workspaceID: workspaceID)?.membership == "join",
+            latestVisibleEventID: latest?.eventID, isLatestEncrypted: latest?.kind == "m.room.encrypted",
+            isPreview: matrix.isPreview,
+            isJoined: shownRoom(matrix, workspaceID: workspaceID)?.membership == "join",
             isMainTimeline: route == .home,
-            isLiveTimeline: matrix.focusedEventID == nil && matrix.status == .ready,
+            isLiveTimeline: matrix.focusedEventID == nil, isCaughtUp: matrix.status == .ready,
             isAtBottom: latest.map { latest in
                 TimelinePositions(matrix.messages.lazy.map(\.eventID)).ask {
                     ReadStatePolicy.isSeen(
@@ -3580,6 +3601,7 @@ private struct ReadTracking: View {
     let matrix: MatrixService
     let inputs: ReadInputs
     let onReadContext: (ReadStateContext) -> Void
+    let readOpening: () async -> Void
     let acknowledgeTimeline: () async -> Void
     let acknowledgeThread: () async -> Void
     let acknowledgeActivity: ([ActivityItem]) -> Void
@@ -3591,6 +3613,11 @@ private struct ReadTracking: View {
         let threadAck = matrix.threadAckToken
         Color.clear
             .onChange(of: context) { _, context in onReadContext(context) }
+            .task(
+                id: ReadStatePolicy.opening(context, hold: inputs.readHold).map {
+                    ReconnectReadKey(target: $0.visit, reconnect: reconnect, ackToken: unreadAck)
+                }
+            ) { await readOpening() }
             .task(
                 id: ReadStatePolicy.automaticTarget(context, hold: inputs.readHold).map {
                     ReconnectReadKey(target: $0, reconnect: reconnect, ackToken: unreadAck)

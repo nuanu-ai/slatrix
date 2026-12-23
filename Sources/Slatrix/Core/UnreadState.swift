@@ -107,11 +107,18 @@ enum UnreadMapping {
 
 @MainActor
 enum UnreadSDKActions {
-    static func acknowledge(timeline: Timeline, eventID: String, validate: () throws -> Void) async throws {
+    /// The receipt goes on `latestEventID`, or on the timeline's latest event by then, not on the message: the SDK never
+    /// points one at your own message, so after it the server would still count what others added to it, a reaction say,
+    /// as unread.
+    static func acknowledge(
+        timeline: Timeline, eventID: String, latestEventID: String? = nil, validate: () throws -> Void
+    ) async throws {
         try validate()
-        // On the timeline's latest event, not the message: the SDK never points a receipt at your own message, so after
-        // one the server would still count what others added to it, a reaction say, as unread.
-        try await timeline.markAsRead(receiptType: .read)
+        if let latestEventID {
+            try await timeline.sendReadReceipt(receiptType: .read, eventId: latestEventID)
+        } else {
+            try await timeline.markAsRead(receiptType: .read)
+        }
         try validate()
         try await timeline.sendReadReceipt(receiptType: .fullyRead, eventId: eventID)
         try validate()
@@ -119,9 +126,19 @@ enum UnreadSDKActions {
 
     static func markRoomRead(room: Room, validate: () throws -> Void) async throws {
         try validate()
-        try await room.markAsRead(receiptType: .read)
+        // The room's newest event may be a reply in a thread. The SDK leaves those out of the channel's unread count,
+        // and a receipt on one too, so the channel's own newest event gets its receipt first. The room's is looked up
+        // before that goes out, so what comes meanwhile stays unread.
+        let whole = try await room.timeline()
+        let newest = await whole.latestEventId()
+        let channel = try await room.timelineWithConfiguration(configuration: MatrixService.liveConfiguration)
         try validate()
-        try await room.markAsRead(receiptType: .fullyRead)
+        try await channel.markAsRead(receiptType: .read)
+        try validate()
+        guard let newest else { return }
+        try await whole.sendReadReceipt(receiptType: .read, eventId: newest)
+        try validate()
+        try await whole.sendReadReceipt(receiptType: .fullyRead, eventId: newest)
         try validate()
     }
 

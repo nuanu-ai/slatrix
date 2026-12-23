@@ -36,10 +36,8 @@ import org.matrix.rustcomponents.sdk.SendQueueRoomUpdateListener
 import org.matrix.rustcomponents.sdk.SendTarget
 import org.matrix.rustcomponents.sdk.TaskHandle
 import org.matrix.rustcomponents.sdk.TimelineConfiguration
-import org.matrix.rustcomponents.sdk.TimelineDiff
 import org.matrix.rustcomponents.sdk.TimelineFilter
 import org.matrix.rustcomponents.sdk.TimelineFocus
-import org.matrix.rustcomponents.sdk.TimelineListener
 import uniffi.matrix_sdk_ui.TimelineReadReceiptTracking
 
 /** How many messages wait in [client]'s send queues, which the SDK tells each new listener before it returns. */
@@ -152,20 +150,7 @@ internal class RoomSendQueues(private val client: Client, private val connection
             checkNotNull(client.getRoom(roomId)).use { room ->
                 room.timelineWithConfiguration(TimelineConfiguration(TimelineFocus.Live(hideThreadedEvents = false), TimelineFilter.All, null,
                     DateDividerMode.DAILY, TimelineReadReceiptTracking.DISABLED, false)).use { timeline ->
-                    val loaded = CompletableDeferred<List<EventTimelineItem>>()
-                    val handle = timeline.addListener(object : TimelineListener {
-                        override fun onUpdate(diff: List<TimelineDiff>) {
-                            if (loaded.isActive) loaded.complete(buildList<EventTimelineItem?> {
-                                diff.forEach { change -> applyDiff(change) { it.asEvent() } }
-                            }.filterNotNull())
-                        }
-                    })
-                    try {
-                        for (event in loaded.await()) for (target in event.rejected()) timeline.retrySend(event.eventOrTransactionId, target)
-                    } finally {
-                        runCatching { handle.cancel() }
-                        handle.close()
-                    }
+                    for (event in timeline.events()) for (target in event.rejected()) timeline.retrySend(event.eventOrTransactionId, target)
                 }
             }
         } != null }.all { it }
