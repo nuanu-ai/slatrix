@@ -4052,6 +4052,44 @@ extension TimelineHostedTests {
         #expect(abs(try #require(drawn(divider())) - floated) < 1)
     }
 
+    // capability: conversation.floating-date
+    @Test("A deletion that brings a day's divider back down never draws it over the day that floats from then on")
+    func daysNeverOverlap() async throws {
+        let old = Self.daily(64)
+        let harness = try await conversation(old, height: 700)
+        defer { harness.close() }
+        let day = try #require(try dividers(harness).last)
+        // The last divider rests well below the header.
+        harness.window.setContentSize(
+            NSSize(width: 620, height: harness.clip.bounds.maxY - day.frame.minY + Self.insets.top + 160))
+        await settle(harness) { harness.still }
+        harness.service.messages = old + arriving(1..<2) + arriving(3..<8)
+        try #require(await eventually { floatingDay(harness)?.label == day.label && harness.still })
+        let float = try #require(floatingDay(harness)?.view)
+        // The days' own drawing, not their rows' margins.
+        func drawn(_ view: NSView) throws -> CGRect {
+            CATransaction.flush()
+            let layer = try #require(view.layer?.presentation())
+            return layer.convert(layer.bounds, to: try #require(harness.scrollView?.layer?.presentation()))
+        }
+        harness.service.messages = old
+        try #require(await eventually { floatingDay(harness)?.label != day.label })
+        for time in [0, 0.03, 0.06, 0.1] {
+            harness.hold(at: time)
+            if let layer = float.layer {
+                let began = layer.animationKeys()?.compactMap { layer.animation(forKey: $0)?.beginTime }.max()
+                layer.speed = 0
+                layer.timeOffset = (began ?? CACurrentMediaTime()) + time
+            }
+            let divider = try #require(
+                Harness.views(in: harness.clip).compactMap { $0 as? TimelineCell }.first {
+                    $0.window != nil && $0.entry?.kind == .day(day.label)
+                })
+            let days = (float: try drawn(float), divider: try drawn(divider))
+            #expect(float.isHidden || days.float.maxY <= days.divider.minY + 1, "\(time): \(days)")
+        }
+    }
+
     private func timeUntilShown(_ body: String, in harness: Harness, after change: () -> Void) async -> Duration {
         let start = ContinuousClock.now
         change()

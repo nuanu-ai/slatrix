@@ -1412,7 +1412,9 @@ struct TimelineTable: NSViewRepresentable {
                 let row = index[id].flatMap { table.rowView(atRow: $0, makeIfNecessary: false) }
                 Self.follow(row?.layer, with: layer)
             }
-            if let was = day?.id == id ? day?.top : tops[id], was != floatingDayTop {
+            // A divider on its way back down has the day before it follow right above, as it does under a scroll.
+            let above = day.map { $0.top - floatingDay.frame.height }
+            if let was = day?.id == id ? day?.top : tops[id] ?? above, was != floatingDayTop {
                 slide(was - floatingDayTop, layer)
             }
         }
