@@ -27,13 +27,18 @@ API = "/_matrix/client/v3"
 
 
 @asynccontextmanager
-async def homeserver(directory):
+async def homeserver(directory, port=None):
+    """`port` also opens it on loopback, for the app."""
     # A Unix socket keeps registration and both synthetic accounts inside the fixture.
     socket_path = directory / "matrix.sock"
     config = {
         "server_name": "test.invalid",
         "report_stats": False,
-        "listeners": [{"path": str(socket_path), "type": "http", "resources": [{"names": ["client"]}]}],
+        "listeners": [
+            {**place, "type": "http", "resources": [{"names": ["client"]}]}
+            for place in [{"path": str(socket_path)}]
+            + ([{"port": port, "bind_addresses": ["127.0.0.1"]}] if port else [])
+        ],
         "database": {"name": "sqlite3", "args": {"database": "homeserver.db"}},
         "enable_registration": True,
         "enable_registration_without_verification": True,
@@ -67,7 +72,9 @@ async def homeserver(directory):
                 async with asyncio.timeout(40):
                     while True:
                         if server.returncode is not None:
-                            raise RuntimeError(f"Local Synapse exited during startup ({server.returncode})")
+                            raise RuntimeError(
+                                "Local Synapse exited during startup: " + (directory / "synapse.log").read_text()[-2000:]
+                            )
                         try:
                             async with http.get(UPSTREAM + "/_matrix/client/versions") as response:
                                 response.raise_for_status()

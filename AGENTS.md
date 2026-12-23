@@ -80,6 +80,7 @@ Agreed seams, where tests belong:
 - **Services against SDK fakes**: subclasses of the generated SDK classes. Catches races, stale completions and error handling; misses real server behavior.
 - **Real SDK against a loopback homeserver**. Two clients send and read synthetic messages over HTTP. This covers transport retries, duplicate delivery and queue stalls. The fixture has no federation or live sync.
 - Run `uv run scripts/tests/delivery/probe.py --seed 7319 --rounds 12` to kill the macOS sender with `SIGKILL` at known points in delivery. A separate recipient reads back the unencrypted text from a private Synapse server.
+- Run `uv run scripts/tests/delivery/reading.py` after `scripts/test.sh` to open channels in the app itself, leave, come back and restart it, and ask a private Synapse what became read. It catches what the tests' windows can't: whether the app knows its own window is in front. It takes the front for about 15 seconds.
 - **Local CLI**: commands over a private Unix socket. Catches argument, framing and account routing errors. A loopback homeserver can check delivery, but cannot prove the identity of a real sender.
 - **Local storage**: encrypted drafts, saved messages, attachment staging, credentials. Catches format, permission and corruption handling.
 - **Pure policies**: read state, navigation order, sidebar layout, link parsing, search query grammar, timeline grouping and scroll anchoring. Catches rule regressions directly. Rules with cases in `spec/` run them.

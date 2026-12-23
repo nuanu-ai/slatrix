@@ -2603,6 +2603,38 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         return room
     }
 
+    /// Puts the file of a message into `folder` and says where.
+    func agentDownload(
+        _ file: AgentRoom.Attachment, to folder: URL, validate: () throws -> Void
+    ) async throws -> URL {
+        let name = SharedContentMapping.safeFilename(file.name)
+        let handle = try await requireClient().getMediaFile(
+            mediaSource: file.source, filename: name, mimeType: file.type ?? "application/octet-stream",
+            useCache: false,
+            tempDir: nil)
+        try validate()
+        let copy = folder.appendingPathComponent(name)
+        // The SDK removes its own copy once it lets go of the handle.
+        try FileManager.default.copyItem(at: URL(filePath: handle.path()), to: copy)
+        return copy
+    }
+
+    /// A search of its own, which leaves the window's alone, once the history it looks through is indexed.
+    func agentSearch() async throws -> SearchService {
+        if searchIndexingState != .completed, !searchIndexingState.isBusy { try await startSearchBackfill() }
+        let deadline = ContinuousClock.now + .seconds(60)
+        while searchIndexingState.isBusy {
+            guard ContinuousClock.now < deadline else {
+                throw MatrixServiceError.request("Still going through older messages. Search again in a minute.")
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        guard searchIndexingState == .completed else {
+            throw MatrixServiceError.request("Older messages aren’t all indexed yet. Search again.")
+        }
+        return try requireClient().searchService()
+    }
+
     private func requireRoom(_ id: String? = nil) throws -> Room {
         let client = try requireClient()
         guard let id = id ?? selectedRoomID, let room = try client.getRoom(roomId: id) else {
@@ -4474,8 +4506,6 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         let session = sessionGeneration
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
-        let mime = MatrixMapping.resolvedUploadMIMEType(for: url, contentType: values.contentType)
         let captionMentions: Mentions? = captionDraft.flatMap { draft in
             let parsed = ComposerFormat.message(draft: draft)
             return parsed.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : mentions(parsed)
@@ -4483,45 +4513,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         let parameters = try MatrixMapping.uploadParameters(
             url: url, captionDraft: captionDraft, replyToID: replyToID, threadRootID: threadRootID,
             mentions: captionMentions)
-        let kind: AttachmentKind
-        // A video's poster, which the SDK reads as the video is queued, removed after.
-        var posterFile: URL?
-        defer { if let posterFile { try? FileManager.default.removeItem(at: posterFile) } }
-        if mime.hasPrefix("video/") {
-            let (info, poster) = await prepareVideo(url, mime, UInt64(values.fileSize ?? 0))
-            posterFile = poster
-            try assertActiveSession()
-            try assertDestination(roomID)
-            kind = .video(videoInfo: info, thumbnailSource: poster.map { .file(filename: $0.path) })
-        } else if mime.hasPrefix("audio/") {
-            let fileBytes = values.fileSize.map(UInt64.init)
-            let duration = await VideoUpload.audioDuration(url)
-            try assertActiveSession()
-            try assertDestination(roomID)
-            kind = .audio(audioInfo: AudioInfo(duration: duration, size: fileBytes, mimetype: mime))
-        } else if mime.hasPrefix("image/") {
-            let shape = Self.displayedSize(url)
-            let fileBytes = values.fileSize.map(UInt64.init)
-            let animated = mime == "image/gif" || MediaImageDecoder.isAnimatedImage(url)
-            let needsThumb =
-                (fileBytes ?? 0) > 1_048_576 || mime == "image/heic" || mime == "image/heif" || mime == "image/tiff"
-            let thumb =
-                needsThumb
-                ? await Task.detached(priority: .userInitiated) { MediaImageDecoder.imageThumbnail(of: url) }.value
-                : nil
-            posterFile = thumb?.url
-            try assertActiveSession()
-            try assertDestination(roomID)
-            kind = .image(
-                imageInfo: ImageInfo(
-                    height: shape?.height, width: shape?.width, mimetype: mime, size: fileBytes,
-                    thumbnailInfo: thumb?.info, thumbnailSource: nil, blurhash: nil, isAnimated: animated ? true : nil),
-                thumbnailSource: thumb.map { .file(filename: $0.url.path) })
-        } else {
-            kind = .file(
-                fileInfo: FileInfo(
-                    mimetype: mime, size: values.fileSize.map(UInt64.init), thumbnailInfo: nil, thumbnailSource: nil))
-        }
+        let (kind, poster) = try await attachment(at: url)
+        defer { if let poster { try? FileManager.default.removeItem(at: poster) } }
+        try assertActiveSession()
+        try assertDestination(roomID)
         let target: Timeline
         if let threadRootID {
             _ = try requireClient()
@@ -4548,6 +4543,41 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             }
         }
         await returnToLive(after: token, threadRootID: threadRootID)
+    }
+
+    /// What a file is sent as, and its poster or thumbnail if it needs one, which the SDK reads as the file is queued.
+    /// Whoever sends the file removes that after.
+    func attachment(at url: URL) async throws -> (kind: AttachmentKind, poster: URL?) {
+        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
+        let mime = MatrixMapping.resolvedUploadMIMEType(for: url, contentType: values.contentType)
+        let fileBytes = values.fileSize.map(UInt64.init)
+        if mime.hasPrefix("video/") {
+            let (info, poster) = await prepareVideo(url, mime, fileBytes ?? 0)
+            return (.video(videoInfo: info, thumbnailSource: poster.map { .file(filename: $0.path) }), poster)
+        }
+        if mime.hasPrefix("audio/") {
+            let duration = await VideoUpload.audioDuration(url)
+            return (.audio(audioInfo: AudioInfo(duration: duration, size: fileBytes, mimetype: mime)), nil)
+        }
+        if mime.hasPrefix("image/") {
+            let shape = Self.displayedSize(url)
+            let animated = mime == "image/gif" || MediaImageDecoder.isAnimatedImage(url)
+            let needsThumb =
+                (fileBytes ?? 0) > 1_048_576 || mime == "image/heic" || mime == "image/heif" || mime == "image/tiff"
+            let thumb =
+                needsThumb
+                ? await Task.detached(priority: .userInitiated) { MediaImageDecoder.imageThumbnail(of: url) }.value
+                : nil
+            let info = ImageInfo(
+                height: shape?.height, width: shape?.width, mimetype: mime, size: fileBytes, thumbnailInfo: thumb?.info,
+                thumbnailSource: nil, blurhash: nil, isAnimated: animated ? true : nil)
+            return (
+                .image(imageInfo: info, thumbnailSource: thumb.map { .file(filename: $0.url.path) }), thumb?.url
+            )
+        }
+        return (
+            .file(fileInfo: FileInfo(mimetype: mime, size: fileBytes, thumbnailInfo: nil, thumbnailSource: nil)), nil
+        )
     }
 
     /// Distinguishes unambiguous local validation or file-read errors that failed before queueing from uncertain

@@ -201,6 +201,169 @@ struct AgentRoomTests {
     }
 
     // capability: agents.cli
+    @Test("A status goes out as a notice, which notifies nobody, so it can't mention anyone")
+    func notice() async throws {
+        let room = SentContent(noHandle: .init())
+        _ = try await AgentRoom.send("Building", notice: true, to: room)
+        #expect(room.sent.all.first?.contains(#""msgtype":"m.notice""#) == true)
+        await #expect(throws: (any Error).self) {
+            try await AgentRoom.send("@alice:localhost look", notice: true, to: room)
+        }
+        #expect(room.sent.all.count == 1)
+    }
+
+    // capability: agents.files
+    @Test("An upload answers with its own message, and one the server turns down is taken back")
+    func upload() async throws {
+        func send(_ outcome: EventSendState?) async throws -> (id: String?, timeline: FileTimeline) {
+            let timeline = FileTimeline(outcome)
+            let id = try? await AgentRoom.upload(
+                URL(filePath: "/tmp/report.txt"),
+                as: .file(
+                    fileInfo: FileInfo(mimetype: "text/plain", size: 3, thumbnailInfo: nil, thumbnailSource: nil)),
+                caption: "**p95** for @alice:localhost", thread: "$root", to: FileRoom(timeline))
+            return (id, timeline)
+        }
+        let (id, timeline) = try await send(.sent(eventId: "$new"))
+        #expect(id == "$new" && timeline.aborted.all.isEmpty)
+        let sent = try #require(timeline.sent.all.first)
+        #expect(sent.formattedCaption?.body.contains("<strong>p95</strong>") == true)
+        #expect(sent.mentions?.userIds == ["@alice:localhost"])
+        #expect(sent.extraContentJson?.contains(#""event_id":"$root""#) == true)
+
+        let refused = try await send(
+            .sendingFailed(error: .genericApiError(msg: "media is too large to upload"), isRecoverable: false))
+        #expect(refused.id == nil && refused.timeline.aborted.all == [.transactionId(transactionId: "new")])
+        // Cancelled in the window, it is gone from the timeline.
+        #expect(try await send(nil).id == nil)
+    }
+
+    // capability: agents.react
+    @Test(
+        "A reaction is an emoji or Slack's name for one, on a message of the channel",
+        arguments: [
+            ("👀", "👀"), (":white_check_mark:", "✅"), ("+1", "👍"), ("👍🏽", "👍🏽"),
+            (":+1::skin-tone-4:", "👍🏽"), ("\u{2764}", "❤️"),
+        ])
+    func react(given: String, key: String) async throws {
+        let room = FakeOpenRoom("!dev:example.org", cached: [])
+        room.eventTimestamps = ["$hi": 1_000]
+        try await AgentRoom.react(given, to: "$hi", in: room)
+        let sent = try #require(room.raw.all.first)
+        #expect(sent.type == "m.reaction")
+        let content = try JSONDecoder().decode([String: [String: String]].self, from: Data(sent.content.utf8))
+        #expect(content == ["m.relates_to": ["rel_type": "m.annotation", "event_id": "$hi", "key": key]])
+        await #expect(throws: (any Error).self) { try await AgentRoom.react("done", to: "$hi", in: room) }
+        await #expect(throws: (any Error).self) { try await AgentRoom.react(given, to: "$elsewhere", in: room) }
+        #expect(room.raw.all.count == 1)
+    }
+
+    // capability: agents.wait
+    @Test("Waiting for mentions brings what is addressed to the account, and for a thread what others say in it")
+    func waitFilters() async throws {
+        let me = "@me:localhost"
+        func message(_ id: String, by sender: String = "@alice:localhost", _ content: [String: Any] = [:]) -> [String:
+            Any]
+        {
+            [
+                "type": "m.room.message", "event_id": "$" + id, "sender": sender, "origin_server_ts": 1_000,
+                "content": ["msgtype": "m.text", "body": id].merging(content) { $1 },
+            ]
+        }
+        func thread(_ root: String) -> [String: Any] {
+            ["m.relates_to": ["rel_type": "m.thread", "event_id": "$" + root]]
+        }
+        let messages = [
+            message("start"), message("mine", by: me), message("theirs"),
+            message("mention", ["m.mentions": ["user_ids": [me]]]), message("in mine", thread("mine")),
+            message("my answer", by: me, thread("theirs")), message("follow-up", thread("theirs")),
+            message("elsewhere", thread("mention")),
+            message("quote", ["m.relates_to": ["m.in_reply_to": ["event_id": "$mine"]]]),
+        ]
+        let server = try await FakeHomeserver(room: "!agent:localhost", messages: messages.reversed())
+        let scratch = try TemporaryDirectory()
+        let client = try await signIn("me", to: server, in: scratch)
+        let room = try await client.joinRoomById(roomId: server.room)
+        func heard(thread: String? = nil, mentionsOnly: Bool = false) async throws -> [String] {
+            try await hear(room, after: "$start", thread: thread, mentionsOnly: mentionsOnly, as: me).bodies
+        }
+        #expect(try await heard() == ["theirs", "mention", "in mine", "follow-up", "elsewhere", "quote"])
+        #expect(try await heard(mentionsOnly: true) == ["mention", "in mine", "follow-up", "quote"])
+        #expect(try await heard(thread: "$theirs") == ["follow-up"])
+    }
+
+    /// What a wait answers with, and the event it goes on from.
+    private func hear(
+        _ room: Room, after: String, thread: String? = nil, mentionsOnly: Bool = false,
+        for time: Duration = .seconds(60),
+        as user: String = "@bot:example.org"
+    ) async throws -> (bodies: [String], place: String?) {
+        let places = Recorder<String>()
+        let news = try await AgentRoom.wait(
+            in: [room], root: thread, after: after, mentionsOnly: mentionsOnly, user: user, until: .now + time,
+            place: { _ in places.all.last }, move: { places.append($1) })
+        return (news?.messages.map(\.body) ?? [], news?.place)
+    }
+
+    // capability: agents.wait
+    @Test("A message whose key is still on its way is heard once it can be read, and holds up nothing before it")
+    func waitForKey() async throws {
+        // Dated ahead, it stays new however long a busy machine takes.
+        func soon() -> UInt64 { UInt64((Date.now.timeIntervalSince1970 + 9) * 1000) }
+        let known = [
+            FakeTimelineItem(textEvent("$old", body: "old")), FakeTimelineItem(textEvent("$hi", body: "hi")),
+        ]
+        func locked() -> TimelineItem { FakeTimelineItem(textEvent("$new", body: "", locked: true, timestamp: soon())) }
+        let room = FakeOpenRoom("!dev:example.org", cached: known + [locked()])
+        let first = try await hear(room, after: "$old")
+        #expect(first.bodies == ["hi"] && first.place == "$hi")
+
+        room.cached = known + [locked()]
+        let opened = room.timelines.all.count
+        let waiting = Task { try await hear(room, after: "$hi", thread: "$root").bodies }
+        // One timeline listens and another reads.
+        #expect(await eventually { room.timelines.all.count > opened + 1 })
+        let read = FakeTimelineItem(textEvent("$new", body: "secret", timestamp: soon(), thread: "$root"))
+        room.cached = known + [read]
+        room.timelines.all[opened].emit([.set(index: 2, value: read)])
+        #expect(try await waiting.value == ["secret"])
+    }
+
+    // capability: agents.wait
+    @Test("A message whose key never came is heard too, by those who wait in its thread")
+    func waitWithoutKey() async throws {
+        let locked = FakeTimelineItem(textEvent("$new", body: "", locked: true))
+        let room = FakeOpenRoom("!dev:example.org", cached: [FakeTimelineItem(textEvent("$old", body: "old")), locked])
+        room.threadRoots = ["$new": "$root"]
+        #expect(try await hear(room, after: "$old", thread: "$root", for: .zero).place == "$new")
+        #expect(try await hear(room, after: "$old", thread: "$other", for: .zero).place == nil)
+    }
+
+    // capability: agents.wait
+    @Test("What came before a wait is heard even when its time runs out on the way")
+    func waitOutOfTime() async throws {
+        let room = FakeOpenRoom(
+            "!dev:example.org",
+            cached: ["old", "hi"].map { FakeTimelineItem(textEvent("$" + $0, body: $0)) })
+        room.buildGate.arm()
+        let waiting = Task { try await hear(room, after: "$old", for: .zero).bodies }
+        #expect(await eventually { room.buildGate.isWaiting })
+        let late = ContinuousClock.now + .milliseconds(50)
+        #expect(await eventually { .now > late })
+        room.buildGate.release()
+        #expect(try await waiting.value == ["hi"])
+    }
+
+    // capability: agents.wait
+    @Test("In a thread too long to tell whether the account wrote in it, a new message counts")
+    func waitInLongThread() async throws {
+        let reply = FakeTimelineItem(textEvent("$reply", body: "and this?", thread: "$root"))
+        let room = FakeOpenRoom("!dev:example.org", cached: [FakeTimelineItem(textEvent("$old", body: "old")), reply])
+        room.threadItems = [reply]
+        #expect(try await hear(room, after: "$old", mentionsOnly: true).bodies == ["and this?"])
+    }
+
+    // capability: agents.cli
     @Test("send posts a plain text m.room.message through the real SDK and returns its server event ID")
     func sendPlainTextLoopback() async throws {
         let server = try await FakeHomeserver(room: "!agent:localhost", messages: [])
@@ -290,5 +453,72 @@ struct AgentRoomTests {
         #expect(all.map(\.type) == ["m.emote", "m.text", "m.notice", "m.image", "m.text"])
         #expect(all.map(\.thread) == ["$root", nil, nil, nil, nil])
         #expect(all.first?.time == "1970-01-01T00:00:01Z")
+    }
+}
+
+/// Opens `timeline`, whatever is asked for.
+private final class FileRoom: Room, @unchecked Sendable {
+    private let timeline: FileTimeline
+    init(_ timeline: FileTimeline) {
+        self.timeline = timeline
+        super.init(noHandle: .init())
+    }
+    required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+    override func id() -> String { "!dev:example.org" }
+    override func timelineWithConfiguration(configuration: TimelineConfiguration) async throws -> Timeline { timeline }
+    override func loadOrFetchEvent(eventId: String) async throws -> TimelineEvent {
+        FakeThreadReply(eventID: eventId, root: nil)
+    }
+}
+
+/// Holds a file of the same name that failed earlier, and queues another as the SDK does: an echo first, then its `outcome`, or
+/// nothing when that is nil. A third one, sent from elsewhere, comes with them.
+private final class FileTimeline: Timeline, @unchecked Sendable {
+    let sent = Recorder<UploadParameters>()
+    let aborted = Recorder<EventOrTransactionId>()
+    private let outcome: EventSendState?
+    private let listeners = Recorder<TimelineListener>()
+    init(_ outcome: EventSendState?) {
+        self.outcome = outcome
+        super.init(noHandle: .init())
+    }
+    required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+
+    private func file(_ id: EventOrTransactionId, _ state: EventSendState?) throws -> TimelineItem {
+        var event = fileEvent("$old", source: try encryptedSource())
+        event.eventOrTransactionId = id
+        event.isRemote = state == nil
+        event.localSendState = state
+        return FakeTimelineItem(event, uniqueID: "\(id)")
+    }
+    override func addListener(listener: TimelineListener) async -> TaskHandle {
+        listeners.append(listener)
+        let failed = EventSendState.sendingFailed(error: .missingMediaContent, isRecoverable: false)
+        if let old = try? file(.transactionId(transactionId: "old"), failed) {
+            listener.onUpdate(diff: [.reset(values: [old])])
+        }
+        return FakeCancellableHandle(noHandle: .init())
+    }
+    override func sendAttachment(params: UploadParameters, attachment: AttachmentKind) throws
+        -> SendAttachmentJoinHandle
+    {
+        sent.append(params)
+        let id = EventOrTransactionId.transactionId(transactionId: "new")
+        let (echo, done) = (try file(id, .notSentYet(progress: nil)), try outcome.map { try file(id, $0) })
+        let other = try file(.eventId(eventId: "$other"), nil)
+        for listener in listeners.all {
+            listener.onUpdate(diff: [
+                .insert(index: 1, value: other), .pushBack(value: echo),
+                done.map { .set(index: 2, value: $0) } ?? .remove(index: 2),
+            ])
+        }
+        return Queued(noHandle: .init())
+    }
+    override func abortSend(itemId: EventOrTransactionId, target: SendTarget) async throws -> Bool {
+        aborted.append(itemId)
+        return true
+    }
+    private final class Queued: SendAttachmentJoinHandle, @unchecked Sendable {
+        override func join() async throws {}
     }
 }

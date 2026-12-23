@@ -4,7 +4,16 @@ enum AgentCommand: Equatable {
     case identities
     case rooms(String)
     case read(String, String, thread: String?, after: String?, limit: Int)
-    case send(String, String, thread: String?, String)
+    /// No channels means all the account may read.
+    case wait(String, [String], thread: String?, after: String?, mentionsOnly: Bool, seconds: Int)
+    case send(String, String, thread: String?, notice: Bool, String)
+    case members(String, String)
+    case react(String, String, String, String)
+    case upload(String, String, path: String, thread: String?, caption: String?)
+    /// Into a folder, under the file's own name.
+    case download(String, String, String, folder: String)
+    /// No channels means all the account may read.
+    case search(String, String, [String], limit: Int)
 
     static let unknownDelivery = MatrixServiceError.request("Delivery unknown. Check the channel before sending again.")
 
@@ -14,12 +23,25 @@ enum AgentCommand: Equatable {
         \(command) identities
         \(command) rooms --as NAME
         \(command) read --as NAME CHANNEL [--thread ID] [--after ID] [--limit 1…100]
-        \(command) send --as NAME CHANNEL [--thread ID] TEXT
+        \(command) wait --as NAME [CHANNEL…] [--thread ID] [--after ID] [--mentions] [--timeout 1…3600]
+        \(command) send --as NAME CHANNEL [--thread ID] [--notice] TEXT
+        \(command) upload --as NAME CHANNEL FILE [--thread ID] [--caption TEXT]
+        \(command) download --as NAME CHANNEL ID NEWFILE
+        \(command) search --as NAME WORDS [CHANNEL…] [--limit 1…100]
+        \(command) react --as NAME CHANNEL ID EMOJI
+        \(command) members --as NAME CHANNEL
 
         NAME is an id from identities. CHANNEL is a name or an id from rooms, in single quotes.
         read prints the last 20 messages, oldest first, or with --after the ones that came after that message.
-        TEXT is one argument of Markdown. To mention someone, write @user:server or [Name](https://matrix.to/#/@user:server).
+        wait prints new messages from others as soon as there are any, or [] after the timeout, 300 seconds by default.
+        It goes on from your last wait, or with --after from that message. To get answers, pass the id send printed.
+        Without CHANNEL it listens to all of yours. --mentions is for messages that mention you, quote you or
+        continue a thread you wrote in.
+        TEXT is one argument of Markdown, or - to read it from standard input. To mention someone, write @user:server or
+        [Name](https://matrix.to/#/@user:server), with the id members shows. --notice is for a status that notifies nobody.
         To reply in a thread, pass a message’s thread, or its id to start one.
+        download saves the file of the message ID as NEWFILE, which must not exist yet.
+        search finds the 20 best matches with all the WORDS, one argument, in the CHANNELs or in all of yours.
         """
     }
 
@@ -50,6 +72,53 @@ enum AgentCommand: Equatable {
         try? files.createSymbolicLink(at: link, withDestinationURL: executable)
     }
 
+    /// The arguments with the text of a message in place of `-`.
+    static func reading(_ input: FileHandle, for args: [String]) throws -> [String] {
+        guard args.first == "send", args.last == "-" else { return args }
+        guard let text = String(data: try input.readToEnd() ?? Data(), encoding: .utf8) else {
+            throw MatrixServiceError.request("Not sent. The text isn’t UTF-8.")
+        }
+        return args.dropLast() + [text.trimmingCharacters(in: .newlines)]
+    }
+
+    /// Runs a command through `send`. Its files travel through a temporary folder: macOS would ask the person before
+    /// letting the app into the one an agent works in.
+    static func run(_ args: [String], send: ([String]) throws -> String) throws -> String {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("slatrix-" + UUID().uuidString)
+        defer { try? files.removeItem(at: folder) }
+        func makeFolder() throws {
+            try files.createDirectory(
+                at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+        var args = args
+        switch try AgentCommand(args) {
+        case .upload(_, _, let path, _, _):
+            let file = URL(filePath: path)
+            let original = file.resolvingSymlinksInPath()
+            guard (try? original.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
+                throw MatrixServiceError.request("There is no file “\(path)”.")
+            }
+            let copy = folder.appendingPathComponent(file.lastPathComponent)
+            try makeFolder()
+            try files.copyItem(at: original, to: copy)
+            args[4] = copy.path
+            return try send(args)
+        case .download(_, _, _, let path):
+            guard !files.fileExists(atPath: path) else {
+                throw MatrixServiceError.request("“\(path)” already exists. Choose another name.")
+            }
+            try makeFolder()
+            args[5] = folder.path
+            let reply = try JSONDecoder().decode([String: String].self, from: Data(try send(args).utf8))
+            let target = URL(filePath: path)
+            // Fails if something has taken the name since.
+            try files.moveItem(at: URL(filePath: reply["path"] ?? ""), to: target)
+            return target.path
+        default: return try send(args)
+        }
+    }
+
     init(_ args: [String]) throws {
         if args == ["identities"] {
             self = .identities
@@ -60,24 +129,61 @@ enum AgentCommand: Equatable {
         let name = args[2]
         switch (args[0], args.count) {
         case ("rooms", 3): self = .rooms(name)
-        case ("read", 4), ("read", 6), ("read", 8), ("read", 10):
-            var options = ["--limit": "20"]
-            for index in stride(from: 4, to: args.count, by: 2) { options[args[index]] = args[index + 1] }
-            let (thread, after) = (options["--thread"], options["--after"])
-            guard Set(options.keys).isSubset(of: ["--limit", "--thread", "--after"]),
-                thread?.hasPrefix("$") != false, after?.hasPrefix("$") != false,
-                let limit = options["--limit"].flatMap({ Int($0) }), (1...100).contains(limit)
+        case ("members", 4): self = .members(name, args[3])
+        case ("react", 6) where args[4].hasPrefix("$"): self = .react(name, args[3], args[4], args[5])
+        case ("upload", 5...):
+            guard let options = Self.options(args[5...], taking: ["--thread", "--caption"]) else { throw invalid }
+            self = .upload(
+                name, args[3], path: args[4], thread: options["--thread"], caption: options["--caption"])
+        case ("download", 6) where args[4].hasPrefix("$"):
+            self = .download(name, args[3], args[4], folder: args[5])
+        case ("search", 4...):
+            let channels = Array(args[4...].prefix { !$0.hasPrefix("--") })
+            guard let options = Self.options(args[(4 + channels.count)...], taking: ["--limit"]),
+                let limit = Int(options["--limit"] ?? "20"), (1...100).contains(limit)
             else { throw invalid }
-            self = .read(name, args[3], thread: thread, after: after, limit: limit)
+            self = .search(name, args[3], channels, limit: limit)
+        case ("read", 4...):
+            guard let options = Self.options(args[4...], taking: ["--limit", "--thread", "--after"]),
+                let limit = Int(options["--limit"] ?? "20"), (1...100).contains(limit)
+            else { throw invalid }
+            self = .read(name, args[3], thread: options["--thread"], after: options["--after"], limit: limit)
+        case ("wait", _):
+            let channels = Array(args[3...].prefix { !$0.hasPrefix("--") })
+            var rest = Array(args[(3 + channels.count)...])
+            let mentionsOnly = rest.firstIndex(of: "--mentions").map { rest.remove(at: $0) } != nil
+            guard let options = Self.options(rest[...], taking: ["--thread", "--after", "--timeout"]),
+                let seconds = Int(options["--timeout"] ?? "300"), (1...3600).contains(seconds),
+                // A message is in one channel.
+                channels.count == 1 || options["--thread"] == nil && options["--after"] == nil
+            else { throw invalid }
+            self = .wait(
+                name, channels, thread: options["--thread"], after: options["--after"], mentionsOnly: mentionsOnly,
+                seconds: seconds)
         // Only the position marks an option, so any text can be sent, one that starts with -- included.
-        case ("send", 5), ("send", 7):
-            let thread = args.count == 7 ? args[5] : nil
+        case ("send", 5...):
             let text = args[args.count - 1]
-            guard thread == nil || args[4] == "--thread" && thread?.hasPrefix("$") == true,
+            var rest = Array(args[4..<(args.count - 1)])
+            let notice = rest.firstIndex(of: "--notice").map { rest.remove(at: $0) } != nil
+            guard let options = Self.options(rest[...], taking: ["--thread"]),
                 !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { throw invalid }
-            self = .send(name, args[3], thread: thread, text)
+            self = .send(name, args[3], thread: options["--thread"], notice: notice, text)
         default: throw invalid
         }
+    }
+
+    /// Options and their values, or nil when one isn't `known`, has no value or needs a message ID and has none.
+    private static func options(_ args: ArraySlice<String>, taking known: Set<String>) -> [String: String]? {
+        guard args.count.isMultiple(of: 2) else { return nil }
+        var options: [String: String] = [:]
+        for index in stride(from: args.startIndex, to: args.endIndex, by: 2) {
+            let (option, value) = (args[index], args[index + 1])
+            guard known.contains(option), !["--thread", "--after"].contains(option) || value.hasPrefix("$") else {
+                return nil
+            }
+            options[option] = value
+        }
+        return options
     }
 }
