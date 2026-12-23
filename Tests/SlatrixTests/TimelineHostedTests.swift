@@ -2021,6 +2021,25 @@ struct TimelineHostedTests {
         #expect(abs(try #require(middle()) - landed) < 0.5)
     }
 
+    @Test("Messages just below where a jump lands show their words when the reader scrolls on")
+    func wordsBelowAJump() async throws {
+        let messages = Self.messages(0..<200)
+        let harness = Harness(messages: messages, width: 760, height: 700)
+        defer { harness.close() }
+        await settle(harness) { harness.rowCount > 200 }
+        // Only what is on screen can ease.
+        try #require(harness.drawn().lag == 0)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: messages[100].eventID)
+        harness.layout()
+        try #require(harness.drawn().lag < 0, "It eases")
+        _ = await framesUntilStill(harness)
+        // Far enough for the highlighted message, which fades, to leave.
+        harness.scroll(toTop: harness.clip.bounds.minY + 420)
+        let shown = harness.screen()
+        for text in Harness.views(in: harness.clip).compactMap({ $0 as? MessageTextView }) { text.needsDisplay = true }
+        #expect(harness.shows(shown), "Every word was already drawn")
+    }
+
     // MARK: Motion
 
     private let watched = Date()
