@@ -6,6 +6,8 @@ final class FakeHomeserver: @unchecked Sendable {
     let room: String
     private var messages: [[String: Any]]
     private let highlightsRead: Bool?
+    /// Answers sync, with nothing new. Otherwise sync fails.
+    private let syncs: Bool
     private let dropFirstSendResponse: Bool
     private let refusesDeletions: Bool
     private let refusesEdits: Bool
@@ -49,9 +51,10 @@ final class FakeHomeserver: @unchecked Sendable {
     init(
         room: String, messages: [[String: Any]], dropFirstSendResponse: Bool = false, refusesDeletions: Bool = false,
         holdsDeletions: Bool = false, refusesEdits: Bool = false, rejectsTokenOnDeletions: Bool = false,
-        rejectsToken: Bool = false, highlightsRead: Bool? = nil
+        rejectsToken: Bool = false, highlightsRead: Bool? = nil, syncs: Bool = false
     ) async throws {
         self.highlightsRead = highlightsRead
+        self.syncs = syncs
         self.rejectsTokenOnDeletions = rejectsTokenOnDeletions
         self.rejectsToken = rejectsToken
         self.dropFirstSendResponse = dropFirstSendResponse
@@ -114,7 +117,9 @@ final class FakeHomeserver: @unchecked Sendable {
                         + "Content-Type: application/json\r\nContent-Length: \(json.count)\r\n\r\n"
                     connection.send(content: Data(head.utf8) + json, completion: .idempotent)
                 }
-                if holdsDeletions, method == "PUT", target.contains("/redact/") {
+                if syncs, target.contains("/sync") {
+                    queue.asyncAfter(deadline: .now() + .milliseconds(50), execute: answer)
+                } else if holdsDeletions, method == "PUT", target.contains("/redact/") {
                     heldDeletions.append(answer)
                 } else {
                     answer()
@@ -192,6 +197,9 @@ final class FakeHomeserver: @unchecked Sendable {
         if path.hasSuffix("/sync") {
             syncCount += 1
             if rejectsToken { return (401, ["errcode": "M_UNKNOWN_TOKEN", "error": "Revoked"]) }
+            if syncs {
+                return (200, ["pos": "\(syncCount)", "lists": [:], "rooms": [:], "extensions": [String: Any]()])
+            }
         }
         if rejectsToken { return (401, ["errcode": "M_UNKNOWN_TOKEN", "error": "Revoked"]) }
         if path == "/_matrix/client/v3/notifications", let highlightsRead {
