@@ -1,0 +1,21 @@
+diff --git a/crates/matrix-sdk-ui/src/sync_service.rs b/crates/matrix-sdk-ui/src/sync_service.rs
+--- a/crates/matrix-sdk-ui/src/sync_service.rs
++++ b/crates/matrix-sdk-ui/src/sync_service.rs
+@@ -293,6 +293,8 @@
+                 if stop_room_list {
+                     if let Err(err) = room_list_service.stop_sync() {
+                         warn!(?report, "unable to stop room list service: {err:#}");
++                        // Its loop hasn't begun, so it would never hear of this.
++                        room_list_task.abort();
+                     }
+ 
+                     if report.has_expired() {
+@@ -307,6 +309,8 @@
+                 if stop_encryption {
+                     if let Err(err) = encryption_sync.stop_sync() {
+                         warn!(?report, "unable to stop encryption sync: {err:#}");
++                        // Its loop hasn't begun, so it would never hear of this.
++                        encryption_sync_task.abort();
+                     }
+ 
+                     if report.has_expired() {
