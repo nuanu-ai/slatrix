@@ -184,10 +184,15 @@ import Testing
     func forgottenOnTheWay() async throws {
         let macs = try await Macs()
         _ = try await macs.macWithAgent()
-        let id = try #require(macs.cloud.load().first).agent.id
+        let item = try #require(macs.cloud.load().first)
         let second = try await macs.mac()
         let cloud = macs.cloud
-        macs.server.onNextLogin { try? cloud.forget(id) }
+        macs.server.onNextLogin {
+            try? cloud.forget(item.agent.id)
+            // A third Mac's late change reaches iCloud last.
+            let late = cloud.folder?.appendingPathComponent(item.agent.id.uuidString)
+            try? JSONEncoder().encode(item).write(to: late!)
+        }
         await second.syncAgents()
         #expect(second.services.count == 1)
         #expect(second.settingsAccounts.count == 1)
