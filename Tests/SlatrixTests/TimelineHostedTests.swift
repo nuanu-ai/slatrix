@@ -3780,6 +3780,28 @@ extension TimelineHostedTests {
     }
 
     // capability: conversation.new-below
+    @Test("History replaced by one that ends in a channel notice counts again once the reader has been at its end")
+    func countsPastNotice() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await conversation()
+        defer { harness.close() }
+        var notice = ChatMessage(
+            id: "$notice", roomID: Self.room.id, senderID: "@other:example.org", senderName: "Other",
+            body: "Other joined", timestamp: watched, kind: ChatMessage.systemKind)
+        notice.systemEvent = RoomSystemEvent(
+            kind: .joined, actorID: "@other:example.org", actorName: "Other", targetID: "@other:example.org",
+            targetName: "Other")
+        let replaced = Self.messages(0..<40, prefix: "Again") + [notice]
+        harness.service.messages = replaced
+        try #require(await eventually { harness.cell(showing: "Again-39") != nil })
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.distanceFromBottom)
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.messages = replaced + arriving(0..<2)
+        #expect(await shows(harness, "1 new message"))
+    }
+
+    // capability: conversation.new-below
     @Test("The newest message chosen, a message still to come from history no longer takes the screen")
     func recentDropsFocus() async throws {
         VoiceOver.listen()
