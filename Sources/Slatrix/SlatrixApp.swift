@@ -32,8 +32,11 @@ import SwiftUI
             FileHandle.standardError.write(Data((message + "\n").utf8))
             exit(1)
         }
-        guard (try? AgentCommand(arguments)) != nil else { fail(AgentCommand.usage(command)) }
-        do { print(try AgentSocket.request(arguments, url: socketURL)) } catch { fail(error.localizedDescription) }
+        do {
+            let arguments = try AgentCommand.reading(.standardInput, for: arguments)
+            guard (try? AgentCommand(arguments)) != nil else { fail(AgentCommand.usage(command)) }
+            print(try AgentSocket.request(arguments, url: socketURL))
+        } catch { fail(error.localizedDescription) }
     }
 
     /// macOS guesses what a field is for and offers AutoFill under it, such as contacts under Find members. Only the

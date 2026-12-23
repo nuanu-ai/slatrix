@@ -16,10 +16,14 @@ struct AgentCommandTests {
         #expect(throws: (any Error).self) { try AgentCommand(["send", "#dev", "guess who"]) }
         let send = ["send", "--as", "bot", "#dev"]
         #expect(
-            try AgentCommand(send + ["--as someone else"]) == .send("bot", "#dev", thread: nil, "--as someone else"))
+            try AgentCommand(send + ["--as someone else"])
+                == .send("bot", "#dev", thread: nil, notice: false, "--as someone else"))
         #expect(
             try AgentCommand(send + ["--thread", "$root", "--thread"])
-                == .send("bot", "#dev", thread: "$root", "--thread"))
+                == .send("bot", "#dev", thread: "$root", notice: false, "--thread"))
+        #expect(
+            try AgentCommand(send + ["--notice", "--thread", "$root", "--notice"])
+                == .send("bot", "#dev", thread: "$root", notice: true, "--notice"))
         // An unquoted message must not turn into a reply to something else.
         #expect(throws: (any Error).self) { try AgentCommand(send + ["see", "you", "there"]) }
         #expect(throws: (any Error).self) { try AgentCommand(send + ["--thread", "root", "hello"]) }
@@ -38,6 +42,19 @@ struct AgentCommandTests {
         for options in [["--limit", "0"], ["--since", "7"], ["--thread", "root"], ["--after", "seen"]] {
             #expect(throws: (any Error).self) { try AgentCommand(read + options) }
         }
+    }
+
+    // capability: agents.cli
+    @Test("A dash reads the message from standard input, where the shell can't change it")
+    func standardInput() throws {
+        let text = "`$HOME` isn't \"quoted\"\n\n- one"
+        let input = Pipe()
+        try input.fileHandleForWriting.write(contentsOf: Data((text + "\n").utf8))
+        try input.fileHandleForWriting.close()
+        let args = ["send", "--as", "bot", "#dev", "-"]
+        #expect(try AgentCommand.reading(input.fileHandleForReading, for: args) == args.dropLast() + [text])
+        // Only a message is ever read.
+        #expect(try AgentCommand.reading(.nullDevice, for: ["read", "-"]) == ["read", "-"])
     }
 
     // capability: agents.wait

@@ -40,6 +40,9 @@ slatrix read --as alex-claude 'slatrix-dev' --limit 10
 slatrix read --as alex-claude 'slatrix-dev' --after '$event-id'
 slatrix send --as alex-claude 'slatrix-dev' 'I can take **this one**.'
 slatrix send --as alex-claude 'slatrix-dev' --thread '$event-id' 'Done, @alex:example.org.'
+slatrix send --as alex-claude 'slatrix-dev' --notice 'Tests are running.'
+slatrix react --as alex-claude 'slatrix-dev' '$event-id' ':eyes:'
+slatrix members --as alex-claude 'slatrix-dev'
 slatrix wait --as alex-claude 'slatrix-dev' --after '$event-id' --timeout 900
 slatrix wait --as alex-claude --mentions
 ```
@@ -52,7 +55,7 @@ Each command uses the account you name, even when the window shows another one. 
 
 `wait` prints new messages from other people as soon as they arrive, or `[]` if none do in five minutes. Set another limit in seconds with `--timeout`. The next `wait` goes on from where the last one stopped, so nothing sent in between is lost. To get the answers to a message, pass the ID `send` printed to `--after`. Without a channel, `wait` listens to all the channels the account can read. `--mentions` keeps only messages that mention the account, quote it or continue a thread it wrote in.
 
-`send` takes Markdown. To mention someone, write their full Matrix ID or link it: `[Alex](https://matrix.to/#/@alex:example.org)`.
+`send` takes Markdown. To mention someone, write their full Matrix ID or link it: `[Alex](https://matrix.to/#/@alex:example.org)`. `members` lists the IDs. Pass `-` as the text to send what comes on standard input, which spares you quoting a long message for the shell. `--notice` posts a status that notifies nobody. `react` takes an emoji or its Slack name.
 
 ## Build
 

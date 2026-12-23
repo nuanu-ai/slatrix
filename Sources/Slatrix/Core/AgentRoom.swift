@@ -197,20 +197,60 @@ enum AgentRoom {
 
     /// `validate` runs once the thread is found, right before the message goes out.
     static func send(
-        _ text: String, thread: String? = nil, to room: Room, validate: @MainActor () throws -> Void = {}
+        _ text: String, thread: String? = nil, notice: Bool = false, to room: Room,
+        validate: @MainActor () throws -> Void = {}
     ) async throws -> String {
+        let message = AgentMarkdown(text)
+        guard !notice || message.mentions.isEmpty else {
+            throw MatrixServiceError.request(
+                "Not sent. A notice notifies nobody, so send it without --notice to mention someone.")
+        }
         let root = if let thread { try await threadRoot(thread, in: room) } else { String?.none }
         try await validate()
+        return try await post(
+            Content(text, message, notice: notice, thread: root, replyingTo: thread), as: "m.room.message", to: room)
+    }
+
+    /// `emoji` may be one of Slack's shortcodes. Reacting twice with the same one leaves a single reaction.
+    static func react(
+        _ emoji: String, to id: String, in room: Room, validate: @MainActor () throws -> Void = {}
+    ) async throws {
+        guard let key = EmojiCatalog.value(of: emoji) else {
+            throw MatrixServiceError.request("“\(emoji)” isn’t an emoji. Use one such as 👀 or :eyes:.")
+        }
+        guard (try? await room.loadOrFetchEvent(eventId: id)) != nil else {
+            throw MatrixServiceError.request("Couldn’t find that message in this channel.")
+        }
+        try await validate()
+        _ = try await post(
+            ["m.relates_to": ["rel_type": "m.annotation", "event_id": id, "key": key]], as: "m.reaction", to: room)
+    }
+
+    /// Who is in the channel, by name.
+    static func members(of room: Room) async throws -> [ChatUser] {
+        let iterator = try await room.members()
+        var members: [ChatUser] = []
+        while let chunk = iterator.nextChunk(chunkSize: 500), !chunk.isEmpty {
+            members += chunk.filter { $0.membership == .join }.map {
+                ChatUser(
+                    id: $0.userId,
+                    name: DisplayNames.name($0.userId, member: $0.displayName, ambiguous: $0.isNameAmbiguous))
+            }
+        }
+        return members.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private static func post(_ content: some Encodable, as type: String, to room: Room) async throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
-        let content = String(
-            decoding: try encoder.encode(Content(text, thread: root, replyingTo: thread)), as: UTF8.self)
+        let content = String(decoding: try encoder.encode(content), as: UTF8.self)
         do {
-            return try await room.sendRaw(eventType: "m.room.message", content: content)
+            return try await room.sendRaw(eventType: type, content: content)
         } catch {
             // Only these say the server turned the message down. After anything else it may still have arrived.
             if case .MatrixApi(let kind, _, _, _)? = error as? ClientError {
                 switch kind {
+                case .duplicateAnnotation: return ""
                 case .forbidden: throw MatrixServiceError.request("Not sent. This account can’t post here.")
                 case .tooLarge: throw MatrixServiceError.request("Not sent. The message is too long.")
                 case .limitExceeded:
@@ -243,7 +283,7 @@ enum AgentRoom {
                 case reply = "m.in_reply_to"
             }
         }
-        let msgtype = "m.text"
+        let msgtype: String
         let body: String
         var format: String?
         var html: String?
@@ -256,8 +296,8 @@ enum AgentRoom {
             case relation = "m.relates_to"
         }
 
-        init(_ text: String, thread: String?, replyingTo reply: String?) {
-            let message = AgentMarkdown(text)
+        init(_ text: String, _ message: AgentMarkdown, notice: Bool, thread: String?, replyingTo reply: String?) {
+            msgtype = notice ? "m.notice" : "m.text"
             body = text
             html = message.html
             format = html == nil ? nil : "org.matrix.custom.html"

@@ -200,6 +200,35 @@ struct AgentRoomTests {
         await #expect(throws: (any Error).self) { try await AgentRoom.read(room, after: "$elsewhere", limit: 3) }
     }
 
+    // capability: agents.cli
+    @Test("A status goes out as a notice, which notifies nobody, so it can't mention anyone")
+    func notice() async throws {
+        let room = SentContent(noHandle: .init())
+        _ = try await AgentRoom.send("Building", notice: true, to: room)
+        #expect(room.sent.all.first?.contains(#""msgtype":"m.notice""#) == true)
+        await #expect(throws: (any Error).self) {
+            try await AgentRoom.send("@alice:localhost look", notice: true, to: room)
+        }
+        #expect(room.sent.all.count == 1)
+    }
+
+    // capability: agents.react
+    @Test(
+        "A reaction is an emoji or Slack's name for one, on a message of the channel",
+        arguments: [("👀", "👀"), (":white_check_mark:", "✅"), ("+1", "👍"), ("👍🏽", "👍🏽"), ("\u{2764}", "❤️")])
+    func react(given: String, key: String) async throws {
+        let room = FakeOpenRoom("!dev:example.org", cached: [])
+        room.eventTimestamps = ["$hi": 1_000]
+        try await AgentRoom.react(given, to: "$hi", in: room)
+        let sent = try #require(room.raw.all.first)
+        #expect(sent.type == "m.reaction")
+        let content = try JSONDecoder().decode([String: [String: String]].self, from: Data(sent.content.utf8))
+        #expect(content == ["m.relates_to": ["rel_type": "m.annotation", "event_id": "$hi", "key": key]])
+        await #expect(throws: (any Error).self) { try await AgentRoom.react("done", to: "$hi", in: room) }
+        await #expect(throws: (any Error).self) { try await AgentRoom.react(given, to: "$elsewhere", in: room) }
+        #expect(room.raw.all.count == 1)
+    }
+
     // capability: agents.wait
     @Test("Waiting for mentions brings what is addressed to the account, and for a thread what others say in it")
     func waitFilters() async throws {

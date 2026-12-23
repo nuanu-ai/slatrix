@@ -432,8 +432,27 @@ import Observation
                 service.rooms.compactMap { room -> [String: String]? in
                     let permission = access.permission(for: room)
                     guard permission != .off else { return nil }
-                    return ["id": room.id, "name": room.name, "access": permission.rawValue]
+                    var listed = ["id": room.id, "name": room.name, "access": permission.rawValue]
+                    if !room.topic.isEmpty { listed["topic"] = room.topic }
+                    return listed
                 })
+        case .members(let name, let target):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            let id = try destination(service, target, write: false).id
+            let members = try await AgentRoom.members(of: service.agentRoom(id))
+            guard service.notificationSessionID == session, try destination(service, id, write: false).id == id
+            else { throw changed }
+            return try json(members.map { ["id": $0.id, "name": $0.name] })
+        case .react(let name, let target, let message, let emoji):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            let id = try destination(service, target, write: true).id
+            try await AgentRoom.react(emoji, to: message, in: service.agentRoom(id)) {
+                guard service.notificationSessionID == session, try destination(service, id, write: true).id == id
+                else { throw changed }
+            }
+            return try json(["reactedTo": message])
         case .read(let name, let target, let thread, let after, let limit):
             let service = try account(name)
             let session = service.notificationSessionID
@@ -481,11 +500,11 @@ import Observation
                     (message.channel, message.channelName) = (room.id, room.name)
                     return message
                 })
-        case .send(let name, let target, let thread, let body):
+        case .send(let name, let target, let thread, let notice, let body):
             let service = try account(name)
             let session = service.notificationSessionID
             let id = try destination(service, target, write: true).id
-            let event = try await AgentRoom.send(body, thread: thread, to: service.agentRoom(id)) {
+            let event = try await AgentRoom.send(body, thread: thread, notice: notice, to: service.agentRoom(id)) {
                 guard service.notificationSessionID == session, try destination(service, id, write: true).id == id
                 else { throw changed }
             }

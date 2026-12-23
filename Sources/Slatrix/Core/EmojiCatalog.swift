@@ -49,6 +49,13 @@ enum EmojiCatalog {
 
     static func emoji(for value: String) -> Emoji? { byKey[key(value)] }
 
+    /// What to send for an emoji or one of Slack's shortcodes, with or without its colons; nil for anything else.
+    static func value(of text: String) -> String? {
+        if let emoji = emoji(for: text) { return text.unicodeScalars.contains { tone($0) != nil } ? text : emoji.value }
+        let code = text.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+        return all.first { $0.shortcodes.contains(code) }?.value
+    }
+
     /// `:+1:`, `:+1::skin-tone-4:` for a toned one, as Slack writes them; anything else as it is.
     static func shortcode(for value: String) -> String {
         guard let emoji = emoji(for: value), let code = emoji.shortcodes.first else { return value }

@@ -131,6 +131,38 @@ struct AccountTests {
         #expect(account.contains("“nobody”") && account.contains("@bot:example.org") && !account.contains("Lab"))
     }
 
+    // capability: agents.react
+    @Test("An agent sees who is in a channel and what it is for, and reacts only where it may send")
+    func channelPeople() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let room = FakeOpenRoom("!dev:example.org", cached: [])
+        room.eventTimestamps = ["$hi": 1_000]
+        room.memberList = [
+            roomMember("@nikita:example.org", name: "Nikita"), roomMember("@alex:example.org", name: "Alex"),
+            roomMember("@left:example.org", membership: .leave),
+        ]
+        var access = AgentAccess(enabled: true, permissions: [room.id(): .read])
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: FakeClient(rooms: [room]), in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: room.id(), name: "dev", topic: "One thread per release")]
+        func run(_ args: [String]) async throws -> [[String: String]] {
+            try JSONDecoder().decode([[String: String]].self, from: Data(try await accounts.execute(args).utf8))
+        }
+        #expect(try await run(["rooms", "--as", "bot"]).first?["topic"] == "One thread per release")
+        #expect(
+            try await run(["members", "--as", "bot", "dev"]) == [
+                ["id": "@alex:example.org", "name": "Alex"], ["id": "@nikita:example.org", "name": "Nikita"],
+            ])
+        let react = ["react", "--as", "bot", "dev", "$hi", "👀"]
+        await #expect(throws: (any Error).self) { try await accounts.execute(react) }
+        #expect(room.raw.all.isEmpty)
+        access.permissions[room.id()] = .write
+        try accounts.save(access, for: bot)
+        _ = try await accounts.execute(react)
+        #expect(room.raw.all.count == 1)
+    }
+
     // capability: agents.wait
     @Test("An agent hears each message from others once, and one that came after its command was gone the next time")
     func wait() async throws {
@@ -147,7 +179,7 @@ struct AccountTests {
             for timeline in room.timelines.all { timeline.emit([.pushBack(value: item)]) }
         }
         func heard(_ accounts: Accounts, _ options: String...) async throws -> [AgentMessage] {
-            let reply = try await accounts.execute(["wait", "--as", "bot", "dev"] + options)
+            let reply = try await accounts.execute(["wait", "--as", "bot", "dev", "--timeout", "10"] + options)
             return try JSONDecoder().decode([AgentMessage].self, from: Data(reply.utf8))
         }
 
