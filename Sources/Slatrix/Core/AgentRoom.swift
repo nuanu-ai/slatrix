@@ -76,7 +76,7 @@ enum AgentRoom {
                         ? "Couldn’t find the message to read after in this channel."
                         : "The message to read after is too far back. Read without --after.")
             }
-            return found[(seen + 1)...].filter { !$0.isRedacted }.suffix(limit).map(AgentMessage.init)
+            return found[(seen + 1)...].filter { !$0.isRedacted }.prefix(limit).map(AgentMessage.init)
         }
         guard reachedStart || enough(found) else {
             throw MatrixServiceError.request("History incomplete. Try a smaller limit.")
