@@ -70,6 +70,15 @@ struct ReadingPlaceTests {
     }
 
     // capability: conversation.new-below
+    @Test("A message still sending, under the newest one seen, leaves what is seen and the count as they are")
+    func showsUnsent() {
+        let rows = rows(["a", "b"]) + [nil]
+        var place = ReadingPlace(seen: "b", in: rows)
+        place.show(rows.count - 1, of: rows)
+        #expect(place.seen == "b" && place.count(around: false) == nil)
+    }
+
+    // capability: conversation.new-below
     @Test("The count of new messages below", arguments: spec.count)
     func count(_ row: Spec.Count) {
         let place = ReadingPlace(seen: row.seen, in: rows(row.messages))

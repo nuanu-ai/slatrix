@@ -36,7 +36,7 @@ struct ReadingPlace {
 
     /// `row` is the last on screen. What is seen only moves forward.
     mutating func show<Rows: BidirectionalCollection<Message?>>(_ row: Int, of rows: Rows) where Rows.Index == Int {
-        guard mark != row, let row = rows[...row].lastIndex(where: { $0 != nil }),
+        guard let row = rows[...row].lastIndex(where: { $0 != nil }), row != mark,
             row == newest || mark.map({ $0 < row }) == true
         else { return }
         below = mark.map { below - rows[($0 + 1)...row].count { $0?.counts == true } } ?? 0
