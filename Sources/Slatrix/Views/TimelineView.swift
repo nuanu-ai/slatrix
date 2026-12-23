@@ -21,7 +21,10 @@ struct TimelineView: View {
     var onReply: (ChatMessage) -> Void
     var onEdit: (MessageActionTarget) -> Void
     var onSave: (ChatMessage) -> Void
-    var onShowReply: ((String) -> Void)? = nil
+    /// Goes to a quoted message, with where the reply that quotes it is.
+    var onShowReply: ((String, TimelineMemory.Anchor?) -> Void)? = nil
+    /// Goes back to a reply whose quote was followed.
+    var onBack: ((TimelineMemory.Anchor) -> Void)? = nil
     var onOpenProfile: ((String, ChatUser?) -> Void)? = nil
     var canPinMessages = false
     var onTogglePin: ((ChatMessage) -> Void)? = nil
@@ -57,7 +60,7 @@ struct TimelineView: View {
     /// Retries and cancellations started here and not yet finished, by message ID.
     @State private var sendActions = Set<String>()
     @State private var linkCopy: LinkCopy?
-    @State private var jumpVisible = false
+    @State private var jumps = JumpState()
     @State private var atBottom = false
     /// The message jumped to, while its highlight lasts from the landing.
     @State private var highlighted: String?
@@ -134,6 +137,8 @@ struct TimelineView: View {
     private var jumpTarget: String? {
         thread ? threadRootID.flatMap { matrix.jump?.eventID(inThread: $0) } : matrix.jump?.eventID(inThread: nil)
     }
+    /// The reply the way back leads to.
+    private var wayBack: TimelineMemory.Anchor? { thread ? nil : matrix.jump?.back.last }
     private var hasNewer: Bool { !thread && matrix.focusedEventID != nil && matrix.hasMoreForwardHistory }
     private var turnsLive: Bool {
         TimelineScrollPolicy.turnsLive(atBottom: atBottom, live: live, hasNewer: hasNewer, editing: editing)
@@ -145,6 +150,7 @@ struct TimelineView: View {
             canOpen: !awaitingThreadReplies,
             focusedEventID: thread ? jumpTarget : jumpTarget ?? matrix.focusedEventID,
             jumpID: jumpTarget == nil ? nil : matrix.jump?.id,
+            jumpOffset: thread || jumpTarget == nil ? nil : matrix.jump?.offset,
             sends: matrix.sends[Conversation(roomID: room.id, threadRootID: thread ? threadRootID : nil)] ?? 0,
             startsAtUnread: unreadAnchor != nil,
             memoryKey: memoryKey,
@@ -165,14 +171,15 @@ struct TimelineView: View {
                 highlighted = target
                 landing = jump
             },
-            onScroll: { atBottom, showsJump, scrolled, report in
+            onScroll: { atBottom, scrolled, report in
                 self.atBottom = atBottom
-                jumpVisible = showsJump
                 if let scrolled, let scrollEdge, scrolled != scrollEdge.contentAbove {
                     scrollEdge.contentAbove = scrolled
                 }
                 onReport?(report)
-            }, readKey: readKey, insets: insets, barInsets: barInsets
+            }, onRecent: { jumps.recent = $0 }, isRead: thread ? matrix.readsThread : matrix.readsConversation,
+            readKey: readKey, insets: insets,
+            barInsets: barInsets
         )
         .overlay(alignment: .bottom) {
             // A conversation still reading its first rows, after the loading delay, holds their place on the composer.
@@ -199,37 +206,23 @@ struct TimelineView: View {
             if let scrollEdge { ScrollEdgeHairline(state: scrollEdge, top: insets.top) }
         }
         .overlay(alignment: .bottom) {
-            ZStack {
-                if jumpVisible && !messages.isEmpty {
-                    HStack {
-                        Spacer(minLength: 0)
-                        Button {
-                            if !thread && matrix.focusedEventID != nil {
-                                if let onJumpToLatest {
-                                    onJumpToLatest()
-                                } else {
-                                    Task { await matrix.selectRoom(room.id) }
-                                }
-                            } else {
-                                scroller.scrollToBottom()
-                            }
-                        } label: {
-                            Label("Jump to recent", systemImage: "arrow.down").font(m.font(.subheadline, .semibold))
-                                .foregroundStyle(colors.textPrimary)
-                                .padding(.horizontal, m.sp16).padding(.vertical, m.sp8)
-                                .background(colors.overlay, in: Capsule())
-                                .overlay(Capsule().strokeBorder(colors.borderStrong, lineWidth: 1))
-                                .elevation(.e2, cornerRadius: m.sp20, drawsBorder: false)
-                        }.buttonStyle(.row)
+            if !messages.isEmpty {
+                JumpButtons(
+                    state: jumps, reply: wayBack, onBack: onBack ?? { _ in },
+                    onRecent: {
+                        if live { scroller.scrollToBottom() }
+                        guard !thread else { return }
+                        if let onJumpToLatest {
+                            onJumpToLatest()
+                        } else if !live {
+                            Task { await matrix.selectRoom(room.id) }
+                        }
                     }
-                    .padding(.horizontal, m.conversationInset(thread: thread))
-                    .padding(.bottom, m.sp16 + insets.bottom + accessoryHeight)
-                    .animation(Motion.overlay, value: accessoryHeight)
-                    .conversationRow(m, isThread: thread)
-                    .transition(Motion.isReduced ? .opacity : .opacity.combined(with: .offset(y: m(6))))
-                }
+                )
+                .padding(.horizontal, m.conversationInset(thread: thread))
+                .padding(.bottom, m.sp16 + insets.bottom + accessoryHeight)
+                .animation(Motion.overlay, value: accessoryHeight)
             }
-            .animation(Motion.overlay, value: jumpVisible)
         }
         .onReceive(
             NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)
@@ -474,7 +467,7 @@ struct TimelineView: View {
             guard let linkCopy, linkCopy.attempt != nil, linkCopy.target.eventID == $0 else { return nil }
             return linkCopy.format
         }
-        context.onShowReply = onShowReply
+        context.onShowReply = onShowReply.map { [scroller] show in { show($0, scroller.place(of: $1)) } }
         context.onOpenProfile = onOpenProfile
         context.onTogglePin = onTogglePin
         context.onForward = onForward
@@ -594,6 +587,77 @@ struct TimelineView: View {
                 }
             }
         }
+    }
+}
+
+/// Whether the timeline offers a way to its newest message, and how many new ones are below; apart from the timeline,
+/// so a count that changes redraws only the button.
+@Observable @MainActor private final class JumpState {
+    var recent: Int?
+}
+
+/// Over the composer: back to the reply whose quote was followed, and to the newest message.
+private struct JumpButtons: View {
+    @Environment(\.metrics) private var m
+    let state: JumpState
+    let reply: TimelineMemory.Anchor?
+    let onBack: (TimelineMemory.Anchor) -> Void
+    let onRecent: () -> Void
+
+    var body: some View {
+        // Side by side, or one over the other where a narrow pane has no room for that.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: m.sp8) { buttons }
+            VStack(alignment: .trailing, spacing: m.sp8) { buttons }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .animation(Motion.overlay, value: reply)
+        .animation(Motion.overlay, value: state.recent == nil)
+    }
+
+    private var transition: AnyTransition { Motion.isReduced ? .opacity : .opacity.combined(with: .offset(y: m(6))) }
+
+    @ViewBuilder private var buttons: some View {
+        if let reply {
+            Button {
+                onBack(reply)
+            } label: {
+                JumpLabel(title: "Back to reply", symbol: "arrow.uturn.backward")
+            }
+            .buttonStyle(.row).transition(transition)
+        }
+        ZStack(alignment: .trailing) {
+            if let new = state.recent {
+                Button(action: onRecent) { recent(new) }.buttonStyle(.row).transition(transition)
+            } else if reply != nil {
+                // Its place is kept, so the way back stays under the pointer as it comes.
+                recent(0).hidden()
+            }
+        }
+    }
+
+    private func recent(_ new: Int) -> JumpLabel {
+        let title = new == 0 ? "Jump to recent" : "\(UnreadBadge.label(new)) new message\(new == 1 ? "" : "s")"
+        return JumpLabel(title: title, symbol: "arrow.down", isNew: new > 0)
+    }
+}
+
+private struct JumpLabel: View {
+    @Environment(\.metrics) private var m
+    @EnvironmentObject private var appearance: AppearanceStore
+    let title: String
+    let symbol: String
+    var isNew = false
+
+    var body: some View {
+        let colors = appearance.colors
+        Label(title, systemImage: symbol).font(m.font(.subheadline, .semibold)).monospacedDigit().lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(isNew ? colors.onAccent : colors.textPrimary)
+            .padding(.horizontal, m.sp16).padding(.vertical, m.sp8)
+            .background(isNew ? colors.accentFill : colors.overlay, in: Capsule())
+            .overlay(Capsule().strokeBorder(isNew ? colors.accentFill : colors.borderStrong, lineWidth: 1))
+            .elevation(.e2, cornerRadius: m.sp20, drawsBorder: false)
     }
 }
 

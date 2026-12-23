@@ -1,5 +1,5 @@
 {
-  "about": "Where a reader stands in a conversation once they leave its newest message: the count on the button back to the newest, and the way back after following a quote. A timeline is a list of event IDs, oldest first: \"own:\" before one is your own message, \"deleted:\" a deleted one and \"notice:\" a system notice. What a reader has seen is one mark, the newest message they have had on screen, and everything above it counts as seen.",
+  "about": "Where a reader stands in a conversation once they leave its newest message: the count on the button back to the newest, and the way back after following a quote. A timeline is a list of event IDs, oldest first: \"own:\" before one is your own message, \"deleted:\" a deleted one, \"notice:\" a system notice and \"unsent:\" one the server doesn't have yet. What a reader has seen is one mark, the newest message they have had on screen, and everything above it counts as seen.",
   "opens": [
     { "name": "A read conversation opens with everything seen", "messages": ["$a", "$b"], "line": null, "seen": "$b" },
     { "name": "An unread one has seen what is above its New line", "messages": ["$a", "own:$b", "$c", "$d"], "line": "$c", "seen": "$b" },
@@ -10,7 +10,9 @@
     { "name": "Scrolling up leaves the mark where it was", "messages": ["$a", "$b", "$c"], "seen": "$c", "onScreen": ["$a"], "now": "$c" },
     { "name": "The first message on screen starts the mark", "messages": ["$a", "$b"], "seen": null, "onScreen": ["$a"], "now": "$a" },
     { "name": "A mark that isn't loaded waits until it is", "messages": ["$a", "$b", "$c"], "seen": "$later", "onScreen": ["$a"], "now": "$later" },
-    { "name": "At the newest message everything is seen", "messages": ["$a", "$b"], "seen": "$gone", "onScreen": ["$b"], "now": "$b" }
+    { "name": "At the newest message everything is seen", "messages": ["$a", "$b"], "seen": "$gone", "onScreen": ["$b"], "now": "$b" },
+    { "name": "An unsent message on screen says nothing of those above the screen", "messages": ["$a", "$b", "unsent:$c", "unsent:$d"], "seen": "$a", "onScreen": ["$c"], "now": "$a" },
+    { "name": "An unsent message under the newest seen changes nothing", "messages": ["$a", "$b", "unsent:$c", "unsent:$d"], "seen": "$b", "onScreen": ["$c"], "now": "$b" }
   ],
   "count": [
     { "name": "Nothing new shows no count", "messages": ["$a", "$b"], "seen": "$b", "count": null },

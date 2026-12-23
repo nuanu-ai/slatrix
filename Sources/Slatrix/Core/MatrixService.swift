@@ -1273,6 +1273,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     /// thread pane shows.
     var threadOpening: (rootID: String, openedWith: Int?)? {
         didSet {
+            if threadOpening?.rootID != oldValue?.rootID {
+                seenMarks = seenMarks.filter { $0.key.threadRootID == nil }
+            }
             countThreadReplies()
             threadPageError = nil
         }
@@ -1525,8 +1528,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     private var recentTimelines = RecentTimelines<KeptTimeline>()
     private var recentThreads = RecentTimelines<KeptThread>()
     /// A jump inside the conversation on screen, prepared aside by its own token while that conversation keeps
-    /// `selection`.
-    private var jumping: UUID?
+    /// `selection`. It goes on while its reader waits for it.
+    private var jumping: (token: UUID, isAwaited: () -> Bool)?
+    private func isJumping(_ token: UUID) -> Bool { jumping?.token == token && jumping?.isAwaited() == true }
     /// A live timeline opened ahead of a click, reading its first page; at most one, for the room last pointed at.
     private var prepared: (roomID: String, token: UUID, task: Task<PreparedRoom?, Never>)?
     private typealias PreparedRoom = (
@@ -1644,6 +1648,18 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     /// What the pane shows of the thread ready to read.
     var shownThreadReport: PaneReport? {
         threadReport.flatMap { $0.identity == threadReadIdentity ? $0.report : nil }
+    }
+    /// Whether the reader can see the conversation's pane, and the thread's: shown in the active window, uncovered.
+    var readsConversation = true
+    var readsThread = true
+    /// The newest message seen in the conversation on screen and in its open thread, for each table that shows them;
+    /// gone once the reader leaves either.
+    @ObservationIgnored private(set) var seenMarks: [TimelineMemory.Key: String] = [:]
+    /// A table on its way out, of a conversation or thread already left, says nothing.
+    func saw(_ eventID: String?, in key: TimelineMemory.Key) {
+        guard key.roomID == selectedRoomID, key.threadRootID == nil || key.threadRootID == threadOpening?.rootID
+        else { return }
+        seenMarks[key] = eventID
     }
     /// A report from a pane on another timeline than the one on screen is dropped.
     func record(_ report: PaneReport, timeline: UUID) {
@@ -2621,58 +2637,88 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
 
     /// Opens a conversation scrolled to a message, which it highlights. A thread reply opens the conversation at its
-    /// thread's root, which it returns for the thread to open at the reply. Inside the conversation on screen, that
-    /// conversation stays as it is, taking its updates, until a timeline that holds the message takes its place; if
-    /// none can, it stays, with the error.
+    /// thread's root, which it returns for the thread to open at the reply. One navigation from the click until that
+    /// root is at hand: a newer one drops all of it. Inside the conversation on screen, that conversation stays as it
+    /// is, taking its updates, until a timeline that holds the message takes its place; if none can, it stays, with
+    /// the error. `opened` runs once the conversation is ready for use, its thread's root perhaps still to load.
     @discardableResult
-    func jumpToMessage(roomID id: String, eventID: String, threadRootHint: String? = nil) async -> String? {
-        jumping = nil
-        guard selectedRoomID == id, !isPreview, eventID.hasPrefix("$") else {
-            jump = MessageJump(roomID: id, eventID: eventID, threadRootID: threadRootHint)
-            return await open(id, at: eventID, threadRootHint: threadRootHint)
-        }
+    func jumpToMessage(
+        roomID id: String, eventID: String, threadRootHint: String? = nil, way: WayBack.Way = .other,
+        isAwaited: @escaping () -> Bool = { true }, opened: () -> Void = {}
+    ) async -> ChatMessage? {
         let token = UUID()
-        jumping = token
+        defer { if jumping?.token == token { jumping = nil } }
+        jumping = (token, isAwaited)
         do {
-            if threadRootHint == nil,
-                try await land(MessageJump(roomID: id, eventID: eventID), holding: eventID, token: token)
-            {
-                return nil
+            let rootID: String?
+            if selectedRoomID == id, !isPreview, eventID.hasPrefix("$") {
+                rootID = try await jumpInside(id, to: eventID, threadRootHint: threadRootHint, way: way, token: token)
+            } else {
+                jump = MessageJump(roomID: id, eventID: eventID, threadRootID: threadRootHint)
+                rootID = await open(id, at: eventID, threadRootHint: threadRootHint)
             }
-            guard jumping == token else { return nil }
-            let root =
-                (try? await requireRoom(id).loadOrFetchEvent(eventId: eventID))?.threadRootEventId() ?? threadRootHint
-            let jump = MessageJump(roomID: id, eventID: eventID, threadRootID: root)
-            if let root, try await land(jump, holding: root, token: token) { return root }
-            guard jumping == token else { return nil }
-            let target = root ?? eventID
-            if try await land(jump, holding: target, around: target, token: token) { return root }
-            if let root {
-                // Keep the jump target for the thread pane even if the main timeline could not locate the root yet.
-                jumping = nil
-                self.jump = jump
-                return root
-            }
-            throw MatrixServiceError.request("Couldn’t find that message.")
+            opened()
+            guard let rootID else { return nil }
+            let root = try await ThreadRootResolver.resolve(
+                roomID: id, rootID: rootID, candidates: messages.filter { !$0.isSystem },
+                load: { try await messagePreview(roomID: $0, eventID: $1) },
+                validate: { guard isJumping(token) else { throw CancellationError() } })
+            jump?.opensThread = true
+            return root
         } catch {
-            guard jumping == token else { return nil }
-            jumping = nil
-            errorMessage = Self.safeError(error)
+            guard isJumping(token) else { return nil }
+            errorMessage =
+                error is ThreadRootResolver.Failure ? "Couldn’t find that message." : Self.safeError(error)
             return nil
         }
     }
 
+    /// `jumpToMessage` in the conversation on screen, up to its thread's root's ID.
+    private func jumpInside(
+        _ id: String, to eventID: String, threadRootHint: String?, way: WayBack.Way, token: UUID
+    ) async throws -> String? {
+        if threadRootHint == nil,
+            try await land(MessageJump(roomID: id, eventID: eventID, way: way), holding: eventID, token: token)
+        {
+            return nil
+        }
+        let root =
+            (try? await requireRoom(id).loadOrFetchEvent(eventId: eventID))?.threadRootEventId() ?? threadRootHint
+        var jump = MessageJump(roomID: id, eventID: eventID, threadRootID: root, way: way)
+        if let root, try await land(jump, holding: root, token: token) { return root }
+        let target = root ?? eventID
+        if try await land(jump, holding: target, around: target, token: token) { return root }
+        guard let root else { throw MatrixServiceError.request("Couldn’t find that message.") }
+        // Only the thread has somewhere to go; the conversation stays, its ways back with it.
+        jump.landed = [nil]
+        arrive(jump)
+        return root
+    }
+
+    /// The panes go to `jump`, which carries on the ways back; they change once the conversation lands on it.
+    private func arrive(_ jump: MessageJump) {
+        var jump = jump
+        jump.back = self.jump?.back ?? []
+        self.jump = jump
+    }
+
+    /// The conversation's pane shows these messages, which ends the ways back to them.
+    func showed(_ onScreen: Set<String>, newest: Bool, since jump: UUID) {
+        guard let current = self.jump, current.id == jump else { return }
+        self.jump?.back = WayBack.showed(current.back, onScreen: onScreen, newest: newest)
+    }
+
     /// Swaps in a timeline of the conversation that holds `target`: the live one, still open or else built aside, or
-    /// one loaded around `eventID`. False when it doesn't hold it, or when a newer click dropped the jump.
+    /// one loaded around `eventID`. False when it doesn't hold it. A jump dropped by a newer click throws, so nothing
+    /// after it runs.
     private func land(_ jump: MessageJump, holding target: String, around eventID: String? = nil, token: UUID)
         async throws -> Bool
     {
-        guard jumping == token else { return false }
+        guard isJumping(token) else { throw CancellationError() }
         let id = jump.roomID
         func landed() {
-            jumping = nil
             dropPrepared()
-            self.jump = jump
+            arrive(jump)
         }
         if eventID == nil, showRecentRoom(id, containing: target) {
             landed()
@@ -2680,18 +2726,15 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         let room = try requireRoom(id)
         // An invitation on screen stays as it is.
-        guard room.membership() != .invited else {
-            jumping = nil
-            return true
-        }
+        guard room.membership() != .invited else { return true }
         let focus =
             eventID.map {
                 TimelineFocus.event(eventId: $0, numContextEvents: 30, threadMode: .automatic(hideThreadedEvents: true))
             } ?? .live(hideThreadedEvents: true)
         guard
             let (next, observer, listener) = try await openTimeline(
-                room, focus: focus, eventID: eventID, token: token, while: { self.jumping == token })
-        else { return false }
+                room, focus: focus, eventID: eventID, token: token, while: { self.isJumping(token) })
+        else { throw CancellationError() }
         guard Self.contains(observer.snapshot.items, target) else {
             listener.cancel()
             return false
@@ -2714,11 +2757,12 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             errorMessage = "This message hasn’t been sent yet."
             return nil
         }
+        let navigation = jumping?.token
         if threadRootHint == nil, await openLive(id, holding: eventID) { return nil }
         let token = selection
         let root =
             (try? await requireRoom(id).loadOrFetchEvent(eventId: eventID))?.threadRootEventId() ?? threadRootHint
-        guard selection == token else { return nil }
+        guard selection == token, jumping?.token == navigation else { return nil }
         if root != nil, resuming {
             await setupRoom(id, focus: .live(hideThreadedEvents: true), eventID: nil)
             return nil
@@ -2739,23 +2783,31 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         return await setupRoom(id, focus: .live(hideThreadedEvents: true), eventID: nil, containing: eventID)
     }
 
-    /// Shows a conversation whose live timeline is still open, rows and all, in the frame of the click. False when
-    /// none is open, or when it does not hold `anchor`.
+    /// The reader went to the newest message: the ways back end, the conversation has no message left to go to, and a
+    /// jump still opening is dropped. Whether one was.
+    func leaveJump() -> Bool {
+        defer { jumping = nil }
+        jump?.landed.insert(nil)
+        jump?.back = []
+        return jumping != nil
+    }
+
     /// Clears any in-flight or remembered message jump on a plain conversation visit.
     func clearJump() {
         jump = nil
         jumping = nil
     }
 
+    /// Shows a conversation whose live timeline is still open, rows and all, in the frame of the click. False when
+    /// none is open, or when it does not hold `anchor`.
     func showRecentRoom(_ id: String, containing anchor: String? = nil) -> Bool {
         guard connectionStopTask == nil, client != nil, !isPreview else { return false }
         func holds(_ kept: KeptTimeline) -> Bool {
             anchor.map { Self.contains(kept.observer.snapshot.items, $0) } ?? true
         }
         if let live = liveTimeline, live.roomID == id, holds(live) {
-            // Already on screen; this drops any other conversation that was still opening, or jump being prepared.
+            // Already on screen; this drops any other conversation that was still opening.
             if anchor == nil { jump = nil }
-            jumping = nil
             selection = live.token
             let currentRoom = rooms.first(where: { $0.id == id })
             if currentRoom?.hasUnread == true || (currentRoom?.mentions ?? 0) > 0
@@ -2769,7 +2821,6 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         guard let kept = recentTimelines.entry(id), holds(kept) else { return false }
         if anchor == nil { jump = nil }
-        jumping = nil
         _ = recentTimelines.take(id)
         selection = kept.token
         showConversation(id, eventID: nil, token: kept.token)
@@ -3187,6 +3238,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         shownSelection = token
         openState = .opening
         failedOpen = nil
+        if selectedRoomID != id { seenMarks = [:] }
         if selectedRoomID != id || !messages.isEmpty { shownTimelineID = token }
         if let live = liveTimeline {
             live.revision = timelineRevision
@@ -4103,8 +4155,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
 
     /// The pane showing `thread`, or the conversation's for nil, landed on the jump, which has nowhere left to go there.
     func landed(_ jump: UUID, inThread thread: String?) {
-        guard self.jump?.id == jump else { return }
-        self.jump?.landed.insert(thread)
+        guard var landed = self.jump, landed.id == jump, landed.landed.insert(thread).inserted else { return }
+        if thread == nil { landed.back = WayBack.opened(landed.way, landed.back) }
+        self.jump = landed
     }
 
     private func actionMedia(_ target: MessageActionTarget) throws -> ShownMedia {

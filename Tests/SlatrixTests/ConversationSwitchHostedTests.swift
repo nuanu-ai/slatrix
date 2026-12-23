@@ -452,6 +452,262 @@ struct ConversationSwitchHostedTests {
         await jumping.value
     }
 
+    /// Conversation 0 with 120 messages, some quoting others by index, scrolled `up` from the newest.
+    private func quoting(_ quotes: [Int: String], up: CGFloat = 0) async throws -> Harness {
+        let harness = try Harness()
+        try #require(await harness.settled(on: 0))
+        let items = (0..<120).map { index in
+            FakeTimelineItem(
+                textEvent(
+                    "$q-\(index)", body: "Message \(index)", sender: "@bob:example.org",
+                    timestamp: 1_700_000_000_000 + UInt64(index) * 600_000,
+                    replyTo: quotes[index].map {
+                        ReplyDetails(
+                            id: $0,
+                            details: .ready(
+                                content: textEvent($0, body: "Quoted").content, sender: "@alice:example.org",
+                                senderProfile: .unavailable, timestamp: 1_000,
+                                eventOrTransactionId: .eventId(eventId: $0)))
+                    }))
+        }
+        try #require(harness.rooms[0].timelines.all.first).emit([.reset(values: items)])
+        try #require(await eventually { harness.sample().rows["$q-119"] != nil })
+        // As in the active window.
+        harness.matrix.readsConversation = true
+        await harness.idle()
+        scroll(harness, by: -up)
+        return harness
+    }
+
+    private func scroll(_ harness: Harness, by way: CGFloat) {
+        guard let scroll = Harness.views(in: harness.hosting).compactMap({ $0 as? TimelineScrollView }).first else {
+            return
+        }
+        let clip = scroll.contentView
+        clip.setBoundsOrigin(clip.constrainBoundsRect(clip.bounds.offsetBy(dx: 0, dy: way)).origin)
+        scroll.reflectScrolledClipView(clip)
+        harness.hosting.layoutSubtreeIfNeeded()
+    }
+
+    private func press(_ title: String, in view: NSView) throws {
+        let button = try #require(accessible(title, in: view).first { $0.accessibilityRole?() == .button })
+        try #require(button.accessibilityPerformPress?() == true)
+    }
+
+    /// Clicks the quote in the message `id`.
+    private func follow(_ id: String, _ harness: Harness) throws {
+        let cell = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first {
+                guard case .message(let entry) = $0.entry?.kind else { return false }
+                return $0.window != nil && entry.message.eventID == id
+            })
+        try press("Quoted", in: cell)
+    }
+
+    private func leadsBack(_ harness: Harness) -> Bool {
+        !accessible("Back to reply", in: harness.hosting).isEmpty
+    }
+
+    /// The ways back change with the landing, which the service hears a turn after the row shows.
+    private func landed(_ harness: Harness) -> Bool { harness.matrix.jump?.landed.contains(nil) == true }
+
+    // capability: conversation.back-from-quote
+    @Test(
+        "After following a quote, Back to reply returns the reply to where it was on screen",
+        arguments: ["$q-40", "$far-20"])
+    func backToReply(quoted: String) async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await quoting([110: quoted], up: 150)
+        defer { harness.close() }
+        // What the open timeline lacks opens in one around it.
+        harness.rooms[0].focusedItems = (0..<40).map {
+            FakeTimelineItem(textEvent("$far-\($0)", body: "Far \($0)", timestamp: UInt64($0) * 600_000))
+        }
+        try #require(harness.rooms[0].timelines.all.first).emit([
+            .append(values: (120..<122).map { FakeTimelineItem(textEvent("$q-\($0)", body: "Message \($0)")) })
+        ])
+        let counts = { !accessible("2 new messages", in: harness.hosting).isEmpty }
+        #expect(await eventually { counts() })
+        let place = try #require(harness.sample().rows["$q-110"])
+        #expect(!leadsBack(harness))
+        try follow("$q-110", harness)
+        #expect(await eventually { harness.sample().rows[quoted] != nil && leadsBack(harness) })
+        #expect(harness.sample().rows["$q-110"] == nil)
+        // Reading on around it keeps the way back.
+        scroll(harness, by: -300)
+        #expect(leadsBack(harness))
+        try press("Back to reply", in: harness.hosting)
+        #expect(await eventually { harness.sample().rows["$q-110"] != nil && !leadsBack(harness) })
+        #expect(abs(try #require(harness.sample().rows["$q-110"]) - place) < 0.5)
+        #expect(await eventually { counts() })
+    }
+
+    // capability: conversation.back-from-quote
+    @Test("A quote of a message on the same screen offers no way back, not even for a moment")
+    func quoteOnScreen() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await quoting([112: "$q-109"], up: 150)
+        defer { harness.close() }
+        try #require(harness.sample().rows["$q-109"] != nil)
+        try follow("$q-112", harness)
+        var offered = false
+        #expect(
+            await eventually {
+                offered = offered || leadsBack(harness)
+                return harness.matrix.jump?.landed.contains(nil) == true && harness.matrix.jump?.back.isEmpty == true
+            })
+        #expect(!offered)
+    }
+
+    // capability: conversation.back-from-quote
+    @Test("Quotes followed one after another lead back one at a time, and the newest message ends it")
+    func quotesLeadBackInTurn() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await quoting([110: "$q-60", 60: "$q-10"])
+        defer { harness.close() }
+        try follow("$q-110", harness)
+        try #require(await eventually { harness.sample().rows["$q-60"] != nil && leadsBack(harness) })
+        try follow("$q-60", harness)
+        try #require(await eventually { harness.sample().rows["$q-10"] != nil && landed(harness) })
+        try press("Back to reply", in: harness.hosting)
+        #expect(await eventually { harness.sample().rows["$q-60"] != nil && landed(harness) })
+        #expect(leadsBack(harness))
+        try press("Back to reply", in: harness.hosting)
+        #expect(await eventually { harness.sample().rows["$q-110"] != nil && !leadsBack(harness) })
+        try follow("$q-110", harness)
+        try #require(await eventually { harness.sample().rows["$q-60"] != nil && leadsBack(harness) })
+        scroll(harness, by: 100_000)
+        #expect(await eventually { !leadsBack(harness) })
+        scroll(harness, by: -100_000)
+        #expect(await eventually { harness.sample().rows["$q-119"] == nil } && !leadsBack(harness))
+    }
+
+    // capability: conversation.back-from-quote
+    @Test("A reply back on screen where the reader can't see it keeps the way back until they can")
+    func unseenReplyKeepsWayBack() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await quoting([110: "$q-40"], up: 150)
+        defer { harness.close() }
+        try follow("$q-110", harness)
+        try #require(await eventually { harness.sample().rows["$q-40"] != nil && leadsBack(harness) })
+        harness.matrix.readsConversation = false
+        await harness.idle()
+        scroll(harness, by: 100_000)
+        try #require(harness.sample().rows["$q-110"] != nil)
+        await harness.idle()
+        #expect(leadsBack(harness))
+        harness.matrix.readsConversation = true
+        #expect(await eventually { !leadsBack(harness) })
+    }
+
+    // capability: conversation.new-below
+    @Test("Jump to recent drops a quote still loading, and the conversation is at once open for a reply")
+    func recentDropsQuote() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await quoting([110: "$q-60", 60: "$far"])
+        defer { harness.close() }
+        let room = harness.rooms[0]
+        room.focusedItems = [FakeTimelineItem(textEvent("$far", body: "Far"))]
+        try follow("$q-110", harness)
+        try #require(await eventually { harness.sample().rows["$q-60"] != nil && leadsBack(harness) })
+        // The button comes once the reader scrolls.
+        scroll(harness, by: -20)
+        room.eventGate.arm()
+        defer { room.eventGate.release() }
+        try follow("$q-60", harness)
+        try #require(await eventually { room.eventGate.isWaiting })
+        try #require(await eventually { !accessible("Jump to recent", in: harness.hosting).isEmpty })
+        try press("Jump to recent", in: harness.hosting)
+        #expect(await eventually { harness.sample().rows["$q-119"] != nil && !leadsBack(harness) })
+        let cell = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first {
+                guard case .message(let entry) = $0.entry?.kind else { return false }
+                return $0.window != nil && entry.message.eventID == "$q-118"
+            })
+        let event = try #require(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let item = try #require(cell.menu(for: event)?.items.first { $0.identifier?.rawValue == "reply" })
+        _ = item.target?.perform(item.action, with: item)
+        #expect(await eventually { !accessible("Cancel reply", in: harness.hosting).isEmpty })
+        room.eventGate.release()
+        await harness.idle()
+        #expect(harness.sample().rows["$q-119"] != nil && harness.sample().rows["$far"] == nil)
+        #expect(!leadsBack(harness))
+    }
+
+    // capability: conversation.jump-to-message
+    @Test("A quote still loading as the reader leaves for another screen is dropped, and changes nothing once back")
+    func leavingDropsQuote() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await quoting([110: "$far"])
+        defer { harness.close() }
+        // The DMs screen goes back to the direct message on screen as it is.
+        harness.matrix.rooms[0].isDirect = true
+        let room = harness.rooms[0]
+        room.focusedItems = [FakeTimelineItem(textEvent("$far", body: "Far"))]
+        room.eventGate.arm()
+        defer { room.eventGate.release() }
+        try follow("$q-110", harness)
+        try #require(await eventually { room.eventGate.isWaiting })
+        func menu(_ action: String) {
+            NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": action])
+        }
+        menu("later")
+        try #require(await eventually { harness.sample().rows.isEmpty })
+        menu("dms")
+        try #require(await eventually { harness.sample().rows["$q-119"] != nil })
+        room.eventGate.release()
+        await harness.idle()
+        #expect(harness.sample().rows["$q-119"] != nil && harness.sample().rows["$far"] == nil)
+        #expect(harness.matrix.errorMessage == nil)
+    }
+
+    // capability: conversation.new-below
+    @Test("Nothing shown in a window that isn't active counts as seen until the conversation opens again")
+    func inactiveWindowSeesNothing() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try Harness()
+        defer { harness.close() }
+        try #require(await harness.settled(on: 0))
+        scroll(harness, by: -300)
+        let timeline = try #require(harness.rooms[0].timelines.all.first)
+        timeline.emit([
+            .append(
+                values: (40..<42).map {
+                    FakeTimelineItem(textEvent("$s0-\($0)", body: "Message \($0)", timestamp: 1_800_000_000_000))
+                })
+        ])
+        let count = { !accessible("2 new messages", in: harness.hosting).isEmpty }
+        #expect(await eventually { count() })
+        scroll(harness, by: 100_000)
+        try #require(await eventually { harness.sample().rows["$s0-41"] != nil && !count() })
+        scroll(harness, by: -40)
+        #expect(await eventually { count() })
+        // Opened again, what it opens with counts as seen, so the count isn't left over.
+        harness.rooms[1].buildGate.arm()
+        defer { harness.rooms[1].buildGate.release() }
+        let matrix = harness.matrix
+        harness.menu("next-conversation")
+        try #require(await eventually { matrix.selectedRoomID == harness.rooms[1].id() })
+        harness.menu("back")
+        try #require(
+            await eventually {
+                matrix.selectedRoomID == harness.rooms[0].id() && harness.sample().rows["$s0-41"] != nil
+            })
+        scroll(harness, by: -40)
+        await drainMainActor()
+        #expect(!count())
+    }
+
     /// Room `index` with a thread on its message `root` holding `$reply`.
     private func thread(_ harness: Harness, _ index: Int, root: String) {
         let room = harness.rooms[index]

@@ -127,8 +127,12 @@ enum TimelineScrollPolicy {
         return startsAtTop ? .top : .bottom
     }
 
-    /// Where a jump to `row` puts the viewport: nowhere when the reader already sees all of it.
-    static func landing(on row: RowFrame, in viewport: Viewport) -> Position? {
+    /// Where a jump to `row` puts the viewport: nowhere when the reader already sees all of it. The way back puts it at
+    /// `offset`, where the reader left it, unless none of it would show there now.
+    static func landing(on row: RowFrame, in viewport: Viewport, offset: CGFloat? = nil) -> Position? {
+        if let offset, offset < viewport.height, offset + row.height > 0 {
+            return .anchored(rowID: row.id, offset: offset)
+        }
         let shown = row.top >= viewport.top && row.top + row.height <= viewport.top + viewport.height
         return shown ? nil : .centered(rowID: row.id)
     }
@@ -150,6 +154,17 @@ enum TimelineScrollPolicy {
     /// reader asked to be.
     static func showsJumpToLatest(_ viewport: Viewport, live: Bool, scrolledByReader: Bool) -> Bool {
         !live || scrolledByReader && viewport.distanceFromBottom > viewport.height * 2
+    }
+
+    /// The last of `days`, the day dividers' rows in order, at or above `row`; nil above the first.
+    /// It runs with every frame of a scroll, so it halves the days rather than walk them.
+    static func day(at row: Int, in days: [Int]) -> Int? {
+        var known = 0..<days.count
+        while !known.isEmpty {
+            let middle = (known.lowerBound + known.upperBound) / 2
+            known = days[middle] <= row ? middle + 1..<known.upperBound : known.lowerBound..<middle
+        }
+        return known.lowerBound == 0 ? nil : known.lowerBound - 1
     }
 
     /// A timeline opened at an older message turns live once the reader is at its newest message with nothing newer to

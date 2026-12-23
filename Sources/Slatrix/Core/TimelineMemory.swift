@@ -8,7 +8,7 @@ import Foundation
         var threadRootID: String? = nil
     }
 
-    struct Anchor {
+    struct Anchor: Equatable {
         var eventID: String
         var offset: CGFloat
     }

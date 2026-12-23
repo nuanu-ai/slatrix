@@ -62,7 +62,7 @@ struct TimelineHostedTests {
                 matrix: service, room: room, thread: thread, threadRootID: threadRootID, savedIDs: [],
                 onThread: { _ in },
                 onReply: { _ in }, onEdit: { _ in }, onSave: { _ in }, canPinMessages: canPinMessages,
-                onTogglePin: onTogglePin, onReport: onReport,
+                onTogglePin: onTogglePin, onReport: onReport, onJumpToLatest: { _ = service.leaveJump() },
                 unreadAnchor: unreadAnchor, insets: TimelineHostedTests.insets
             )
             // As the app's room pane, a table per timeline the service opens.
@@ -2631,7 +2631,8 @@ struct TimelineHostedTests {
             client: harness.client, main: harness.timeline, thread: thread, rootID: root.eventID, sessionID: UUID(),
             selectionID: UUID(), threadID: UUID())
         harness.service.threadMessages = [root] + Self.messages(1..<60, prefix: "Reply")
-        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Reply-10", threadRootID: root.eventID)
+        harness.service.jump = MessageJump(
+            roomID: Self.room.id, eventID: "Reply-10", threadRootID: root.eventID, opensThread: true)
         var pane = harness.fixture(Self.room)
         pane.thread = true
         pane.threadRootID = root.eventID
@@ -2707,7 +2708,8 @@ struct TimelineHostedTests {
             client: harness.client, main: harness.timeline, thread: thread, rootID: root.eventID, sessionID: UUID(),
             selectionID: UUID(), threadID: UUID())
         harness.service.threadMessages = [root] + Self.messages(30..<60, prefix: "Reply")
-        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Reply-20", threadRootID: root.eventID)
+        harness.service.jump = MessageJump(
+            roomID: Self.room.id, eventID: "Reply-20", threadRootID: root.eventID, opensThread: true)
         var pane = harness.fixture(Self.room)
         pane.thread = true
         pane.threadRootID = root.eventID
@@ -3474,7 +3476,7 @@ extension TimelineHostedTests {
             rootView: TimelineTable(
                 entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
                 startsAtUnread: false, memoryKey: nil, canLoadOlder: false, canLoadNewer: false,
-                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _, _ in }))
+                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _ in }))
         window.contentView = hosting
         defer {
             window.contentView = nil
@@ -3524,7 +3526,7 @@ extension TimelineHostedTests {
                 entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
                 startsAtUnread: false, memoryKey: nil, canLoadOlder: false, canLoadNewer: false,
                 scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {},
-                onScroll: { _, _, top, _ in
+                onScroll: { _, top, _ in
                     if let top {
                         above = top
                         reports.append(top)
@@ -3572,7 +3574,7 @@ extension TimelineHostedTests {
                 entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
                 startsAtUnread: false, memoryKey: nil, pagesLanded: landed, canLoadOlder: canLoadOlder,
                 canLoadNewer: false, scroller: TimelineScroller(), onLoadOlder: { asked += 1 }, onLoadNewer: {},
-                onScroll: { _, _, _, _ in })
+                onScroll: { _, _, _ in })
         }
         let window = offscreenWindow(NSSize(width: 620, height: 400))
         // A failed page shows its error, so the table doesn't ask.
@@ -3596,6 +3598,500 @@ extension TimelineHostedTests {
 /// Budgets for the table at the scale of a busy room; see `PerformanceBudgetTests`.
 extension TimelineHostedTests {
     /// Lays out until `body` is on screen and returns how long that took.
+    // MARK: Reading place
+
+    /// The buttons over the composer, as VoiceOver names them.
+    private func buttons(_ harness: Harness) -> [String] {
+        ["Jump to recent", "new message", "Back to reply"].flatMap { accessible($0, in: harness.hosting) }
+            .filter { $0.accessibilityRole?() == .button }.compactMap { $0.accessibilityLabel?() }
+    }
+
+    /// Whether they become just these.
+    private func shows(_ harness: Harness, _ titles: String...) async -> Bool {
+        await eventually { buttons(harness) == titles }
+    }
+
+    private func press(_ title: String, _ harness: Harness) throws {
+        let button = try #require(accessible(title, in: harness.hosting).first { $0.accessibilityRole?() == .button })
+        try #require(button.accessibilityPerformPress?() == true)
+        harness.layout()
+    }
+
+    // capability: conversation.new-below
+    @Test("Scrolled up a little, the button counts what others write below, down again as it is read, and moves no row")
+    func countsNewBelow() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        let reading = try #require(harness.firstVisibleBody)
+        let top = try #require(harness.top(of: reading))
+        #expect(await shows(harness))
+        // Yours from another device, then someone else's.
+        let new = arriving(0..<6)
+        harness.service.messages = old + new.prefix(1)
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        #expect(
+            await eventually {
+                (0..<table.numberOfRows).suffix(3).contains { row in
+                    let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? TimelineCell
+                    guard case .message(let entry) = cell?.entry?.kind else { return false }
+                    return entry.message.eventID == "New-0"
+                }
+            })
+        await drainMainActor()
+        #expect(buttons(harness).isEmpty)
+        harness.service.messages = old + new.prefix(2)
+        #expect(await shows(harness, "1 new message"))
+        harness.service.messages = old + new
+        #expect(await shows(harness, "3 new messages"))
+        #expect(abs(try #require(harness.top(of: reading)) - top) < 0.5)
+        // Older history changes nothing below; a deleted message no longer counts.
+        harness.service.messages = Self.messages(0..<20, prefix: "Older") + old + new
+        #expect(await eventually { harness.rowCount > 60 } && buttons(harness) == ["3 new messages"])
+        #expect(abs(try #require(harness.top(of: reading)) - top) < 0.5)
+        var left = new
+        left[5].isRedacted = true
+        harness.service.messages = Self.messages(0..<20, prefix: "Older") + old + left
+        #expect(await shows(harness, "2 new messages"))
+        // Reading down to the first of them, then back up.
+        let row = try #require((0..<harness.rowCount).last { table.rect(ofRow: $0).maxY > 0 }) - 1
+        let up = harness.clip.bounds.minY
+        // The second, third, fourth, fifth and sixth message and the deleted one are the last six rows.
+        harness.scroll(
+            toTop: table.rect(ofRow: row - 3).minY + 1 + Self.insets.bottom - harness.clip.bounds.height)
+        #expect(await shows(harness, "1 new message"))
+        harness.scroll(toTop: up)
+        #expect(await shows(harness, "1 new message"))
+        try press("1 new message", harness)
+        #expect(await shows(harness))
+        #expect(abs(harness.distanceFromBottom) < 1)
+    }
+
+    // capability: conversation.new-below
+    @Test("A conversation opened at its New line counts what is left below the screen")
+    func countsBelowTheNewLine() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let room = FakeOpenRoom(
+            Self.room.id,
+            cached: (0..<60).map { index in
+                FakeTimelineItem(
+                    textEvent(
+                        "$m-\(index)", body: "Early \(index)",
+                        sender: index % 3 == 0 ? Self.user : "@other:example.org"))
+            })
+        let harness = Harness(opening: room)
+        defer { harness.close() }
+        var fixture = harness.fixture(Self.room)
+        fixture.unreadAnchor = "$m-19"
+        harness.hosting.rootView = fixture
+        await harness.service.resumeRoom(Self.room.id, at: "$m-19")
+        await settle(harness) { harness.top(of: "Early 20") != nil }
+        let last = try #require(
+            (20..<60).last { index in
+                harness.rowFrame(showing: "$m-\(index)").map { $0.minY < harness.clip.bounds.maxY - Self.insets.bottom }
+                    == true
+            })
+        try #require(last < 50)
+        let left = (last + 1..<60).filter { $0 % 3 != 0 }.count
+        #expect(await shows(harness, "\(left) new messages"))
+    }
+
+    // capability: conversation.new-below
+    @Test("Around an older message there is no count")
+    func noCountAroundOlder() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.messages = old + arriving(0..<2)
+        #expect(await shows(harness, "1 new message"))
+        var fixture = harness.fixture(Self.room)
+        fixture.timeline = 1
+        harness.service.focusedEventID = "Message-5"
+        harness.hosting.rootView = fixture
+        #expect(await shows(harness, "Jump to recent"))
+    }
+
+    // capability: conversation.new-below
+    @Test("What scrolls by unseen, in a window behind another, still counts until the reader is back at it")
+    func unseenStillCounts() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.readsConversation = false
+        harness.service.messages = old + arriving(0..<6)
+        #expect(await shows(harness, "3 new messages"))
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.distanceFromBottom - 40)
+        #expect(harness.cell(showing: "New-5") != nil)
+        await drainMainActor()
+        #expect(buttons(harness) == ["3 new messages"])
+        harness.service.readsConversation = true
+        #expect(await shows(harness))
+    }
+
+    // capability: conversation.new-below
+    @Test("A thread counts the replies below too")
+    func threadCountsReplies() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = Harness()
+        defer { harness.close() }
+        harness.service.threadMessages = old
+        var fixture = harness.fixture(Self.room)
+        fixture.thread = true
+        fixture.threadRootID = old[0].eventID
+        harness.hosting.rootView = fixture
+        await settle(harness) { harness.rowCount > 40 }
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.distanceFromBottom)
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.threadMessages = old + arriving(0..<2)
+        #expect(await shows(harness, "1 new message"))
+    }
+
+    // capability: conversation.new-below
+    @Test("A flick down past unread messages counts them down, and says what is on screen only once it slows")
+    func flickCountsDown() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.messages = old + arriving(0..<80)
+        try #require(await shows(harness, "40 new messages"))
+        NotificationCenter.default.post(
+            name: NSScrollView.willStartLiveScrollNotification, object: harness.scrollView)
+        defer {
+            NotificationCenter.default.post(
+                name: NSScrollView.didEndLiveScrollNotification, object: harness.scrollView)
+        }
+        harness.reports = []
+        for _ in 0..<20 { harness.scroll(toTop: harness.clip.bounds.minY + 60) }
+        let newest = try #require(
+            (0..<80).last { index in
+                harness.rowFrame(showing: "New-\(index)").map {
+                    $0.minY < harness.clip.bounds.maxY - Self.insets.bottom
+                } == true
+            })
+        let left = (newest + 1..<80).count { $0 % 2 != 0 }
+        try #require(left > 0 && left < 35)
+        #expect(await shows(harness, "\(left) new messages"))
+        #expect(await eventually { harness.reports.last?.newestInView == "New-\(newest)" })
+        #expect(Set(harness.reports.map(\.newestInView)) == ["New-\(newest)"])
+    }
+
+    // capability: conversation.new-below
+    @Test("History replaced by one that ends in a channel notice counts again once the reader has been at its end")
+    func countsPastNotice() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await conversation()
+        defer { harness.close() }
+        var notice = ChatMessage(
+            id: "$notice", roomID: Self.room.id, senderID: "@other:example.org", senderName: "Other",
+            body: "Other joined", timestamp: watched, kind: ChatMessage.systemKind)
+        notice.systemEvent = RoomSystemEvent(
+            kind: .joined, actorID: "@other:example.org", actorName: "Other", targetID: "@other:example.org",
+            targetName: "Other")
+        let replaced = Self.messages(0..<40, prefix: "Again") + [notice]
+        harness.service.messages = replaced
+        try #require(await eventually { harness.cell(showing: "Again-39") != nil })
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.distanceFromBottom)
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.messages = replaced + arriving(0..<2)
+        #expect(await shows(harness, "1 new message"))
+    }
+
+    // capability: conversation.new-below
+    @Test("Inside a long message still sending, what is above the screen isn't seen; at its end everything is")
+    func unsentSaysNothingOfAbove() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.readsConversation = false
+        var unsent = arriving(2..<3)
+        unsent[0].sendState = "failed"
+        unsent[0].body = String(repeating: "Line\n", count: 100)
+        harness.service.messages = old + arriving(0..<2) + unsent
+        // Your own message has brought the conversation to it.
+        try #require(await eventually { harness.cell(showing: "New-2") != nil })
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.distanceFromBottom - 100)
+        #expect(await shows(harness, "1 new message"))
+        try #require(harness.cell(showing: "New-2") != nil && harness.cell(showing: "New-1") == nil)
+        harness.service.readsConversation = true
+        harness.hosting.layoutSubtreeIfNeeded()
+        await drainMainActor()
+        harness.scroll(toTop: harness.clip.bounds.minY - 20)
+        await drainMainActor()
+        #expect(buttons(harness) == ["1 new message"])
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.distanceFromBottom)
+        harness.scroll(toTop: harness.clip.bounds.minY - 100)
+        #expect(await shows(harness))
+    }
+
+    // capability: conversation.new-below
+    @Test("The newest message chosen, a message still to come from history no longer takes the screen")
+    func recentDropsFocus() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<80)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 2_000)
+        #expect(await shows(harness, "Jump to recent"))
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Older-0")
+        await settle(harness) { harness.cell(showing: "Message-79") == nil }
+        try press("Jump to recent", harness)
+        harness.service.messages = Self.messages(0..<20, prefix: "Older") + old
+        #expect(await eventually { harness.rowCount > 100 })
+        #expect(abs(harness.distanceFromBottom) < 1)
+    }
+
+    /// Eight messages a day.
+    private static func daily(_ count: Int) -> [ChatMessage] {
+        zip(0..., messages(0..<count)).map { index, message in
+            var message = message
+            message.timestamp = Date(
+                timeIntervalSince1970: 1_761_220_000 + Double(index / 8) * 86_400 + Double(index % 8))
+            return message
+        }
+    }
+
+    /// The day floating under the header, with its row's frame in the table.
+    private func floatingDay(_ harness: Harness) -> (label: String?, frame: NSRect, view: TimelineFloatingDayView)? {
+        harness.layout()
+        return Harness.views(in: harness.hosting).compactMap { $0 as? TimelineFloatingDayView }
+            .first { !$0.isHidden }.map {
+                ($0.rootView?.label, $0.convert($0.bounds, to: harness.scrollView?.documentView), $0)
+            }
+    }
+
+    /// The day dividers' rows, with the label of each.
+    private func dividers(_ harness: Harness) throws -> [(label: String, frame: NSRect)] {
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        return (0..<table.numberOfRows).compactMap { row in
+            guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? TimelineCell,
+                case .day(let label) = cell.entry?.kind
+            else { return nil }
+            return (label, table.rect(ofRow: row))
+        }
+    }
+
+    /// What the pane draws in `rect`, in the table's coordinates.
+    private func drawing(_ rect: NSRect, in harness: Harness) throws -> Data {
+        harness.layout()
+        let local = harness.hosting.convert(rect, from: harness.scrollView?.documentView)
+        let image = try #require(harness.hosting.bitmapImageRepForCachingDisplay(in: local))
+        harness.hosting.cacheDisplay(in: local, to: image)
+        return Data(bytes: try #require(image.bitmapData), count: image.bytesPerPlane)
+    }
+
+    // capability: conversation.floating-date
+    @Test("The day at the top floats under the header, from its divider's place until the next divider pushes it up")
+    func dayFloats() async throws {
+        let harness = try await conversation(Self.daily(64))
+        defer { harness.close() }
+        let days = try dividers(harness)
+        #expect(days.count == 8)
+        // From a divider further down to one a screen above it, a few points at a time.
+        var last: (label: String, bottom: CGFloat)?
+        var labels = Set<String>()
+        for step in 0..<200 {
+            let clip = days[5].frame.minY - Self.insets.top - 60 - CGFloat(step) * 3
+            harness.scroll(toTop: clip)
+            let header = clip + Self.insets.top
+            let float = try #require(floatingDay(harness))
+            let label = try #require(float.label)
+            labels.insert(label)
+            // The day is that of the row at the top, and it keeps clear of the next divider's row.
+            let index = try #require(days.firstIndex { $0.label == label })
+            #expect(days[index].frame.minY <= header && float.frame.minY >= days[index].frame.minY)
+            #expect(float.frame.maxY <= days[index + 1].frame.minY && days[index + 1].frame.maxY > header)
+            #expect(float.frame.maxY - header <= 26)
+            // It never jumps: it stays, or moves with the rows.
+            let bottom = float.frame.maxY - header
+            if let last, last.label == label { #expect(abs(last.bottom - bottom) <= 3) }
+            last = (label, bottom)
+        }
+        #expect(labels.count >= 2)
+        // At the conversation's start its first divider is there itself.
+        harness.scroll(toTop: -Self.insets.top)
+        #expect(floatingDay(harness) == nil)
+    }
+
+    // capability: conversation.floating-date
+    @Test("A divider's pill becomes the floating one in place: drawn the same, with no second pill as its row goes on")
+    func dayTakesOverInPlace() async throws {
+        let harness = try await conversation(Self.daily(64))
+        defer { harness.close() }
+        let day = try dividers(harness)[5]
+        // The pill, without what shows through around its round ends.
+        let pill = NSRect(x: day.frame.midX - 40, y: day.frame.minY + 20, width: 80, height: 14)
+        harness.scroll(toTop: day.frame.minY - Self.insets.top - 40)
+        let resting = try drawing(pill, in: harness)
+        #expect(floatingDay(harness)?.label != day.label)
+        harness.scroll(toTop: day.frame.minY - Self.insets.top + 10)
+        #expect(floatingDay(harness)?.label == day.label && floatingDay(harness)?.frame == day.frame)
+        #expect(try drawing(pill, in: harness) == resting)
+        // The strip between the header and the pill stays empty as the divider passes under it.
+        let strip = pill.offsetBy(dx: 0, dy: -9).insetBy(dx: 0, dy: 4)
+        let empty = try drawing(strip, in: harness)
+        harness.scroll(toTop: day.frame.minY - Self.insets.top + 19)
+        #expect(try drawing(strip.offsetBy(dx: 0, dy: 9), in: harness) == empty)
+        #expect(try drawing(pill.offsetBy(dx: 0, dy: 9), in: harness) == resting)
+    }
+
+    // capability: conversation.floating-date
+    @Test("A conversation opened at its New line has the day centred on the line")
+    func dayOnNewLine() async throws {
+        let messages = Self.daily(64)
+        let harness = Harness(messages: messages)
+        defer { harness.close() }
+        var fixture = harness.fixture(Self.room)
+        fixture.unreadAnchor = messages[35].eventID
+        fixture.timeline = 1
+        harness.hosting.rootView = fixture
+        await settle(harness) { harness.top(of: messages[35].body) != nil }
+        let line = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first { $0.entry?.id == "unread" })
+        let pill = try #require(floatingDay(harness)).frame.maxY - 9
+        #expect(abs(line.convert(line.bounds, to: harness.scrollView?.documentView).midY - pill) < 0.5)
+    }
+
+    // capability: conversation.floating-date
+    @Test("A long date shows whole in a narrow thread")
+    func longDateFits() throws {
+        func pill(width: CGFloat) throws -> Data {
+            let view = NSHostingView(
+                rootView: TimelineFloatingDay(
+                    label: "Wednesday, 15 November 2023", isThread: true, metrics: Metrics(), displayScale: 1,
+                    appearance: AppearanceStore()))
+            view.frame = NSRect(x: 0, y: 0, width: width, height: 36)
+            view.layoutSubtreeIfNeeded()
+            let middle = NSRect(x: width / 2 - 110, y: 0, width: 220, height: 36)
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: middle))
+            view.cacheDisplay(in: middle, to: image)
+            return Data(bytes: try #require(image.bitmapData), count: image.bytesPerPlane)
+        }
+        #expect(try pill(width: 300) == pill(width: 900))
+    }
+
+    // capability: conversation.floating-date
+    @Test("VoiceOver finds the floating day once, as its divider's heading")
+    func dayIsReadOnce() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await conversation(Self.daily(64))
+        defer { harness.close() }
+        let day = try dividers(harness)[5]
+        harness.scroll(toTop: day.frame.minY - Self.insets.top + 14)
+        try #require(floatingDay(harness)?.label == day.label)
+        // Its row says it, with the pill gone from it; the pill over the rows doesn't.
+        let row = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first {
+                $0.window != nil && $0.entry?.kind == .day(day.label)
+            })
+        let found = accessible(day.label, in: row)
+        #expect(found.count == 1 && found.first?.accessibilityRole?() == .init(rawValue: "AXHeading"))
+        let scrollView = try #require(harness.scrollView)
+        #expect(accessible(day.label, in: scrollView).isEmpty)
+    }
+
+    // capability: conversation.floating-date
+    @Test("A change that moves a divider to or from where its day floats has the pill go on from where it was drawn")
+    func dayFollowsChanges() async throws {
+        let old = Self.daily(64)
+        // The last divider ends up just under the header.
+        let harness = try await conversation(old, height: 700)
+        defer { harness.close() }
+        let day = try #require(try dividers(harness).last)
+        harness.window.setContentSize(
+            NSSize(width: 620, height: harness.clip.bounds.maxY - day.frame.minY + Self.insets.top + 20))
+        await settle(harness) { harness.still }
+        let table = try #require(harness.scrollView?.documentView)
+        func drawn(_ view: NSView) -> CGFloat? {
+            CATransaction.flush()
+            guard let layer = view.layer?.presentation(), let pane = harness.scrollView?.layer?.presentation() else {
+                return nil
+            }
+            return layer.convert(layer.bounds, to: pane).minY
+        }
+        try #require(floatingDay(harness)?.label != day.label)
+        func divider() throws -> TimelineCell {
+            try #require(
+                Harness.views(in: table).compactMap { $0 as? TimelineCell }.first {
+                    $0.window != nil && $0.entry?.kind == .day(day.label)
+                })
+        }
+        let before = try #require(drawn(divider()))
+        let float = try #require(Harness.views(in: harness.hosting).compactMap { $0 as? TimelineFloatingDayView }.first)
+        // What moves holds at its first frame.
+        float.layer?.speed = 0
+        harness.service.messages = old + arriving(1..<2)
+        #expect(await eventually { floatingDay(harness)?.label == day.label })
+        #expect(abs(try #require(drawn(float)) - before) < 1)
+        float.layer?.speed = 1
+        #expect(await eventually { drawn(float).map { abs($0 - float.frame.minY) < 0.5 } == true })
+        // A deletion that brings the divider back down has it go on from there.
+        try #require(await eventually { harness.still })
+        let floated = try #require(drawn(float))
+        harness.service.messages = old
+        try #require(await eventually { floatingDay(harness)?.label != day.label })
+        harness.hold(at: 0)
+        #expect(abs(try #require(drawn(divider())) - floated) < 1)
+    }
+
+    // capability: conversation.floating-date
+    @Test("A deletion that brings a day's divider back down never draws it over the day that floats from then on")
+    func daysNeverOverlap() async throws {
+        let old = Self.daily(64)
+        let harness = try await conversation(old, height: 700)
+        defer { harness.close() }
+        let day = try #require(try dividers(harness).last)
+        // The last divider rests well below the header.
+        harness.window.setContentSize(
+            NSSize(width: 620, height: harness.clip.bounds.maxY - day.frame.minY + Self.insets.top + 160))
+        await settle(harness) { harness.still }
+        harness.service.messages = old + arriving(1..<2) + arriving(3..<8)
+        try #require(await eventually { floatingDay(harness)?.label == day.label && harness.still })
+        let float = try #require(floatingDay(harness)?.view)
+        // The days' own drawing, not their rows' margins.
+        func drawn(_ view: NSView) throws -> CGRect {
+            CATransaction.flush()
+            let layer = try #require(view.layer?.presentation())
+            return layer.convert(layer.bounds, to: try #require(harness.scrollView?.layer?.presentation()))
+        }
+        harness.service.messages = old
+        try #require(await eventually { floatingDay(harness)?.label != day.label })
+        for time in [0, 0.03, 0.06, 0.1] {
+            harness.hold(at: time)
+            if let layer = float.layer {
+                let began = layer.animationKeys()?.compactMap { layer.animation(forKey: $0)?.beginTime }.max()
+                layer.speed = 0
+                layer.timeOffset = (began ?? CACurrentMediaTime()) + time
+            }
+            let divider = try #require(
+                Harness.views(in: harness.clip).compactMap { $0 as? TimelineCell }.first {
+                    $0.window != nil && $0.entry?.kind == .day(day.label)
+                })
+            let days = (float: try drawn(float), divider: try drawn(divider))
+            #expect(float.isHidden || days.float.maxY <= days.divider.minY + 1, "\(time): \(days)")
+        }
+    }
+
     private func timeUntilShown(_ body: String, in harness: Harness, after change: () -> Void) async -> Duration {
         let start = ContinuousClock.now
         change()
@@ -3886,7 +4382,7 @@ struct TimelineRowHeightTests {
                     TimelineEntry(id: "day", kind: .day("Today")),
                 ], context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
                 startsAtUnread: false, memoryKey: nil, canLoadOlder: false, canLoadNewer: false,
-                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _, _ in }))
+                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _ in }))
         scrollView.tile()
         let table = try #require(scrollView.documentView as? NSTableView)
         // Under the spacer and the welcome.
@@ -3911,7 +4407,7 @@ struct TimelineRowHeightTests {
                 entries: [TimelineEntry(id: "day", kind: .day("Today"))], context: context, live: true,
                 bottomAligned: true, focusedEventID: nil, jumpID: nil, startsAtUnread: false, memoryKey: nil,
                 canLoadOlder: false, canLoadNewer: false, scroller: TimelineScroller(), onLoadOlder: {},
-                onLoadNewer: {}, onScroll: { _, _, _, _ in }))
+                onLoadNewer: {}, onScroll: { _, _, _ in }))
         scrollView.tile()
         let table = try #require(scrollView.documentView as? NSTableView)
         let cell = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? TimelineCell)
@@ -3956,7 +4452,7 @@ struct TimelineRowHeightTests {
                 TimelineTable(
                     entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil,
                     jumpID: nil, startsAtUnread: false, memoryKey: key, canLoadOlder: false, canLoadNewer: false,
-                    scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _, _ in }))
+                    scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _ in }))
             scrollView.tile()
             let table = scrollView.documentView as! NSTableView
             return (coordinator, scrollView, table)
@@ -3980,7 +4476,7 @@ struct TimelineRowHeightTests {
                     return c
                 }(), live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil, startsAtUnread: false,
                 memoryKey: key, canLoadOlder: false, canLoadNewer: false, scroller: TimelineScroller(), onLoadOlder: {},
-                onLoadNewer: {}, onScroll: { _, _, _, _ in }))
+                onLoadNewer: {}, onScroll: { _, _, _ in }))
         // Only hold heights once row 1 has its real measured height.
         #expect(abs(table1.rect(ofRow: 1).height - measuredWelcome) < 1)
         first.holdHeights()
