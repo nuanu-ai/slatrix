@@ -903,7 +903,7 @@ struct TimelineTable: NSViewRepresentable {
 
     /// Ends the ways back to what is on screen again, once a jump that has them landed.
     private func followWaysBack(_ inView: [Int]) {
-        guard opened, pendingFocus == nil, let configuration, !configuration.context.isThread,
+        guard opened, pendingFocus == nil, let configuration, configuration.isRead, !configuration.context.isThread,
             let matrix = configuration.context.matrix, let jump = matrix.jump, !jump.back.isEmpty,
             jump.landed.contains(nil) || jump.id == landedJump
         else { return }

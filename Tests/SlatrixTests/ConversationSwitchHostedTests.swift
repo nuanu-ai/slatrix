@@ -582,6 +582,25 @@ struct ConversationSwitchHostedTests {
         #expect(await eventually { harness.sample().rows["$q-119"] == nil } && !leadsBack(harness))
     }
 
+    // capability: conversation.back-from-quote
+    @Test("A reply back on screen where the reader can't see it keeps the way back until they can")
+    func unseenReplyKeepsWayBack() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await quoting([110: "$q-40"], up: 150)
+        defer { harness.close() }
+        try follow("$q-110", harness)
+        try #require(await eventually { harness.sample().rows["$q-40"] != nil && leadsBack(harness) })
+        harness.matrix.readsConversation = false
+        await harness.idle()
+        scroll(harness, by: 100_000)
+        try #require(harness.sample().rows["$q-110"] != nil)
+        await harness.idle()
+        #expect(leadsBack(harness))
+        harness.matrix.readsConversation = true
+        #expect(await eventually { !leadsBack(harness) })
+    }
+
     // capability: conversation.new-below
     @Test("Jump to recent drops a quote still loading, and the conversation is at once open for a reply")
     func recentDropsQuote() async throws {
