@@ -96,4 +96,26 @@ enum TimelineLayout {
         }
         return rows
     }
+
+    /// The rows that show in one grid with the picture above them: spec/photo-groups.json.
+    static func photosJoining(_ rows: [Row], failed: (ChatMessage) -> Bool) -> Set<String> {
+        var joining = Set<String>()
+        var followsPicture = false
+        for row in rows {
+            guard case .message(let message, let grouped, _) = row.kind, message.standsInGrid, !failed(message) else {
+                followsPicture = false
+                continue
+            }
+            if followsPicture, grouped { joining.insert(row.id) }
+            followsPicture = true
+        }
+        return joining
+    }
+}
+
+extension ChatMessage {
+    /// Whether it is nothing but a picture, for the pictures sent with it to join.
+    fileprivate var standsInGrid: Bool {
+        kind == "m.image" && attachment != nil && !isRedacted && !showsMessageBody && replyToID == nil
+    }
 }
