@@ -56,6 +56,10 @@ struct TimelineMessageEntry: Hashable {
     var joined: [TimelineMessageEntry] = []
     /// Every message the row shows, from the oldest.
     var all: [TimelineMessageEntry] { [self] + joined }
+    /// Whether the row hides its pictures. One that joins those the reader hid is hidden with them.
+    var hidesMedia: Bool { mediaCollapsed || joined.contains(where: \.mediaCollapsed) }
+    /// Whether the row itself is outlined for a jump; in an open grid the picture is.
+    var marksRow: Bool { joined.isEmpty || hidesMedia ? all.contains(where: \.highlighted) : false }
 }
 
 /// Isolated pin-permission state read only by the active hover toolbar and menus, never by resting rows.
@@ -1022,7 +1026,7 @@ struct TimelineTable: NSViewRepresentable {
     private func grid(inRow row: Int) -> (layout: PhotoGridLayout, across: CGFloat, count: Int, top: CGFloat)? {
         guard case .message(let entry) = rows[row].kind, !entry.joined.isEmpty,
             let context = configuration?.context,
-            !(entry.mediaCollapsed && entry.joined.allSatisfy(\.mediaCollapsed))
+            !entry.hidesMedia
         else { return nil }
         let m = context.metrics
         let layout = PhotoGridLayout(m)
@@ -1111,15 +1115,18 @@ struct TimelineTable: NSViewRepresentable {
             visibleRows: visibleRows(excluding: excluded).prefix(standIns ? .max : 1).flatMap(frames(ofRow:)))
     }
 
-    /// A row, then a picture of each further line of its grid that is on screen, to stand in for it when earlier
-    /// pictures join the grid at its start.
+    /// What of a row holds the view still: the row, and a picture of each line of its grid that is on screen. The row
+    /// goes when its first line is past the top, as the lines under it move when the pane's width or the grid's start
+    /// changes.
     private func frames(ofRow row: Int) -> [Policy.RowFrame] {
         var ids = [rows[row].id]
         if case .message(let entry) = rows[row].kind, let grid = grid(inRow: row) {
             var top: CGFloat = 0
-            for place in seen(inRow: row) {
+            let seen = seen(inRow: row)
+            for place in seen {
                 let line = grid.layout.line(of: place, across: grid.across).top
                 guard line > top else { continue }
+                if place == seen.lowerBound { ids = [] }
                 top = line
                 ids.append(entry.joined[place - 1].message.id)
             }
@@ -1344,7 +1351,10 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     private func scroll(to position: Policy.Position) {
-        if case .anchored(let id, _, _) = position { measureAnchor(id) }
+        switch position {
+        case .anchored(let id, _, _), .centered(let id): measureAnchor(id)
+        case .top, .bottom: break
+        }
         table.tile()
         let viewport = viewport
         guard
@@ -1992,6 +2002,7 @@ struct TimelineTable: NSViewRepresentable {
     private func point(at photo: String) {
         pointedPhoto = photo
         placeToolbar()
+        if toolbar.isHidden, hoverWait == nil { wait(ToolbarCorridor.settle) { [weak self] in self?.showToolbar() } }
     }
 
     /// Has the row under a kept pointer say what it holds there.
@@ -2032,6 +2043,7 @@ struct TimelineTable: NSViewRepresentable {
         guard id != hoveredID else { return }
         let previous = hoveredID.flatMap { index[$0] }
         hoveredID = id
+        toolbarEntry = nil
         reactionFrames = [:]
         hideToolbar(fading: fading)
         if let previous { refresh(previous) }
@@ -2140,6 +2152,11 @@ struct TimelineTable: NSViewRepresentable {
         let m = context.metrics
         let reach = m(ToolbarCorridor.reach)
         let target = pointed(in: entry)
+        if let was = toolbarEntry?.message.id, was != target.message.id, target.message.id != pointedPhoto {
+            // The picture they were for left the grid; the one the pointer goes to next has them.
+            pointedPhoto = nil
+            return hideToolbar()
+        }
         var content = HoveredMessageToolbar(entry: target, context: context, reach: reach, aim: toolbar.aim)
         let width = CGFloat(content.toolbar?.columns ?? 0) * m(MessageToolbar.column)
         let compact = context.appearance?.density == .compact
@@ -2657,8 +2674,7 @@ struct TimelineRow: View, Equatable {
                 MessageRow(
                     message: message, grouped: row.grouped, followsAttachment: row.followsAttachment,
                     isThread: context.isThread,
-                    // In a grid the picture itself is outlined.
-                    own: own, highlighted: row.highlighted && row.joined.isEmpty,
+                    own: own, highlighted: row.marksRow,
                     isSaved: row.all.contains(where: \.saved),
                     isPinned: row.all.contains(where: \.pinned), hasUnreadReplies: row.unreadReplies,
                     sendFailure: row.sendFailure,

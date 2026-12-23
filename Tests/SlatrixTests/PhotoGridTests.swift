@@ -23,6 +23,25 @@ struct PhotoGridTests {
         var testDescription: String { name }
     }
 
+    // capability: message.photo-grid
+    @Test("A jump outlines the picture in an open grid, and the row of a hidden one")
+    func highlight() {
+        func entry(_ id: String, highlighted: Bool = false) -> TimelineMessageEntry {
+            TimelineMessageEntry(
+                message: ChatMessage(
+                    id: id, roomID: "!room:example.org", senderID: "@alice:example.org", senderName: "Alice",
+                    body: "photo.jpg", timestamp: Date(timeIntervalSince1970: 1_800_000_000)),
+                grouped: false, followsAttachment: false, time: "12:00", saved: false, pinned: false,
+                highlighted: highlighted, sendBusy: false, mediaCollapsed: false, unreadReplies: false)
+        }
+        var grid = entry("$a")
+        grid.joined = [entry("$b", highlighted: true)]
+        #expect(!grid.marksRow)
+        grid.mediaCollapsed = true
+        #expect(grid.marksRow)
+        #expect(entry("$a", highlighted: true).marksRow)
+    }
+
     struct Spec: Decodable { var cases: [Case] }
 
     // capability: message.photo-grid

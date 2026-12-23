@@ -9,7 +9,7 @@ struct PhotoGrid: View {
     @Environment(\.metrics) private var m
 
     var body: some View {
-        let collapsed = photos.allSatisfy(\.mediaCollapsed)
+        let collapsed = photos.contains(where: \.mediaCollapsed)
         VStack(alignment: .leading, spacing: m.sp4) {
             MediaDisclosure(name: "\(photos.count) images", collapsed: collapsed) {
                 let ids = photos.map(\.message.eventID)
