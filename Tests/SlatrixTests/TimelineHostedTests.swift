@@ -2631,7 +2631,8 @@ struct TimelineHostedTests {
             client: harness.client, main: harness.timeline, thread: thread, rootID: root.eventID, sessionID: UUID(),
             selectionID: UUID(), threadID: UUID())
         harness.service.threadMessages = [root] + Self.messages(1..<60, prefix: "Reply")
-        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Reply-10", threadRootID: root.eventID)
+        harness.service.jump = MessageJump(
+            roomID: Self.room.id, eventID: "Reply-10", threadRootID: root.eventID, opensThread: true)
         var pane = harness.fixture(Self.room)
         pane.thread = true
         pane.threadRootID = root.eventID
@@ -2707,7 +2708,8 @@ struct TimelineHostedTests {
             client: harness.client, main: harness.timeline, thread: thread, rootID: root.eventID, sessionID: UUID(),
             selectionID: UUID(), threadID: UUID())
         harness.service.threadMessages = [root] + Self.messages(30..<60, prefix: "Reply")
-        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Reply-20", threadRootID: root.eventID)
+        harness.service.jump = MessageJump(
+            roomID: Self.room.id, eventID: "Reply-20", threadRootID: root.eventID, opensThread: true)
         var pane = harness.fixture(Self.room)
         pane.thread = true
         pane.threadRootID = root.eventID
