@@ -157,7 +157,7 @@ enum AgentRoom {
             var (news, heard) = ([ChatMessage](), start)
             for event in events {
                 if event.sender != user, let message = messages([event], in: room).first {
-                    // A key often comes just after its message, and only then does the message tell its thread.
+                    // A key often comes just after its message.
                     let patience = 10 + message.timestamp.timeIntervalSinceNow
                     if message.isLocked, patience > 0, patience < 20 {
                         Task {
@@ -167,6 +167,8 @@ enum AgentRoom {
                         break
                     }
                     var isNews = root == nil || message.threadRootID == root
+                    // The timeline doesn't tell the thread of a message it can't read, but the event itself does.
+                    if !isNews, message.isLocked { isNews = (try? await threadRoot(event.id, in: room)) == root }
                     if isNews, mentionsOnly { isNews = await isAddressed(event, to: user, in: room) }
                     if isNews { news.append(message) }
                 }

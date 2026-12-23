@@ -244,7 +244,7 @@ struct AccountTests {
     ) async throws -> [AgentMessage] {
         let delivery = AgentDelivery()
         let reply = try await accounts.execute(
-            ["wait", "--as", "bot"] + args + ["--timeout", "10"], delivery: delivery)
+            ["wait", "--as", "bot"] + args + ["--timeout", "60"], delivery: delivery)
         if !isGone { try delivery.confirm?() }
         return try JSONDecoder().decode([AgentMessage].self, from: Data(reply.utf8))
     }

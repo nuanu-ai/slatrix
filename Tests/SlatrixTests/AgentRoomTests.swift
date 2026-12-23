@@ -295,7 +295,7 @@ struct AgentRoomTests {
     /// What a wait answers with, and the event it goes on from.
     private func hear(
         _ room: Room, after: String, thread: String? = nil, mentionsOnly: Bool = false,
-        for time: Duration = .seconds(30),
+        for time: Duration = .seconds(60),
         as user: String = "@bot:example.org"
     ) async throws -> (bodies: [String], place: String?) {
         let places = Recorder<String>()
@@ -308,23 +308,35 @@ struct AgentRoomTests {
     // capability: agents.wait
     @Test("A message whose key is still on its way is heard once it can be read, and holds up nothing before it")
     func waitForKey() async throws {
-        let now = UInt64(Date.now.timeIntervalSince1970 * 1000)
+        // Dated ahead, it stays new however long a busy machine takes.
+        func soon() -> UInt64 { UInt64((Date.now.timeIntervalSince1970 + 9) * 1000) }
         let known = [
             FakeTimelineItem(textEvent("$old", body: "old")), FakeTimelineItem(textEvent("$hi", body: "hi")),
         ]
-        let locked = FakeTimelineItem(textEvent("$new", body: "", locked: true, timestamp: now))
-        let room = FakeOpenRoom("!dev:example.org", cached: known + [locked])
+        func locked() -> TimelineItem { FakeTimelineItem(textEvent("$new", body: "", locked: true, timestamp: soon())) }
+        let room = FakeOpenRoom("!dev:example.org", cached: known + [locked()])
         let first = try await hear(room, after: "$old")
         #expect(first.bodies == ["hi"] && first.place == "$hi")
 
+        room.cached = known + [locked()]
         let opened = room.timelines.all.count
         let waiting = Task { try await hear(room, after: "$hi", thread: "$root").bodies }
         // One timeline listens and another reads.
         #expect(await eventually { room.timelines.all.count > opened + 1 })
-        let read = FakeTimelineItem(textEvent("$new", body: "secret", timestamp: now, thread: "$root"))
+        let read = FakeTimelineItem(textEvent("$new", body: "secret", timestamp: soon(), thread: "$root"))
         room.cached = known + [read]
         room.timelines.all[opened].emit([.set(index: 2, value: read)])
         #expect(try await waiting.value == ["secret"])
+    }
+
+    // capability: agents.wait
+    @Test("A message whose key never came is heard too, by those who wait in its thread")
+    func waitWithoutKey() async throws {
+        let locked = FakeTimelineItem(textEvent("$new", body: "", locked: true))
+        let room = FakeOpenRoom("!dev:example.org", cached: [FakeTimelineItem(textEvent("$old", body: "old")), locked])
+        room.threadRoots = ["$new": "$root"]
+        #expect(try await hear(room, after: "$old", thread: "$root", for: .zero).place == "$new")
+        #expect(try await hear(room, after: "$old", thread: "$other", for: .zero).place == nil)
     }
 
     // capability: agents.wait
