@@ -1109,7 +1109,7 @@ struct TimelineHostedTests {
         var root = Self.messages(0..<1, prefix: "Root")[0]
         root.id = root.eventID
         let replies = Self.messages(1..<7, prefix: "Reply")
-        let harness = Harness(width: 400, height: 580)
+        let harness = Harness(width: 400, height: 620)
         defer { harness.close() }
         let thread = threadPane(harness, root: root, replies: replies) { true }
         defer { thread.gate.release() }
@@ -1279,9 +1279,9 @@ struct TimelineHostedTests {
         root.id = root.eventID
         let harness = Harness(width: 400, height: 600)
         defer { harness.close() }
-        let thread = threadPane(harness, root: root, replies: Self.messages(1..<33, prefix: "Reply")) { false }
+        let thread = threadPane(harness, root: root, replies: Self.messages(1..<31, prefix: "Reply")) { false }
         defer { thread.gate.release() }
-        await settle(harness) { harness.top(of: "Reply 32") != nil }
+        await settle(harness) { harness.top(of: "Reply 30") != nil }
         // The replies alone sit within the three screens history loads ahead; with the root above them they don't.
         let table = try #require(harness.scrollView?.documentView as? NSTableView)
         let screen = 600 - Self.insets.top - Self.insets.bottom
@@ -1537,7 +1537,7 @@ struct TimelineHostedTests {
         try #require(
             await eventually {
                 harness.layout()
-                return harness.rowFrame(showing: first.eventID).map { $0.height != original.height } ?? false
+                return harness.rowFrame(showing: first.eventID).map { $0.minY != original.minY } ?? false
             })
         for (body, top) in zip(reading, before) {
             let after = try #require(harness.top(of: body))
@@ -2310,7 +2310,7 @@ struct TimelineHostedTests {
         let harness = try await conversation()
         defer { harness.close() }
         harness.service.messages += arriving(0..<7)
-        harness.hold(at: 0.1)
+        harness.hold(at: Motion.travelDuration * 0.7)
         try #require(!harness.still)
         harness.service.messages += arriving(7..<14)
         #expect(!harness.still)
@@ -2997,6 +2997,98 @@ extension TimelineHostedTests {
         #expect(report.newestInView == "$m1" && report.laidOut == "$m1")
     }
 
+    @Test(
+        "A message's band and buttons fade as the pointer leaves; when the rows move instead, the buttons go at once",
+        .enabled(if: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
+    func hoverFades() async throws {
+        let harness = Harness(messages: Self.actionable(0..<80), height: 560)
+        harness.window.orderFrontRegardless()
+        defer { harness.close() }
+        await settle(harness) { harness.top(of: "Message 79") != nil && harness.still }
+        let text = try hover(harness, "Message 79")
+        let line = text.convert(text.bounds, to: nil)
+        // Between the text and the buttons.
+        let band = NSRect(x: line.midX, y: line.midY, width: 4, height: 4)
+        let buttons = try frame(try await shownToolbar(harness))
+        /// How bright the band is, and how far the buttons stand out from it.
+        func look() -> [CGFloat] {
+            guard let image = composited([harness.window]) else { return [0, 0] }
+            let level = brightness(image, harness, in: band)
+            return [level, abs(brightness(image, harness, in: buttons) - level)]
+        }
+        func settled() async -> [CGFloat] {
+            var last = look()
+            var same = 0
+            _ = await eventually {
+                let now = look()
+                same = now == last ? same + 1 : 0
+                last = now
+                return same == 5
+            }
+            return last
+        }
+        harness.point(at: nil)
+        _ = await eventually { look()[1] < 0.002 }
+        let rest = await settled()
+        /// Which of the two were seen part of the way out.
+        func passed(_ leave: () throws -> Void) async throws -> [Bool] {
+            _ = try hover(harness, "Message 79")
+            _ = try await shownToolbar(harness)
+            _ = await eventually { look()[1] > rest[1] + 0.01 }
+            let lit = await settled()
+            try leave()
+            #expect(toolbar(harness) == nil, "Buttons on their way out take no clicks")
+            var part = [false, false]
+            _ = await eventually {
+                let now = look()
+                for i in part.indices {
+                    let left = (now[i] - rest[i]) / (lit[i] - rest[i])
+                    part[i] = part[i] || (0.15...0.9).contains(left)
+                }
+                return now == rest
+            }
+            return part
+        }
+        // A busy machine can miss every frame of one fade.
+        var seen = [false, false]
+        for _ in 0..<5 where seen != [true, true] {
+            seen = zip(seen, try await passed { harness.point(at: nil) }).map { $0 || $1 }
+        }
+        #expect(seen == [true, true])
+
+        for _ in 0..<3 {
+            let scrolled = try await passed {
+                NotificationCenter.default.post(
+                    name: NSScrollView.willStartLiveScrollNotification, object: harness.scrollView)
+            }
+            NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: harness.scrollView)
+            #expect(!scrolled[1], "Buttons left over rows that scroll")
+
+            let start = harness.clip.bounds.minY
+            let moved = try await passed {
+                _ = try hover(harness, "Message 78")
+                harness.scroll(toTop: start - 1)
+            }
+            harness.scroll(toTop: start)
+            #expect(!moved[1], "Buttons left over rows that move once the pointer is on another")
+        }
+    }
+
+    /// How bright `rect`, a frame in the window, is on average in `image` of it.
+    private func brightness(_ image: CGImage, _ harness: Harness, in rect: NSRect) -> CGFloat {
+        let scale = CGFloat(image.width) / harness.window.frame.width
+        let place = NSRect(
+            x: rect.minX * scale, y: (harness.hosting.bounds.height - rect.maxY) * scale, width: rect.width * scale,
+            height: rect.height * scale)
+        guard let part = image.cropping(to: place.integral) else { return 0 }
+        let bitmap = NSBitmapImageRep(cgImage: part)
+        var sum: CGFloat = 0
+        for x in 0..<bitmap.pixelsWide {
+            for y in 0..<bitmap.pixelsHigh { sum += bitmap.colorAt(x: x, y: y)?.brightnessComponent ?? 0 }
+        }
+        return (sum / CGFloat(bitmap.pixelsWide * bitmap.pixelsHigh) * 1000).rounded() / 1000
+    }
+
     @Test("Live scrolling clears hover immediately and suppresses toolbar churn until momentum ends")
     func liveScrollSuspendsHover() async throws {
         let harness = Harness(messages: Self.actionable(0..<80), height: 560)
@@ -3134,7 +3226,7 @@ extension TimelineHostedTests {
             #expect(row.insetBy(dx: 0, dy: -0.5).contains(bar), "\(bar) in \(row)")
         case .long, .code, .quote, .longSender:
             // Down to the first line, never over it.
-            let inset: CGFloat = line == .longSender ? 13 : 6
+            let inset: CGFloat = line == .longSender ? 16 : 8
             #expect(bar.maxY > row.maxY && bar.minY >= row.maxY - inset - 0.5, "\(bar) on \(row)")
         }
     }
@@ -4300,7 +4392,7 @@ struct MessageRowLayoutTests {
         #expect(height(pane: 700) > height(pane: 744))
     }
 
-    @Test("A sender's one-line message takes 54 pt with the gap above it, and each one under it 28")
+    @Test("A sender's one-line message takes 59 pt with the gap above it, and each one under it 30")
     func rhythm() {
         let appearance = AppearanceStore()
         let saved = appearance.density
@@ -4314,8 +4406,8 @@ struct MessageRowLayoutTests {
                 .environmentObject(appearance)
             return NSHostingController(rootView: row).sizeThatFits(in: CGSize(width: 744, height: 10_000)).height
         }
-        #expect(abs(height(grouped: false) - 54) <= 0.5, "\(height(grouped: false))")
-        #expect(abs(height(grouped: true) - 28) <= 0.5, "\(height(grouped: true))")
+        #expect(abs(height(grouped: false) - 59) <= 0.5, "\(height(grouped: false))")
+        #expect(abs(height(grouped: true) - 30) <= 0.5, "\(height(grouped: true))")
     }
 
     @Test("A day takes 36 pt in both densities")

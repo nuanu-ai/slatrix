@@ -181,32 +181,38 @@ enum Elevation {
 enum Motion {
     /// Whether the system Reduce Motion accessibility preference is active.
     static var isReduced: Bool { reduced }
-    /// Exponential ease-out curve for AppKit animations, matching SwiftUI's `Motion` tokens.
-    static var curve: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1) }
-    /// Overlays, popovers and modals fading in.
-    static var overlay: Animation? {
-        reduced ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: overlayDuration)
+    /// Eases out over enough frames to be seen: under half the way after two of them, for AppKit's animations as for
+    /// SwiftUI's.
+    static var curve: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.22, 0.61, 0.36, 1) }
+    private static func ease(_ duration: TimeInterval) -> Animation {
+        .timingCurve(0.22, 0.61, 0.36, 1, duration: duration)
     }
+    /// Overlays, popovers and modals fading in.
+    static var overlay: Animation? { reduced ? nil : ease(overlayDuration) }
     /// `overlay`'s length, for AppKit views; zero under Reduce Motion.
-    static var overlayDuration: TimeInterval { reduced ? 0 : 0.12 }
+    static var overlayDuration: TimeInterval { reduced ? 0 : 0.16 }
+    /// What the pointer lights up fades in as it comes and more slowly as it goes, so crossing a list never blinks.
+    static func hover(_ hovering: Bool) -> Animation? { reduced ? nil : ease(hovering ? 0.14 : hoverOutDuration) }
+    /// How long what the pointer left takes to fade, for AppKit views; zero under Reduce Motion.
+    static var hoverOutDuration: TimeInterval { reduced ? 0 : 0.24 }
     /// The timeline easing into the place it jumped to, and its rows into theirs; zero under Reduce Motion.
     static var travelDuration: TimeInterval { reduced ? 0 : arrivalDuration }
     /// A new message fading in, under Reduce Motion too.
-    static let arrivalDuration: TimeInterval = 0.15
+    static let arrivalDuration: TimeInterval = 0.22
     /// `arrivalDuration` for a part of a message.
-    static let arrival = Animation.timingCurve(0.16, 1, 0.3, 1, duration: arrivalDuration)
+    static let arrival = ease(arrivalDuration)
     /// Marks and edited text fading in over a message, under Reduce Motion too.
-    static let markDuration: TimeInterval = 0.12
+    static let markDuration: TimeInterval = 0.18
     /// Photos fading in over initials.
-    static var content: Animation? { reduced ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.12) }
+    static var content: Animation? { reduced ? nil : ease(0.18) }
     /// A picture that was waited on since `start`: a late one fades in, a quick one is simply there.
     static func arrival(since start: ContinuousClock.Instant) -> Animation? {
         LoadingPresentation.fadesIn(waited: .now - start) ? content : nil
     }
     /// A message jumped to losing its highlight, slowly enough to follow.
-    static var highlight: Animation? { reduced ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 1) }
+    static var highlight: Animation? { reduced ? nil : ease(1) }
     /// Side panes easing in beside the conversation.
-    static var pane: Animation? { reduced ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.15) }
+    static var pane: Animation? { reduced ? nil : ease(0.22) }
     private static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 }
 

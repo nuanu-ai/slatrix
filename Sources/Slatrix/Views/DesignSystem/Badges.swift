@@ -37,7 +37,9 @@ struct FilterChip: View {
         }
         .lineLimit(1).foregroundStyle(colors.textPrimary).padding(.horizontal, m.sp12).frame(height: m.controlSmall)
         .background(active ? colors.accentTint : colors.control, in: shape)
-        .overlay { if hovering { shape.fill(colors.hover) } }
+        .overlay {
+            shape.fill(colors.hover).opacity(hovering ? 1 : 0).animation(Motion.hover(hovering), value: hovering)
+        }
         .overlay(shape.strokeBorder(active ? colors.accentLine : colors.borderStrong, lineWidth: 0.5))
         .contentShape(shape)
         .onHover { hovering = $0 }

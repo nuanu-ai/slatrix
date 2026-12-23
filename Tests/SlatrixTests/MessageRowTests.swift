@@ -457,8 +457,8 @@ struct MessageRowTests {
             "Narrow panes must truncate the trailing timestamp rather than wrapping the reply count onto two lines")
     }
 
-    @Test("Hovered MessageRow paints full-bleed opaque rowHover so wallpaper behind it never bleeds through")
-    func hoveredMessageRowIsOpaqueFullBleed() throws {
+    @Test("A hovered message lights up inside the pane's edges, and what is behind it still shows")
+    func hoveredRowTint() throws {
         let savedMode = UserDefaults.standard.object(forKey: "appearance.mode")
         let savedTheme = UserDefaults.standard.object(forKey: "appearance.theme")
         defer {
@@ -491,20 +491,25 @@ struct MessageRowTests {
             let scale = CGFloat(rep.pixelsWide) / hosting.bounds.width
             return try #require(rep.colorAt(x: Int(x * scale), y: Int((height / 2) * scale))?.usingColorSpace(.sRGB))
         }
-        // Check far-left (x = 2 pt) and far-right (x = width - 2 pt) edges: hovered pixels must be identical over
-        // red and blue backdrops (proving full-bleed coverage and 100% opacity), while unhovered lets the backdrop show.
-        for x in [CGFloat(2), width - 2] {
-            let overRed = try sample(hovered: true, backdrop: .systemRed, x: x)
-            let overBlue = try sample(hovered: true, backdrop: .systemBlue, x: x)
-            #expect(
-                abs(overRed.redComponent - overBlue.redComponent) < 0.005
-                    && abs(overRed.greenComponent - overBlue.greenComponent) < 0.005
-                    && abs(overRed.blueComponent - overBlue.blueComponent) < 0.005,
-                "Backdrop bled through hovered row at x=\(x): red=\(overRed) blue=\(overBlue)")
+        func far(_ a: NSColor, _ b: NSColor) -> CGFloat {
+            max(
+                abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent),
+                abs(a.blueComponent - b.blueComponent))
         }
-        let restRed = try sample(hovered: false, backdrop: .systemRed, x: 2)
-        let restBlue = try sample(hovered: false, backdrop: .systemBlue, x: 2)
-        #expect(abs(restRed.redComponent - restBlue.redComponent) > 0.3)
+        let inside = width / 2
+        #expect(
+            far(
+                try sample(hovered: true, backdrop: .black, x: inside),
+                try sample(hovered: false, backdrop: .black, x: inside))
+                > 0.02)
+        #expect(
+            far(try sample(hovered: true, backdrop: .black, x: 2), try sample(hovered: false, backdrop: .black, x: 2))
+                < 0.005)
+        #expect(
+            far(
+                try sample(hovered: true, backdrop: .systemRed, x: inside),
+                try sample(hovered: true, backdrop: .systemBlue, x: inside))
+                > 0.3)
     }
 
     // capability: message.deleted

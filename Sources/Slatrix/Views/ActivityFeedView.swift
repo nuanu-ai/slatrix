@@ -224,6 +224,6 @@ struct FeedRowHover: ViewModifier {
     @ThemeColors private var colors
 
     func body(content: Content) -> some View {
-        content.background(hovering ? colors.rowHover : .clear).onHover { hovering = $0 }
+        content.hoverFill(hovering, colors.rowHover).onHover { hovering = $0 }
     }
 }

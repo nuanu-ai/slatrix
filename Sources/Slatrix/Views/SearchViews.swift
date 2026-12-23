@@ -607,7 +607,7 @@ struct MessageResultRow: View {
                 }
             }
             .padding(.horizontal, m.sp20).padding(.vertical, m.sp12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(hovering ? colors.rowHover : .clear)
+            .hoverFill(hovering, colors.rowHover)
         }
         .buttonStyle(.row).onHover { hovering = $0 }
     }
@@ -663,7 +663,7 @@ private struct ChannelResultRow: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, m.sp20).frame(height: m.personRow + m.sp8)
-            .background(hovering ? colors.rowHover : .clear)
+            .hoverFill(hovering, colors.rowHover)
         }
         .buttonStyle(.row).onHover { hovering = $0 }
     }

@@ -20,12 +20,12 @@ enum MessageBlocks {
     /// Line spacing for reading text (~21 pt lines at the 14 pt reading size), shared by timeline and composer.
     static func readingLineSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.27 }
     /// Space after a list item, a heading, or the last line before one or before a quote's edge.
-    static func blockSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.25 }
-    /// Space after a line break (`\n`) in prose, just past a wrapped line's.
-    static func lineBreakSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.1 }
+    static func blockSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.32 }
+    /// Space after a line break (`\n`) in prose: enough to tell the next line from a wrapped one at a glance.
+    static func lineBreakSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.2 }
     /// Height of the blank line between two paragraphs of prose, which with the line break before it leaves less room
     /// than there is between two messages.
-    static func blankLine(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.3 }
+    static func blankLine(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.25 }
 
     /// h1 and h2 on the macOS title sizes, and h3 to h6 a step above the reading size, scaled from `fontSize`, the
     /// reading size at the current zoom.

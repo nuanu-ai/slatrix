@@ -1431,6 +1431,71 @@ struct Snapshots {
         try write(await settledImage(hosting), "emoji-search-\(theme.rawValue)")
     }
 
+    @Test("Everyday messages in a wide window, a reply hovered", arguments: Theme.allCases)
+    func everydayMessages(theme: Theme) async throws {
+        let matrix = MatrixService.scratch()
+        matrix.enterPreview()
+        let room = try #require(matrix.selectedRoom)
+        matrix.isPreview = false
+        matrix.configureMessageActionsForChecks(
+            client: FakeClient(rooms: [FakeRoom(roomInfo(id: room.id))]), main: StartOfTimeline(), thread: nil,
+            rootID: nil, sessionID: UUID(), selectionID: UUID(), threadID: UUID())
+        let now = Date()
+        var n = 0
+        func msg(_ who: String, _ minutes: Double, _ body: String, html: String? = nil) -> ChatMessage {
+            n += 1
+            return ChatMessage(
+                id: "$m\(n)", roomID: room.id, senderID: "@\(who.lowercased()):harbor.example", senderName: who,
+                body: body, formattedBody: html, timestamp: now.addingTimeInterval(-minutes * 60))
+        }
+        let report = """
+            Nightly report: two builds need a person.
+            BUILD-318 (started 14 Dec 2026 02:10 UTC, third try) [waiting for a signature, @julia]: The archive was made, but the certificate on the build machine runs out this week and nobody has said which one replaces it. The other platforms finished on time, so the release can go out in parts if the notes say so.
+            Checks that ran on their own, times in UTC:
+            Tests:
+            2,418 passed, 0 failed (02:31)
+            Crashes in the last 25 sessions: none
+            Downloads waiting for a mirror: none
+            """
+        let html = report.replacingOccurrences(
+            of: "@julia", with: "<a href=\"https://matrix.to/#/@julia:harbor.example\">@julia</a>"
+        ).replacingOccurrences(of: "\n", with: "<br>")
+        var first = msg("Robin", 300, report, html: html)
+        first.replyCount = 2
+        first.lastReply = ThreadReply(
+            senderID: "@sam:harbor.example", senderName: "Sam", timestamp: now.addingTimeInterval(-9000))
+        let mention = msg(
+            "Julia", 120, "Please look: https://harbor.example/pull/359 and then @sam",
+            html: """
+                Please look: <a href="https://harbor.example/pull/359">https://harbor.example/pull/359</a> and then \
+                <a href="https://matrix.to/#/@sam:harbor.example">@sam</a>
+                """)
+        var done = msg("Julia", 119, "Done, I tried it on the test machine.")
+        done.reactions = [.init(key: "👌", count: 2, mine: true), .init(key: "👀", count: 1, mine: false)]
+        let list = msg(
+            "Sam", 60, "What is left:\n- the build\n- the signature\n\nI’ll answer by tonight.",
+            html: """
+                <p>What is left:</p><ul><li>the build for <code>arm64</code></li><li>the signature</li></ul>\
+                <p>I’ll answer by tonight.</p>
+                """)
+        let last = msg("Robin", 20, "Nightly report: all clear.\nNothing is waiting.\nThe next one is at 18:00.")
+        matrix.messages = [first, mention, done, list, msg("Sam", 59, "Ok"), last]
+        let (window, hosting) = try themedWindow(
+            TimelineView(
+                matrix: matrix, room: room, savedIDs: [], onThread: { _ in }, onReply: { _ in }, onEdit: { _ in },
+                onSave: { _ in }, onForward: { _ in }
+            ).environment(Popovers()).frame(width: 1190, height: 860),
+            theme: theme)
+        defer { window.close() }
+        _ = try await settledImage(hosting)
+        let scroll = try #require(Self.views(in: hosting).compactMap { $0 as? TimelineScrollView }.first)
+        let text = try #require(
+            Self.views(in: hosting).compactMap { $0 as? MessageTextView }.first { $0.string.hasPrefix("Done") })
+        let frame = text.convert(text.bounds, to: nil)
+        scroll.onPointer?(NSPoint(x: frame.midX, y: frame.midY))
+        try write(await settledImage(hosting), "everyday-\(theme.rawValue)")
+    }
+
     @Test("A hovered message's toolbar, reactions, replies and (edited)", arguments: Theme.allCases)
     func hoveredRow(theme: Theme) async throws {
         let matrix = MatrixService.scratch()

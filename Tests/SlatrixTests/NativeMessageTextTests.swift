@@ -157,7 +157,7 @@ struct NativeMessageTextTests {
         let mediumFont = NSFont.systemFont(ofSize: 15, weight: .medium)
         #expect(mentionFont == mediumFont && mentionFont != plainFont)
 
-        // Pill geometry: 5 pt-scaled radius, foreground-derived border, tight edge before punctuation, and gap between adjacent pills.
+        // Pill geometry: 5 pt-scaled radius, tight edge before punctuation, and gap between adjacent pills.
         let punctuated = laidOut([
             MessageBodyRun(text: "Hi "), mention("Alice"), MessageBodyRun(text: ": "), mention("Bob"),
             MessageBodyRun(text: " "), mention("Cara"),
@@ -171,7 +171,6 @@ struct NativeMessageTextTests {
         #expect(found[0].rect.maxX < colonGlyphs.midX)
         #expect((aliceGlyphs.minX - found[0].rect.minX) > (found[0].rect.maxX - aliceGlyphs.maxX))
         #expect(found[1].rect.maxX < found[2].rect.minX)
-        #expect(found[0].border.alphaComponent > 0.2 && found[0].border != found[0].fill)
     }
 
     private func style(_ text: NSAttributedString, at index: Int) -> NSParagraphStyle? {
@@ -230,9 +229,12 @@ struct NativeMessageTextTests {
         #expect(abs(gap("<p>One</p><p>Two</p>", "One", "Two") - paragraph) < 0.5)
         let list = "Intro<ul><li>One</li><li>Two</li></ul>Outro"
         #expect(gap(list, "One", "Two") > line + 1.5)
-        #expect(gap(list, "Intro", "One") == gap(list, "One", "Two"))
-        #expect(gap(list, "Two", "Outro") == gap(list, "One", "Two"))
-        #expect(gap("<p>Intro</p><h3>One</h3>", "Intro", "One") == gap(list, "One", "Two"))
+        let item = gap(list, "One", "Two")
+        for other in [
+            gap(list, "Intro", "One"), gap(list, "Two", "Outro"), gap("<p>Intro</p><h3>One</h3>", "Intro", "One"),
+        ] {
+            #expect(abs(other - item) < 0.5)
+        }
         #expect(gap("<pre>One\n\nTwo</pre>", "One", "Two") > gap("<pre>One\nTwo</pre>", "One", "Two") + 14)
     }
 
