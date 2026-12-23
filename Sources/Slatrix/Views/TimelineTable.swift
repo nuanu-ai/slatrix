@@ -1008,38 +1008,44 @@ struct TimelineTable: NSViewRepresentable {
     /// Where a row is, or for a picture that joined a grid, its line of pictures there.
     private func frame(_ id: String) -> Policy.RowFrame? {
         guard let row = index[id] else { return nil }
-        let rect =
-            if rows[row].id != id, case .message(let entry) = rows[row].kind,
-                let place = entry.joined.firstIndex(where: { $0.message.id == id })
-            {
-                line(place + 1, inRow: row)
-            } else { table.rect(ofRow: row) }
+        if rows[row].id != id, case .message(let entry) = rows[row].kind,
+            let place = entry.joined.firstIndex(where: { $0.message.id == id }), let grid = grid(inRow: row)
+        {
+            let line = grid.layout.line(of: place + 1, across: grid.across)
+            return Policy.RowFrame(id: id, top: grid.top + line.top, height: line.height)
+        }
+        let rect = table.rect(ofRow: row)
         return Policy.RowFrame(id: id, top: rect.minY, height: rect.height)
     }
 
-    /// The line of a grid that holds its picture at `place`; the whole of any other row.
-    private func line(_ place: Int, inRow row: Int) -> NSRect {
-        let rect = table.rect(ofRow: row)
+    /// The open grid a row shows: how it lays its pictures out, how many, and where it begins.
+    private func grid(inRow row: Int) -> (layout: PhotoGridLayout, across: CGFloat, count: Int, top: CGFloat)? {
         guard case .message(let entry) = rows[row].kind, !entry.joined.isEmpty,
-            let context = configuration?.context, !entry.all.allSatisfy(\.mediaCollapsed)
-        else { return rect }
+            let context = configuration?.context,
+            !(entry.mediaCollapsed && entry.joined.allSatisfy(\.mediaCollapsed))
+        else { return nil }
         let m = context.metrics
-        let grid = PhotoGridLayout(m)
+        let layout = PhotoGridLayout(m)
         let across = Self.textWidth(rowWidth: rowWidth, m, compact: false, isThread: context.isThread)
-        let line = grid.line(of: place, across: across)
+        let count = entry.joined.count + 1
         // The grid ends its row.
-        let top =
-            rect.maxY - MessageRow.bottomInset(m) - grid.size(of: entry.joined.count + 1, across: across).height
-        return NSRect(x: rect.minX, y: top + line.top, width: rect.width, height: line.height)
+        let end = table.rect(ofRow: row).maxY - MessageRow.bottomInset(m)
+        return (layout, across, count, end - layout.size(of: count, across: across).height)
     }
 
     /// The places of the pictures of a grid that are on screen, for a row that is; everything in any other.
     private func seen(inRow row: Int) -> Range<Int> {
         guard case .message(let entry) = rows[row].kind, !entry.joined.isEmpty else { return 0..<1 }
-        let visible = visible
-        let count = entry.joined.count + 1
-        let first = (0..<count).first { line($0, inRow: row).maxY > visible.minY } ?? count
-        return first..<((first..<count).last { line($0, inRow: row).minY < visible.maxY }.map { $0 + 1 } ?? first)
+        guard let grid = grid(inRow: row) else { return 0..<entry.joined.count + 1 }
+        let (top, bottom) = (visible.minY - grid.top, visible.maxY - grid.top)
+        let places = 0..<grid.count
+        let first =
+            places.first {
+                let line = grid.layout.line(of: $0, across: grid.across)
+                return line.top + line.height > top
+            } ?? grid.count
+        let end = places[first...].first { grid.layout.line(of: $0, across: grid.across).top >= bottom } ?? grid.count
+        return first..<end
     }
 
     private func seen(_ ids: [String], inRow row: Int) -> ArraySlice<String> {
@@ -1109,10 +1115,12 @@ struct TimelineTable: NSViewRepresentable {
     /// pictures join the grid at its start.
     private func frames(ofRow row: Int) -> [Policy.RowFrame] {
         var ids = [rows[row].id]
-        if case .message(let entry) = rows[row].kind, !entry.joined.isEmpty {
-            var top = line(0, inRow: row).minY
-            for place in seen(inRow: row) where place > 0 && line(place, inRow: row).minY > top {
-                top = line(place, inRow: row).minY
+        if case .message(let entry) = rows[row].kind, let grid = grid(inRow: row) {
+            var top: CGFloat = 0
+            for place in seen(inRow: row) {
+                let line = grid.layout.line(of: place, across: grid.across).top
+                guard line > top else { continue }
+                top = line
                 ids.append(entry.joined[place - 1].message.id)
             }
         }
