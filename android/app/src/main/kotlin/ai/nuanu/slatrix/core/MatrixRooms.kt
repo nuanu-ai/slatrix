@@ -270,11 +270,17 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
             client.getRoom(roomId)?.use { room ->
                 if (!unread) {
                     // The room's newest event may be a reply in a thread. The SDK leaves those out of the channel's unread
-                    // count, and a receipt on one too, so the channel's own newest event gets its receipt first.
-                    room.timelineWithConfiguration(TimelineConfiguration(TimelineFocus.Live(hideThreadedEvents = true), TimelineFilter.All, null,
-                        DateDividerMode.DAILY, TimelineReadReceiptTracking.DISABLED, false)).use { it.markAsRead(ReceiptType.READ) }
-                    room.markAsRead(ReceiptType.READ)
-                    room.markAsRead(ReceiptType.FULLY_READ)
+                    // count, and a receipt on one too, so the channel's own newest event gets its receipt first. The room's
+                    // is looked up before that goes out, so what comes meanwhile stays unread.
+                    room.timeline().use { whole ->
+                        val newest = whole.latestEventId()
+                        room.timelineWithConfiguration(TimelineConfiguration(TimelineFocus.Live(hideThreadedEvents = true), TimelineFilter.All, null,
+                            DateDividerMode.DAILY, TimelineReadReceiptTracking.DISABLED, false)).use { it.markAsRead(ReceiptType.READ) }
+                        if (newest != null) {
+                            whole.sendReadReceipt(ReceiptType.READ, newest)
+                            whole.sendReadReceipt(ReceiptType.FULLY_READ, newest)
+                        }
+                    }
                 }
                 if (unread) flag.raise(room) else flag.lower(room, seen)
             } != null

@@ -71,10 +71,10 @@ struct ReadOnOpenHostedTests {
     // capability: conversation.read
     @Test("A click on the channel that is open and read reads nothing that comes below the screen after it")
     func clickedAgain() async throws {
-        VoiceOver.listen()
-        defer { VoiceOver.done() }
         let harness = try open(Self.messages(0..<100), readTo: "$m99")
         defer { harness.close() }
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
         #expect(await harness.open(showing: "$m99"))
         #expect(await eventually { receipts(harness) == ["read:$m99", "fully:$m99"] })
         // A click before the receipts are answered would send them again.
@@ -106,6 +106,61 @@ struct ReadOnOpenHostedTests {
         #expect(await eventually { harness.shows("$m10") })
         await longEnoughToRead()
         #expect(receipts(harness).isEmpty)
+    }
+
+    // capability: conversation.mark-unread
+    @Test("A thread opened far back in a channel marked unread leaves it unread, though the channel loads again")
+    func threadKeepsUnread() async throws {
+        let harness = try open(
+            Self.messages(60..<100), readTo: "$old",
+            focused: [FakeTimelineItem(textEvent("$old", body: "Old"))] + Self.messages(0..<30))
+        defer { harness.close() }
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        harness.room.forwardGate.arm()
+        defer { harness.room.forwardGate.release() }
+        #expect(await harness.open(showing: "$m0"))
+        #expect(await eventually { receipts(harness) == ["read:$m99", "fully:$m99"] })
+        await longEnoughToRead()
+        harness.matrix.rooms = [ChatRoom(id: harness.room.id(), name: "gate", fullyReadEventID: "$m99")]
+        #expect(await eventually { chooseInSidebar("Mark as unread", for: "gate", in: harness) })
+        #expect(await eventually { harness.room.unreadFlags.all.last == true })
+        try choose("thread", for: "$m0", in: harness)
+        #expect(await eventually { harness.matrix.focusedEventID == nil && harness.shows("$m99") })
+        await longEnoughToRead()
+        #expect(receipts(harness).count == 2 && harness.room.unreadFlags.all.last == true)
+    }
+
+    /// Chooses a command from a channel's menu in the sidebar. False while the menu lacks it.
+    private func chooseInSidebar(_ command: String, for name: String, in harness: Harness) -> Bool {
+        guard let frame = accessible(name, in: harness.hosting).first?.accessibilityFrame?() else { return false }
+        let place = harness.window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+        guard
+            let click = NSEvent.mouseEvent(
+                with: .rightMouseDown, location: place, modifierFlags: [], timestamp: 0,
+                windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+            let menu = harness.hosting.menu(for: click)
+        else { return false }
+        menu.update()
+        guard let index = menu.items.firstIndex(where: { $0.title == command }) else { return false }
+        menu.performActionForItem(at: index)
+        return true
+    }
+
+    /// Chooses a command from a message's menu.
+    private func choose(_ command: String, for eventID: String, in harness: Harness) throws {
+        let cell = try #require(
+            ConversationSwitchHostedTests.Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first {
+                cell in
+                guard cell.window != nil, case .message(let entry) = cell.entry?.kind else { return false }
+                return entry.message.eventID == eventID
+            })
+        let event = try #require(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let item = try #require(cell.menu(for: event)?.items.first { $0.identifier?.rawValue == command })
+        _ = item.target?.perform(item.action, with: item)
     }
 
     // capability: conversation.read

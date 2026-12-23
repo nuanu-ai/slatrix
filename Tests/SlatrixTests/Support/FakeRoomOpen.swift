@@ -251,7 +251,8 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     let sentSingleReceipts = Recorder<(type: ReceiptType, thread: ReceiptThread, eventID: String)>()
     let unreadFlags = Recorder<Bool>()
     override func membership() -> Membership { joined ? .joined : .invited }
-    override func markAsRead(receiptType: ReceiptType) async throws { markedReceipts.append(receiptType) }
+    /// The whole room's, which Mark as read opens for its newest event.
+    override func timeline() async throws -> Timeline { FakeWholeRoom(markedReceipts) }
     override func sendSingleReceipt(receiptType: ReceiptType, thread: ReceiptThread, eventId: String) async throws {
         sentSingleReceipts.append((receiptType, thread, eventId))
     }
@@ -436,4 +437,18 @@ final class FakeSendHandle: SendHandle, @unchecked Sendable {
     }
     required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
     override func transactionId() -> String { transaction }
+}
+
+/// A room's default timeline as Mark as read uses it: its newest event, and the receipts it gets.
+final class FakeWholeRoom: Timeline, @unchecked Sendable {
+    private let receipts: Recorder<ReceiptType>
+    init(_ receipts: Recorder<ReceiptType>) {
+        self.receipts = receipts
+        super.init(noHandle: .init())
+    }
+    required init(unsafeFromHandle handle: UInt64) { fatalError("fake only") }
+    override func latestEventId() async -> String? { "$latest" }
+    override func sendReadReceipt(receiptType: ReceiptType, eventId: String) async throws {
+        receipts.append(receiptType)
+    }
 }

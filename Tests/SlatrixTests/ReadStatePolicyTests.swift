@@ -242,10 +242,14 @@ struct ReadStatePolicyTests {
         hold.markUnread(Self.visible)
         hold.select(room, eventID: "$quoted", selectedRoomID: room)
         #expect(hold.blocks(Self.visible))
+        hold.select(room, eventID: nil, opensThread: true, selectedRoomID: room)
+        #expect(hold.blocks(Self.visible) && hold.opening == nil)
         hold.select(room, eventID: nil, selectedRoomID: room)
         #expect(ReadStatePolicy.opening(Self.visible, hold: hold) != nil)
         hold.select(room, eventID: "$found", selectedRoomID: "!other:example.org")
         #expect(ReadStatePolicy.opening(Self.visible, hold: hold) == nil)
+        hold.select(room, eventID: nil, opensThread: true, selectedRoomID: "!other:example.org")
+        #expect(ReadStatePolicy.opening(Self.visible, hold: hold) != nil)
     }
 
     @Test("Hiding and showing the window keeps a room marked unread")

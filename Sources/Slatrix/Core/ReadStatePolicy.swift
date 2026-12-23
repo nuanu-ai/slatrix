@@ -71,13 +71,10 @@ struct ReadStateHold: Equatable {
     private var heldToken: UUID?
 
     /// A click on a conversation opens it anew. A jump to a message doesn't open its unread ones, and within the
-    /// conversation on screen it isn't a new visit either.
-    mutating func select(_ roomID: String, eventID: String?, selectedRoomID: String?) {
-        if eventID == nil {
-            self = ReadStateHold(opening: ConversationOpening(roomID: roomID))
-        } else if roomID != selectedRoomID {
-            self = ReadStateHold()
-        }
+    /// conversation on screen neither that nor a thread is a new visit.
+    mutating func select(_ roomID: String, eventID: String?, opensThread: Bool = false, selectedRoomID: String?) {
+        if roomID == selectedRoomID, eventID != nil || opensThread { return }
+        self = ReadStateHold(opening: eventID == nil ? ConversationOpening(roomID: roomID) : nil)
     }
 
     @discardableResult

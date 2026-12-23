@@ -219,6 +219,28 @@ class MatrixConversationTest {
     }
 
     // capability: conversation.read
+    @Test fun aNewestMessageOnScreenIsReadThoughTheServerRefusesWhatTheConversationOpenedWith() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "Hello", timestamp = 1_000u)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        conversation.state.first { it.rows.messages.size == 1 }
+        timeline.refused = "\$a"
+        assertFalse(conversation.markRead("\$a", seen = false))
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("b", "\$b", "Later", timestamp = 2_000u))))
+        conversation.state.first { it.rows.messages.size == 2 }
+
+        assertTrue(conversation.markRead("\$b"))
+        assertEquals(ReceiptType.READ to "\$b", timeline.receipts.receive())
+        assertEquals(ReceiptType.FULLY_READ to "\$b", timeline.receipts.receive())
+        // The opening ends with it, so nothing below the screen is read for it later.
+        timeline.refused = null
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("c", "\$c", "Below", timestamp = 3_000u))))
+        conversation.state.first { it.rows.messages.size == 3 }
+        assertFalse(conversation.markRead("\$c", seen = false))
+        assertTrue(timeline.receipts.tryReceive().isFailure)
+        conversation.close()
+    }
+
+    // capability: conversation.read
     @Test fun markingTheChannelUnreadLeavesItsThreadsReadsAlone() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("root", "\$root", "Plan?"), conversationItem("reply", "\$reply", "Friday")))
         val thread = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = work)
@@ -2747,10 +2769,13 @@ internal class ConversationTimeline(private val cached: List<TimelineItem>) : Ti
         return try { page.await() } finally { pageCancelled.complete(Unit) }
     }
     var receiptFailure: Exception? = null
+    /** The event the server takes no receipt for. */
+    var refused: String? = null
     /** Holds a receipt on its way until it completes. */
     var receiptSending: CompletableDeferred<Unit>? = null
     override suspend fun sendReadReceipt(receiptType: ReceiptType, eventId: String) {
         receiptFailure?.let { throw it }
+        check(eventId != refused) { "Refused" }
         receiptSending?.await()
         receipts.send(receiptType to eventId)
     }

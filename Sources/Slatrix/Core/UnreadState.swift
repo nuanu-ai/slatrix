@@ -127,14 +127,18 @@ enum UnreadSDKActions {
     static func markRoomRead(room: Room, validate: () throws -> Void) async throws {
         try validate()
         // The room's newest event may be a reply in a thread. The SDK leaves those out of the channel's unread count,
-        // and a receipt on one too, so the channel's own newest event gets its receipt first.
+        // and a receipt on one too, so the channel's own newest event gets its receipt first. The room's is looked up
+        // before that goes out, so what comes meanwhile stays unread.
+        let whole = try await room.timeline()
+        let newest = await whole.latestEventId()
         let channel = try await room.timelineWithConfiguration(configuration: MatrixService.liveConfiguration)
         try validate()
         try await channel.markAsRead(receiptType: .read)
         try validate()
-        try await room.markAsRead(receiptType: .read)
+        guard let newest else { return }
+        try await whole.sendReadReceipt(receiptType: .read, eventId: newest)
         try validate()
-        try await room.markAsRead(receiptType: .fullyRead)
+        try await whole.sendReadReceipt(receiptType: .fullyRead, eventId: newest)
         try validate()
     }
 

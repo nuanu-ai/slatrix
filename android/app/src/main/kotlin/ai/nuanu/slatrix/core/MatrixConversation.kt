@@ -1233,9 +1233,14 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         val newest = ReadEnd(eventId, maxOf(message.timestamp, messages.maxOf { row -> row.reactions.maxOfOrNull { it.newestAt } ?: 0 }), token)
         // Goes on without its caller, so leaving the conversation doesn't leave what was read unread.
         val through = operations.async {
-            if (opens != null && !retrying { readOpened(opens, newest, raised) }) null
-            else if (seen && retrying { sendRead(eventId, token, raised) }) newest.through
-            else opens?.end?.through
+            var opened = seen && opens != null && readOpened(opens, newest, raised) == true
+            // Seen, it is read on its own, even while reading what the conversation opened with keeps failing.
+            if (seen && retrying { sendRead(eventId, token, raised) }) {
+                opens?.done = true
+                return@async newest.through
+            }
+            if (opens != null && !opens.done) opened = retrying { readOpened(opens, newest, raised) }
+            if (opened) opens?.end?.through else null
         }.await() ?: return false
         onRead(through)
         return true

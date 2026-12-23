@@ -12,6 +12,7 @@ private final class ReceiptTimeline: Timeline, @unchecked Sendable {
     var forwardEnd = false
     /// The timeline's latest event, which may be one it shows no row for, such as a reaction.
     var latest = "$visible"
+    override func latestEventId() async -> String? { latest }
     override func markAsRead(receiptType: ReceiptType) async throws {
         try await sendReadReceipt(receiptType: receiptType, eventId: latest)
     }
@@ -27,17 +28,17 @@ private final class ReceiptTimeline: Timeline, @unchecked Sendable {
 }
 
 private final class ReceiptRoom: Room, @unchecked Sendable {
-    let writes = Recorder<String>()
-    let readGate = Gate()
     /// The channel's own messages, without the replies in its threads.
     let channel = ReceiptTimeline(noHandle: .init())
+    /// The channel with the replies in its threads.
+    let whole = ReceiptTimeline(noHandle: .init())
+    override func timeline() async throws -> Timeline { whole }
     override func timelineWithConfiguration(configuration: TimelineConfiguration) async throws -> Timeline {
         guard configuration.focus == .live(hideThreadedEvents: true) else { throw URLError(.unsupportedURL) }
         return channel
     }
     override func markAsRead(receiptType: ReceiptType) async throws {
-        writes.append(receiptType == .read ? "read" : "fully")
-        if receiptType == .read { await readGate.wait() }
+        try await whole.markAsRead(receiptType: receiptType)
     }
 }
 
@@ -210,7 +211,20 @@ struct UnreadSDKActionsTests {
     func markRoomRead() async throws {
         let room = ReceiptRoom(noHandle: .init())
         try await UnreadSDKActions.markRoomRead(room: room) {}
-        #expect(room.writes.all == ["read", "fully"])
+        #expect(room.whole.writes.all == ["read:$visible", "fully:$visible"])
+    }
+
+    // capability: conversation.mark-read
+    @Test("What comes while Mark read is on its way stays unread")
+    func markRoomReadMeanwhile() async throws {
+        let room = ReceiptRoom(noHandle: .init())
+        room.channel.readGate.arm()
+        let marking = Task { try await UnreadSDKActions.markRoomRead(room: room) {} }
+        #expect(await eventually { room.channel.readGate.isWaiting })
+        room.whole.latest = "$later"
+        room.channel.readGate.release()
+        try await marking.value
+        #expect(room.whole.writes.all == ["read:$visible", "fully:$visible"])
     }
 
     /// The SDK leaves thread replies out of a channel's unread count, and a receipt on one out of reckoning it.
@@ -218,27 +232,27 @@ struct UnreadSDKActionsTests {
     @Test("Mark read reads the channel's own newest message first, as the room's newest may be a reply in a thread")
     func markRoomReadUnderReply() async throws {
         let room = ReceiptRoom(noHandle: .init())
-        room.readGate.arm()
+        room.whole.readGate.arm()
         let marking = Task { try await UnreadSDKActions.markRoomRead(room: room) {} }
-        #expect(await eventually { room.readGate.isWaiting })
+        #expect(await eventually { room.whole.readGate.isWaiting })
         #expect(room.channel.writes.all == ["read:$visible"])
-        room.readGate.release()
+        room.whole.readGate.release()
         try await marking.value
     }
 
     @Test("Mark read stops before the fully-read marker if the account changed in between")
     func staleMarkRoomRead() async {
         let room = ReceiptRoom(noHandle: .init())
-        room.readGate.arm()
+        room.whole.readGate.arm()
         var current = true
         let marking = Task {
             try await UnreadSDKActions.markRoomRead(room: room) { guard current else { throw CancellationError() } }
         }
-        #expect(await eventually { room.readGate.isWaiting })
+        #expect(await eventually { room.whole.readGate.isWaiting })
         current = false
-        room.readGate.release()
+        room.whole.readGate.release()
         await #expect(throws: CancellationError.self) { try await marking.value }
-        #expect(room.writes.all == ["read"])
+        #expect(room.whole.writes.all == ["read:$visible"])
     }
 
     @Test("Loading newer history reports whether the end was reached and sends no receipts", arguments: [false, true])
