@@ -148,7 +148,9 @@ struct ComposerHostedTests {
     func sendsLinkCard() async throws {
         let draft = Draft("See https://example.org/a")
         let page = try #require(URL(string: "https://example.org/a"))
-        let links = LinkCardDraft(asks: false) { LinkCard(link: $0, title: "A page", detail: nil, image: nil) }
+        let links = LinkCardDraft(asks: false) { link, _ in
+            LinkCard(link: link, title: "A page", detail: nil, image: nil)
+        }
         var sent: [LinkCard?] = []
         let (hosting, window) = host(
             MessageComposer(
@@ -162,6 +164,32 @@ struct ComposerHostedTests {
         try press(editor, "\r", 36)
         #expect(await eventually { sent.first??.link == page })
         #expect(await eventually { draft.text.isEmpty && links.card == nil })
+    }
+
+    // capability: message.edit
+    @Test("Escape doesn't cancel an edit that is already being sent")
+    func escapeAfterReturn() async throws {
+        let page = Gate()
+        page.arm()
+        let draft = Draft("Fixed")
+        var events: [String] = []
+        let (hosting, window) = host(
+            MessageComposer(
+                text: Binding(get: { draft.text }, set: { draft.text = $0 }), placeholder: "Edit message",
+                members: [], isEditing: true, onTyping: { _ in }, onCancelEdit: { events.append("closed") },
+                onSendText: { _, _ in
+                    await page.wait()
+                    events.append("sent")
+                }
+            ).frame(width: 360))
+        defer { close(window) }
+        let editor = try editor(in: hosting)
+        window.makeFirstResponder(editor)
+        try press(editor, "\r", 36)
+        #expect(await eventually { page.isWaiting })
+        try press(editor, "\u{1b}", 53)
+        page.release()
+        #expect(await eventually { events == ["sent", "closed"] })
     }
 
     @Test("A two-word name keeps the @ list open, and Return mentions the person instead of sending")

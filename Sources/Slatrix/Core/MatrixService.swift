@@ -4377,7 +4377,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             let destinationTimeline = try await destination.timelineWithConfiguration(configuration: configuration)
             try validate()
             // An encrypted message must not reach the server in plaintext, attachment keys included.
-            if try await destination.latestEncryptionState() != .encrypted {
+            let encrypted = try await destination.latestEncryptionState() == .encrypted
+            if !encrypted {
                 try validate()
                 let source = try requireRoom(review.target.message.roomID)
                 guard try await source.latestEncryptionState() == .notEncrypted else {
@@ -4393,7 +4394,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             let current = try await loadForwardMessage(review.target)
             guard current.value == review.value else { throw ForwardMessageReviewChanged(review: current) }
             try validate()
-            let content = try current.payload()
+            let content = try current.payload(toEncrypted: encrypted)
             let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
             let noteContent =
                 trimmedNote.isEmpty

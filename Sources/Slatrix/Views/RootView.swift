@@ -545,6 +545,7 @@ struct RootView: View {
         notificationAwareContent
             .onAppear {
                 SlatrixTermination.flush = {
+                    await sendsUnderway()
                     try await flushLocalData()
                     await attachmentDrafts.close()
                 }
@@ -1478,7 +1479,7 @@ struct RootView: View {
                                     },
                                     queuedFiles: attachmentBinding(AttachmentDraftAddress(roomID: room.id)),
                                     sendingState: sendingBinding(room.id),
-                                    linkCards: { linkCards(room) }, matrix: matrix,
+                                    linkCards: { drafts.linkCard(room.id) { linkCards(room) } }, matrix: matrix,
                                     onError: { [context = composerContext] error in
                                         guard isCurrentComposer(context) else { return }
                                         matrix.errorMessage = error
@@ -1665,7 +1666,11 @@ struct RootView: View {
                             queuedFiles: attachmentBinding(
                                 AttachmentDraftAddress(roomID: room.id, threadRootID: root.eventID)),
                             sendingState: sendingBinding("thread:" + root.eventID),
-                            linkCards: { linkCards(room) }, matrix: matrix,
+                            linkCards: {
+                                drafts.linkCard(ThreadDraftAddress(roomID: room.id, rootID: root.eventID).id) {
+                                    linkCards(room)
+                                }
+                            }, matrix: matrix,
                             onError: { [context = composerContext] error in
                                 guard isCurrentComposer(context) else { return }
                                 matrix.errorMessage = error
@@ -2791,6 +2796,7 @@ struct RootView: View {
                     }
                     try await matrix.editMessage(action, body: body, card: card)
                 },
+                sendingState: sendingBinding("edit:\(target.id)"),
                 linkCards: { linkCards(room, editing: target.message) }, matrix: matrix,
                 onError: { error in
                     guard isCurrentEdit(target, context: context) else { return }
@@ -2851,8 +2857,10 @@ struct RootView: View {
             })
     }
     private func linkCards(_ room: ChatRoom, editing message: ChatMessage? = nil) -> LinkCardDraft {
-        LinkCardDraft(asks: room.isEncrypted, editing: message) { [matrix] link in
-            await matrix.linkCard(for: link, roomID: room.id, asked: room.isEncrypted)
+        LinkCardDraft(
+            asks: matrix.rooms.first { $0.id == room.id }?.isEncrypted ?? room.isEncrypted, editing: message
+        ) { [matrix] link, asked in
+            await matrix.linkCard(for: link, roomID: room.id, asked: asked)
         }
     }
     private func hasQueuedFiles(roomID: String, threadID: String?) -> Bool {
@@ -3215,6 +3223,13 @@ struct RootView: View {
         }
     }
 
+    /// A message that waits for its link's card goes before the app quits.
+    private func sendsUnderway() async {
+        let limit = ContinuousClock.now + .seconds(2)
+        while sendingComposers.values.contains(true), .now < limit {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
     private func flushLocalData() async throws {
         localSaveTask?.cancel()
         await localTransitionTask?.value
@@ -3237,14 +3252,13 @@ struct RootView: View {
         localLoadIdentity = nil
         localReady = false
         localError = nil
-        drafts.conversations = [:]
+        drafts.clear()
         recentSearches = []
         searchBar.text = ""
         searchBar.submitted = nil
         searchBar.close()
         composerGeneration = UUID()
         composerStateIdentity = composerIdentity
-        drafts.threads = [:]
         sendingComposers = [:]
         invitationResponseID = nil
         navigationNotice = nil

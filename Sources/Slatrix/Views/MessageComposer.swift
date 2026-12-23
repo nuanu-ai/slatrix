@@ -113,7 +113,7 @@ struct MessageComposer: View {
                     RoundedRectangle(cornerRadius: m.sp2).fill(colors.accent).frame(width: m(2.5), height: m(14))
                     Text("Editing message").font(m.font(.caption, .medium)).foregroundStyle(colors.textPrimary)
                     Spacer()
-                    CloseButton(label: "Cancel editing") { onCancelEdit?() }.help("Cancel editing (Escape)")
+                    CloseButton(label: "Cancel editing", action: cancelEdit).help("Cancel editing (Escape)")
                 }
                 .padding(.horizontal, m(10)).padding(.vertical, m(6))
                 .background(colors.hover, in: banner)
@@ -274,7 +274,7 @@ struct MessageComposer: View {
             if mention != nil {
                 mention = nil
             } else if isEditing {
-                onCancelEdit?()
+                cancelEdit()
             }
         }
         .uploadIntake(
@@ -332,7 +332,7 @@ struct MessageComposer: View {
                     }
                     .transition(.opacity)
             } else if let link, link.offer != nil {
-                Button("Add link preview", systemImage: "link", action: link.accept)
+                Button("Add link preview", systemImage: "link") { link.accept(in: text) }
                     .buttonStyle(.textLink).font(m.font(.caption))
                     .padding(.horizontal, m.sp12).padding(.vertical, m.sp8)
                     .background(colors.overlay, in: RoundedRectangle(cornerRadius: m.radiusLarge))
@@ -546,7 +546,7 @@ struct MessageComposer: View {
                 return true
             }
             if isEditing {
-                onCancelEdit?()
+                cancelEdit()
                 return true
             }
         }
@@ -646,6 +646,11 @@ struct MessageComposer: View {
             }
         }
         return true
+    }
+
+    /// An edit that waits for its link's card is already on its way.
+    private func cancelEdit() {
+        if !sending { onCancelEdit?() }
     }
 
     private func send() {

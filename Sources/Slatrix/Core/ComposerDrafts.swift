@@ -7,6 +7,22 @@ import Observation
     /// By `ThreadDraftAddress.id`.
     var threads: [String: String] = [:] { didSet { updateAddresses() } }
     private(set) var addresses = Set<AttachmentDraftAddress>()
+    @ObservationIgnored private var linkCards: [String: LinkCardDraft] = [:]
+
+    /// The card of the link in the draft at `id`, a conversation's or a thread's. It lasts as the text does, so one
+    /// taken off stays off after a visit elsewhere.
+    func linkCard(_ id: String, make: () -> LinkCardDraft) -> LinkCardDraft {
+        if let kept = linkCards[id] { return kept }
+        let made = make()
+        linkCards[id] = made
+        return made
+    }
+
+    func clear() {
+        conversations = [:]
+        threads = [:]
+        linkCards = [:]
+    }
 
     private func updateAddresses() {
         let next = Set(conversations.filter { !$0.value.isEmpty }.keys.map { AttachmentDraftAddress(roomID: $0) })

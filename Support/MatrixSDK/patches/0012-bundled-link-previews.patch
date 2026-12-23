@@ -99,3 +99,67 @@ index 9ca4464..43b8402 100644
  }
  
  #[derive(Clone, uniffi::Record)]
+diff --git a/crates/matrix-sdk-common/src/deserialized_responses.rs b/crates/matrix-sdk-common/src/deserialized_responses.rs
+index ef9e2b0..e676663 100644
+--- a/crates/matrix-sdk-common/src/deserialized_responses.rs
++++ b/crates/matrix-sdk-common/src/deserialized_responses.rs
+@@ -580,6 +580,7 @@ impl TimelineEvent {
+         push_actions: Option<Vec<Action>>,
+         max_timestamp: MilliSecondsSinceUnixEpoch,
+     ) -> Self {
++        let kind = kind.without_unreadable_previews();
+         let raw = kind.raw();
+ 
+         let timestamp = extract_timestamp(raw, max_timestamp);
+@@ -604,7 +605,7 @@ impl TimelineEvent {
+             "`TimelineEvent::to_decrypted` has been called on an already decrypted `TimelineEvent`."
+         );
+ 
+-        let kind = TimelineEventKind::Decrypted(decrypted);
++        let kind = TimelineEventKind::Decrypted(decrypted).without_unreadable_previews();
+ 
+         Self {
+             // We could clone `self.event_id`, but we prefer to re-parse the
+@@ -953,6 +954,42 @@ pub enum TimelineEventKind {
+ }
+ 
+ impl TimelineEventKind {
++    /// Leaves out the link previews of a message when they can't be read,
++    /// which would otherwise keep the whole message from being read.
++    fn without_unreadable_previews(mut self) -> Self {
++        fn clean<T>(event: &mut Raw<T>) {
++            const FIELDS: [&str; 2] = ["com.beeper.linkpreviews", "m.url_previews"];
++
++            let json = event.json().get();
++            if !FIELDS.iter().any(|field| json.contains(field))
++                || event.deserialize_as_unchecked::<AnySyncTimelineEvent>().is_ok()
++            {
++                return;
++            }
++
++            let Ok(mut value) = event.deserialize_as_unchecked::<serde_json::Value>() else {
++                return;
++            };
++            for content in ["/content", "/content/m.new_content"] {
++                if let Some(content) =
++                    value.pointer_mut(content).and_then(|content| content.as_object_mut())
++                {
++                    content.retain(|field, _| !FIELDS.contains(&field.as_str()));
++                }
++            }
++            if let Ok(cleaned) = Raw::new(&value) {
++                *event = cleaned.cast_unchecked();
++            }
++        }
++
++        match &mut self {
++            Self::Decrypted(decrypted) => clean(&mut decrypted.event),
++            Self::PlainText { event } => clean(event),
++            Self::UnableToDecrypt { .. } => {}
++        }
++        self
++    }
++
+     /// Returns a reference to the (potentially decrypted) Matrix event inside
+     /// this `TimelineEvent`.
+     pub fn raw(&self) -> &Raw<AnySyncTimelineEvent> {

@@ -18,8 +18,10 @@ struct LinkCard: Hashable, Sendable {
 
     /// Nil when there is no title to show.
     init?(link: URL, title: String?, detail: String?, image: String?) {
+        // A page can say any amount, and all of it would count toward the size a message may have.
         func words(_ text: String?) -> String? {
-            let line = text?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let start = text.map { String($0.unicodeScalars.prefix(500)) }
+            let line = start?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return line?.isEmpty == false ? line : nil
         }
         guard let title = words(title) else { return nil }
@@ -80,11 +82,15 @@ final class LinkCardDraft {
     /// Links that go without one: the sender took it off, or the message being edited has none.
     @ObservationIgnored private var bare: Set<URL> = []
     @ObservationIgnored private var making: Task<LinkCard?, Never>?
-    @ObservationIgnored private let asks: Bool
-    @ObservationIgnored private let make: @MainActor (URL) async -> LinkCard?
+    @ObservationIgnored private let asks: @MainActor () -> Bool
+    @ObservationIgnored private let make: @MainActor (_ link: URL, _ asked: Bool) async -> LinkCard?
 
-    /// `asks` in an encrypted conversation, where making a card tells the sender's server the address.
-    init(asks: Bool, editing message: ChatMessage? = nil, make: @escaping @MainActor (URL) async -> LinkCard?) {
+    /// `asks` in an encrypted conversation, where making a card tells the sender's server the address. `make` learns
+    /// whether the sender asked for this one.
+    init(
+        asks: @autoclosure @escaping @MainActor () -> Bool, editing message: ChatMessage? = nil,
+        make: @escaping @MainActor (_ link: URL, _ asked: Bool) async -> LinkCard?
+    ) {
         self.asks = asks
         self.make = make
         guard let message else { return }
@@ -98,18 +104,23 @@ final class LinkCardDraft {
 
     /// Takes up what the composer has now.
     func follow(_ draft: String) {
-        let written = draft.contains(".") ? Self.link(in: draft) : nil
-        let next = written.flatMap { bare.contains($0) ? nil : $0 }
+        let links = draft.contains(".") ? Self.links(in: draft) : []
+        // A card stays while its link does, whatever other links come before it.
+        if let link, links.contains(link) { return }
+        let next = links.first.flatMap { bare.contains($0) ? nil : $0 }
         guard next != link else { return }
         set(next)
         guard let next else { return }
-        if asks { offer = next } else { start(next) }
+        if asks() { offer = next } else { start(next, asked: false) }
     }
 
-    func accept() {
-        guard let offer else { return }
+    /// Makes the card offered, if `draft` still has its link.
+    func accept(in draft: String) {
+        let shown = offer
+        follow(draft)
+        guard let offer, offer == shown else { return }
         self.offer = nil
-        start(offer)
+        start(offer, asked: true)
     }
 
     func remove() {
@@ -145,8 +156,8 @@ final class LinkCardDraft {
         making = nil
     }
 
-    private func start(_ link: URL) {
-        let task = Task { await make(link) }
+    private func start(_ link: URL, asked: Bool) {
+        let task = Task { await make(link, asked) }
         making = task
         Task {
             let made = await task.value
@@ -156,10 +167,9 @@ final class LinkCardDraft {
         }
     }
 
-    private static func link(in draft: String) -> URL? {
+    private static func links(in draft: String) -> [URL] {
         let message = ComposerFormat.message(draft: draft)
         return LinkCard.links(
-            in: MessageBodyRenderer.shared.render(body: message.body, formattedBody: message.html)
-        ).first
+            in: MessageBodyRenderer.shared.render(body: message.body, formattedBody: message.html))
     }
 }

@@ -1524,8 +1524,8 @@ struct Snapshots {
             if likes > 0 { message.reactions = [.init(key: "👍", count: likes, mine: true)] }
             return MessageRow(message: message, linkCard: LinkCardView(matrix: matrix, card: card))
         }
-        let links = LinkCardDraft(asks: false) { _ in full }
-        let offer = LinkCardDraft(asks: true) { _ in nil }
+        let links = LinkCardDraft(asks: false) { _, _ in full }
+        let offer = LinkCardDraft(asks: true) { _, _ in nil }
         links.follow("https://harbor.example/rollouts")
         offer.follow("https://harbor.example/rollouts")
         #expect(await eventually { links.card != nil })

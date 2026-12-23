@@ -58,7 +58,7 @@ struct LinkCardTests {
     // capability: message.link-cards
     @Test("Writing a link makes its card, and taking the link out takes the card with it")
     func followsTheDraft() async {
-        let links = LinkCardDraft(asks: false) { Self.card($0) }
+        let links = LinkCardDraft(asks: false) { link, _ in Self.card(link) }
         links.follow("Look at https://example.org/a")
         #expect(await eventually { links.card?.link == Self.page })
         links.follow("Look at https://example.org/a today")
@@ -71,7 +71,7 @@ struct LinkCardTests {
     func lateCard() async throws {
         let first = Gate()
         first.arm()
-        let links = LinkCardDraft(asks: false) { link in
+        let links = LinkCardDraft(asks: false) { link, _ in
             if link == Self.page { await first.wait() }
             return Self.card(link, link.lastPathComponent)
         }
@@ -85,7 +85,7 @@ struct LinkCardTests {
 
     @Test("A card taken off stays off while the link is there")
     func removed() async {
-        let links = LinkCardDraft(asks: false) { Self.card($0) }
+        let links = LinkCardDraft(asks: false) { link, _ in Self.card(link) }
         links.follow("https://example.org/a")
         #expect(await eventually { links.card != nil })
         links.remove()
@@ -99,16 +99,21 @@ struct LinkCardTests {
     @Test("In an encrypted conversation the server learns the address only when the sender asks for a card")
     func asksFirst() async {
         var asked: [URL] = []
-        let links = LinkCardDraft(asks: true) {
-            asked.append($0)
-            return Self.card($0)
+        let links = LinkCardDraft(asks: true) { link, clicked in
+            if clicked { asked.append(link) }
+            return Self.card(link)
         }
         links.follow("https://example.org/a")
         #expect(links.offer == Self.page)
         #expect(await links.card(for: "https://example.org/a") == nil)
         #expect(asked.isEmpty)
-        links.accept()
+        // The address was replaced, and the button still stands for the old one.
+        links.accept(in: "https://example.org/b")
+        #expect(links.offer?.lastPathComponent == "b")
+        #expect(asked.isEmpty)
+        links.accept(in: "https://example.org/b")
         #expect(await eventually { links.card != nil })
+        #expect(asked.map(\.lastPathComponent) == ["b"])
         #expect(links.offer == nil)
     }
 
@@ -116,9 +121,9 @@ struct LinkCardTests {
     func sendsWithTheCard() async {
         let page = Gate()
         page.arm()
-        let links = LinkCardDraft(asks: false) {
+        let links = LinkCardDraft(asks: false) { link, _ in
             await page.wait()
-            return Self.card($0)
+            return Self.card(link)
         }
         #expect(await links.card(for: "https://example.org/a", patience: .zero) == nil)
         async let sent = links.card(for: "https://example.org/a", patience: .seconds(30))
@@ -134,16 +139,80 @@ struct LinkCardTests {
             timestamp: .now)
         var made: [URL] = []
         func draft() -> LinkCardDraft {
-            LinkCardDraft(asks: false, editing: message) {
-                made.append($0)
-                return Self.card($0)
+            LinkCardDraft(asks: false, editing: message) { link, _ in
+                made.append(link)
+                return Self.card(link)
             }
         }
         #expect(await draft().card(for: "https://example.org/a, fixed") == nil)
         message.linkCard = Self.card(Self.page, "As sent")
         #expect(await draft().card(for: "https://example.org/a, fixed")?.title == "As sent")
+        message.body = "https://example.org/z then https://example.org/a"
+        #expect(await draft().card(for: "https://example.org/z and https://example.org/a")?.title == "As sent")
         #expect(made.isEmpty)
         #expect(await draft().card(for: "https://example.org/b")?.link.lastPathComponent == "b")
+    }
+
+    // capability: message.link-cards
+    @Test("A card taken off stays off after a visit to another conversation, and is back once the draft is sent")
+    func keptWithTheDraft() async {
+        let drafts = ComposerDrafts()
+        func links(_ room: String) -> LinkCardDraft {
+            drafts.linkCard(room) { LinkCardDraft(asks: false) { link, _ in Self.card(link) } }
+        }
+        #expect(await links("!a").card(for: "https://example.org/a") != nil)
+        links("!a").remove()
+        #expect(await links("!b").card(for: "https://example.org/a") != nil)
+        #expect(await links("!a").card(for: "https://example.org/a") == nil)
+        links("!a").sent()
+        #expect(await links("!a").card(for: "https://example.org/a") != nil)
+    }
+
+    @Test("A page that says a lot leaves its message room to be sent and edited")
+    func longPage() throws {
+        let card = try #require(
+            LinkCard(
+                link: Self.page, title: String(repeating: "Tide tables ", count: 9_000),
+                detail: String(repeating: "🌊", count: 90_000), image: nil))
+        // An edit carries its card twice, in an event of at most 65,535 bytes.
+        #expect(card.title.hasPrefix("Tide tables Tide"))
+        #expect((card.title + (card.detail ?? "")).utf8.count < 8_000)
+    }
+
+    // capability: message.link-cards
+    @Test("A message whose card can't be read still shows, new or edited, and only the card is missing")
+    func unreadableCard() async throws {
+        let broken: [[String: Any]] = [["matched_url": Self.page.absoluteString, "og:title": 7]]
+        func message(_ id: String, _ time: Int, _ content: [String: Any]) -> [String: Any] {
+            [
+                "type": "m.room.message", "event_id": id, "sender": "@alice:localhost", "origin_server_ts": time,
+                "content": content,
+            ]
+        }
+        func text(_ body: String) -> [String: Any] {
+            ["msgtype": "m.text", "body": body, "com.beeper.linkpreviews": broken]
+        }
+        let server = try await FakeHomeserver(
+            room: "!room:localhost",
+            messages: [
+                message(
+                    "$edit", 3,
+                    text("* Fixed").merging([
+                        "m.new_content": text("Fixed"),
+                        "m.relates_to": ["rel_type": "m.replace", "event_id": "$second"],
+                    ]) { $1 }),
+                message("$second", 2, ["msgtype": "m.text", "body": "Fxied"]),
+                message("$first", 1, text("Read https://example.org/a")),
+            ])
+        let scratch = try TemporaryDirectory()
+        let reader = try await signIn("reader", to: server, in: scratch)
+        let received = DeliveryTimeline(roomID: server.room)
+        let timeline = try await reader.joinRoomById(roomId: server.room).timeline()
+        let handle = await timeline.addListener(listener: received)
+        defer { handle.cancel() }
+        _ = try await timeline.paginateBackwards(numEvents: 20)
+        #expect(await eventually { received.messages.map(\.body) == ["Read https://example.org/a", "Fixed"] })
+        #expect(received.messages.allSatisfy { $0.linkCard == nil })
     }
 
     private static let found: [String: [String: String]] = [
