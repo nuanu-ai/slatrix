@@ -156,6 +156,12 @@ jobs:
         timeout-minutes: 12
         run: pipx run --spec uv==0.10.3 uv run scripts/tests/delivery/probe.py --seed "$GITHUB_RUN_ID" --rounds 6
 
+      # The app itself in a window in front, which the tests' windows only claim to be.
+      - name: Read channels in the app
+        if: matrix.task == 'test'
+        timeout-minutes: 5
+        run: pipx run --spec uv==0.10.3 uv run scripts/tests/delivery/reading.py
+
       # Alone and one at a time, so other tests do not skew the clock.
       - name: Speed budgets
         if: matrix.task == 'test'
