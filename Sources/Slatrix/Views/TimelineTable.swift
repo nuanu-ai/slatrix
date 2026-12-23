@@ -2610,7 +2610,9 @@ private struct TimelineUnreadDivider: View {
         HStack(spacing: m.sp4) {
             Rectangle().fill(colors.accentFill).frame(height: 1)
             Text("New").font(m.font(.subheadline, .semibold)).foregroundStyle(colors.accent)
-        }.padding(.horizontal, m.sp20).padding(.vertical, m.sp8)
-            .accessibilityElement(children: .ignore).accessibilityLabel("New messages begin here")
+        }
+        // As tall as the day's pill, which floats over its middle when a conversation opens here.
+        .frame(height: m(18)).padding(.horizontal, m.sp20).padding(.vertical, m.sp8)
+        .accessibilityElement(children: .ignore).accessibilityLabel("New messages begin here")
     }
 }

@@ -3842,6 +3842,23 @@ extension TimelineHostedTests {
     }
 
     // capability: conversation.floating-date
+    @Test("A conversation opened at its New line has the day centred on the line")
+    func dayOnNewLine() async throws {
+        let messages = Self.daily(64)
+        let harness = Harness(messages: messages)
+        defer { harness.close() }
+        var fixture = harness.fixture(Self.room)
+        fixture.unreadAnchor = messages[35].eventID
+        fixture.timeline = 1
+        harness.hosting.rootView = fixture
+        await settle(harness) { harness.top(of: messages[35].body) != nil }
+        let line = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first { $0.entry?.id == "unread" })
+        let pill = try #require(floatingDay(harness)).frame.maxY - 9
+        #expect(abs(line.convert(line.bounds, to: harness.scrollView?.documentView).midY - pill) < 0.5)
+    }
+
+    // capability: conversation.floating-date
     @Test("A long date shows whole in a narrow thread")
     func longDateFits() throws {
         func pill(width: CGFloat) throws -> Data {
