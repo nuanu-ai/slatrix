@@ -36,6 +36,7 @@ final class FakeHomeserver: @unchecked Sendable {
     private var sent: [String: String] = [:]
     /// Accounts whose registration this server has seen, answered or not.
     private var registrations: [String] = []
+    private var passwords: [String: String] = [:]
     private func attempts(_ username: String) -> Int { registrations.count { $0 == username } }
     private var logins: [String: Int] = [:]
     private var loginError: String?
@@ -46,9 +47,6 @@ final class FakeHomeserver: @unchecked Sendable {
     private var identity: [String: [String: Any]] = [:]
     private var accountData: [String: [String: Any]] = [:]
     private var backup: [String: Any]?
-    private var identityPassword: String?
-    /// The password that authorized the account's cross-signing keys; nil until the server has them.
-    var crossSigningPassword: String? { queue.sync { identityPassword } }
     /// The account's identity as others see it. Resetting the identity changes it.
     var identityKey: String? { queue.sync { Self.publicKey(identity["master_key"]) } }
     /// The devices the account's current identity vouches for.
@@ -164,6 +162,7 @@ final class FakeHomeserver: @unchecked Sendable {
             auth["type"] == "m.login.dummy", let username = body["username"] as? String
         {
             registrations.append(username)
+            passwords[username] = password
             switch username {
             // The server took "lost" but its answer went missing. It never took the first "interrupted", and took the
             // first "late" only by the time of the second.
@@ -189,6 +188,9 @@ final class FakeHomeserver: @unchecked Sendable {
             let identifier = body?["identifier"] as? [String: String]
             let user = identifier?["user"] ?? ""
             if let loginError { return (403, ["errcode": loginError, "error": "Refused"]) }
+            if let password = passwords[user], body?["password"] as? String != password {
+                return (403, ["errcode": "M_FORBIDDEN", "error": "Wrong password"])
+            }
             if ["interrupted", "late"].contains(user), attempts(user) < 2 {
                 return (403, ["errcode": "M_FORBIDDEN", "error": "No such account"])
             }
@@ -235,9 +237,8 @@ final class FakeHomeserver: @unchecked Sendable {
         if method == "POST", path.hasSuffix("/keys/device_signing/upload") {
             let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
             guard body?["master_key"] != nil, let auth = body?["auth"] as? [String: Any],
-                let password = auth["password"] as? String
+                let password = auth["password"] as? String, passwords.values.contains(password)
             else { return (401, ["flows": [["stages": ["m.login.password"]]], "params": [:], "session": "identity"]) }
-            identityPassword = password
             identity = body?.filter { $0.key.hasSuffix("_key") }.compactMapValues { $0 as? [String: Any] } ?? [:]
             return (200, [:])
         }

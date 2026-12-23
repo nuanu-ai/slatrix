@@ -878,7 +878,9 @@ struct RootView: View {
                 ConfirmModal(
                     title: expiredWarning?.title ?? "Sign out of Slatrix?",
                     message: expiredWarning?.message
-                        ?? "You’ll need your recovery key to read encrypted messages when you sign back in.",
+                        ?? (accounts?.isAgent(matrix) == true
+                            ? "You can sign the agent back in from Accounts & Agents."
+                            : "You’ll need your recovery key to read encrypted messages when you sign back in."),
                     action: expiredWarning?.action ?? "Sign out",
                     onConfirm: {
                         logoutConfirmation = false
@@ -3142,7 +3144,7 @@ struct RootView: View {
     }
     private var expiredWarning: SignOutWarning? {
         guard matrix.sessionExpired else { return nil }
-        if accounts?.isAgent(matrix) == true { return .agentSession }
+        if let agent = accounts?.agent(for: matrix) { return .agentSession(agent) }
         return SignOutWarning.forExpiredSession(
             queuedCount: matrix.queuedSendCount, hasFailedSends: !matrix.failedSendRoomIDs.isEmpty,
             isSoftLogout: matrix.sessionExpiredIsSoftLogout)

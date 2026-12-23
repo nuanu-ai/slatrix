@@ -43,19 +43,13 @@ import Testing
         return (accounts, agent)
     }
 
-    /// Leaves the first Mac as a version that didn't share agents left it.
-    func forgetSharing() throws -> TemporaryDirectory {
-        let root = try #require(opened.first).root
+    /// Quits Slatrix on a Mac, changes what it saved and opens it again.
+    func reopen(_ accounts: Accounts, saving agents: ([SavedAgent]) -> [SavedAgent]) async throws -> Accounts {
+        let root = try #require(opened.first { $0.accounts === accounts }).root
+        for service in accounts.services { await service.stopForChecks() }
         let credentials = SecureSessionStore(file: root.path("sessions"))
-        let agents = try credentials.agents()
-        for agent in agents { try cloud.remove(agent.id) }
-        try credentials.saveAgents(
-            agents.map {
-                var agent = $0
-                (agent.recoveryKey, agent.shared) = (nil, nil)
-                return agent
-            })
-        return root
+        try credentials.saveAgents(agents(credentials.agents()))
+        return try await mac(root: root)
     }
 
     func stop() async {
@@ -75,7 +69,11 @@ import Testing
 
         let second = try await macs.mac()
         let owner = second.current
+        // Launching and coming to the front both ask.
+        async let launch: Void = second.syncAgents()
         await second.syncAgents()
+        await launch
+        #expect(second.services.count == 2)
         let arrived = try #require(second.services.first { $0.user?.id == "@me:localhost" })
         #expect(second.current === owner)
         #expect(second.isAgent(arrived))
@@ -85,23 +83,30 @@ import Testing
         await macs.stop()
     }
 
-    @Test("An agent made before sharing reaches the other Macs with the identity it has")
-    func olderAgent() async throws {
+    // As one made before agents were shared, or when Slatrix quit before it could save the key.
+    @Test("An agent without a recovery key gets one, keeps its identity and reaches the other Macs")
+    func withoutKey() async throws {
         let macs = try await Macs()
-        let (_, agent) = try await macs.macWithAgent()
+        let (first, agent) = try await macs.macWithAgent()
         let identity = try #require(macs.server.identityKey)
         #expect(await eventually { agent.verification.deviceStatus == .verified })
-        await macs.stop()
-        _ = try await macs.mac(root: macs.forgetSharing())
-        let second = try await macs.mac()
+        for item in try macs.cloud.load() { try macs.cloud.remove(item.agent.id) }
+        _ = try await macs.reopen(first) {
+            $0.map {
+                var agent = $0
+                (agent.recoveryKey, agent.shared) = (nil, nil)
+                return agent
+            }
+        }
         #expect(await eventually { (try? macs.cloud.load().isEmpty) == false })
+        let second = try await macs.mac()
         await second.syncAgents()
         #expect(await eventually { macs.server.signedDevices == ["TEST", "TEST2"] })
         #expect(macs.server.identityKey == identity)
         await macs.stop()
     }
 
-    @Test("An agent signed out on one Mac stays signed out there, and one forgotten doesn't come back")
+    @Test("An agent signed out on one Mac stays signed out there, and one forgotten never comes back")
     func leaves() async throws {
         let macs = try await Macs()
         let (first, agent) = try await macs.macWithAgent()
@@ -111,16 +116,49 @@ import Testing
         first.signedOut(agent)
         await first.syncAgents()
         let pending = try #require(first.pendingAgents.first)
+        let item = try #require(macs.cloud.load().first)
 
         try first.forgetAgent(pending.id)
-        // The other Mac still has the agent, and what changes there must not bring it back here.
         let kept = try #require(second.services.first { $0.user?.id == "@me:localhost" })
         try second.save(AgentAccess(enabled: false), for: kept)
         await second.syncAgents()
-        await first.syncAgents()
-        #expect(!first.services.contains { $0.user?.id == "@me:localhost" })
-        #expect(first.pendingAgents.isEmpty)
+        #expect(try macs.cloud.load().isEmpty)
         #expect(second.isAgent(kept))
+
+        // A change made on the other Mac before it heard of this reaches iCloud last.
+        try macs.cloud.save(item, adding: true)
+        await first.syncAgents()
+        #expect(first.services.allSatisfy { $0.user?.id != "@me:localhost" })
+        #expect(first.pendingAgents.isEmpty)
+        #expect(try macs.cloud.load().isEmpty)
+        await macs.stop()
+    }
+
+    @Test("An arrival cut short is finished later, without the access its owner has since taken away")
+    func cutShort() async throws {
+        let macs = try await Macs()
+        let (first, agent) = try await macs.macWithAgent()
+        try first.save(AgentAccess(enabled: true, permissions: ["!dev:localhost": .write]), for: agent)
+        var second = try await macs.mac()
+        await second.syncAgents()
+        second = try await macs.reopen(second) { _ in [] }
+        let arrived = try #require(second.services.first { $0.user?.id == "@me:localhost" })
+        try second.save(AgentAccess(), for: arrived)
+        await second.syncAgents()
+        #expect(second.isAgent(arrived))
+        #expect(second.access(for: arrived) == AgentAccess())
+        await macs.stop()
+    }
+
+    @Test("An account its owner signed in to themselves isn't signed in a second time")
+    func signedInByHand() async throws {
+        let macs = try await Macs()
+        _ = try await macs.macWithAgent()
+        let second = try await macs.mac()
+        second.add()
+        second.current.user = ChatUser(id: "@me:localhost", name: "Me")
+        await second.syncAgents()
+        #expect(second.services.count { $0.user?.id == "@me:localhost" } == 1)
         await macs.stop()
     }
 
@@ -139,13 +177,16 @@ import Testing
         await macs.stop()
     }
 
-    @Test("On a Mac nobody has signed in to, an agent waits for its owner")
+    @Test("On a Mac nobody has signed in to, sample workspace or not, an agent waits for its owner")
     func waitsForOwner() async throws {
         let macs = try await Macs()
         _ = try await macs.macWithAgent()
         let second = try await macs.mac(signedIn: false)
         await second.syncAgents()
-        #expect(second.services.allSatisfy { $0.user == nil })
+        second.current.enterPreview()
+        await second.syncAgents()
+        #expect(second.services.count == 1)
+        second.current.isPreview = false
         second.current.user = ChatUser(id: "@owner:localhost", name: "Owner")
         await second.syncAgents()
         #expect(second.services.contains { $0.user?.id == "@me:localhost" })
