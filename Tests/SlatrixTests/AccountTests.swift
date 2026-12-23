@@ -82,8 +82,53 @@ struct AccountTests {
         access.enabled = false
         try accounts.save(access, for: bot)
         await #expect(throws: (any Error).self) { try await accounts.execute(args) }
-        #expect(accounts.senderName == "@me:localhost")
         #expect(server.bodies == ["hello"])
+    }
+
+    // capability: accounts.switch
+    @Test("Your own name says who is writing, and the full ID follows only when two accounts share the name")
+    func senderName() throws {
+        let root = try TemporaryDirectory()
+        let accounts = agents(in: root)
+        let owner = accounts.current
+        owner.user = ChatUser(id: "@sam:example.org", name: "Sam Okafor")
+        #expect(accounts.senderName == nil)
+        let bot = try accounts.signIn("@bot:example.org", client: FakeClient(), in: root, access: AgentAccess())
+        accounts.select(owner)
+        #expect(accounts.senderName == "Sam Okafor")
+        bot.user?.name = "Sam Okafor"
+        #expect(accounts.senderName == "Sam Okafor (@sam:example.org)")
+    }
+
+    // capability: agents.cli
+    @Test("A channel goes by the name rooms prints, with or without #, and a wrong one is answered with the right ones")
+    func channelNames() async throws {
+        let root = try TemporaryDirectory()
+        let accounts = agents(in: root)
+        let server = try await FakeHomeserver(room: "!agents:localhost", messages: [])
+        let scratch = try TemporaryDirectory()
+        let client = try await signIn("me", to: server, in: scratch)
+        _ = try await client.joinRoomById(roomId: server.room)
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: client, in: root,
+            access: AgentAccess(enabled: true, permissions: [server.room: .write, "!second:localhost": .read]))
+        bot.rooms = [ChatRoom(id: server.room, name: "Lab · агенты")]
+        bot.rooms.append(ChatRoom(id: "!second:localhost", name: "!closed:localhost"))
+        bot.rooms.append(ChatRoom(id: "!hidden:localhost", name: "hidden"))
+        for name in ["Lab · агенты", "#Lab · агенты", server.room] {
+            _ = try await accounts.execute(["send", "--as", "bot", name, name])
+        }
+        #expect(server.bodies == ["Lab · агенты", "#Lab · агенты", server.room])
+
+        func refusal(_ args: [String]) async -> String {
+            do { return try await accounts.execute(args) } catch { return error.localizedDescription }
+        }
+        // A channel named like another's ID never gets the messages meant for that one.
+        #expect(await refusal(["send", "--as", "bot", "!closed:localhost", "x"]).contains("no channel"))
+        let channel = await refusal(["read", "--as", "bot", "Lab"])
+        #expect(channel.contains("“Lab”") && channel.contains("Lab · агенты") && !channel.contains("hidden"))
+        let account = await refusal(["read", "--as", "nobody", "Lab · агенты"])
+        #expect(account.contains("“nobody”") && account.contains("@bot:example.org") && !account.contains("Lab"))
     }
 
     // capability: accounts.switch

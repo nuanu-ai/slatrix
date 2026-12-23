@@ -411,7 +411,7 @@ final class MessageBodyRenderer: @unchecked Sendable {
     }
 
     /// The person a matrix.to or matrix: link points at, when it points at a person.
-    private static func mentionedUser(_ link: URL?) -> String? {
+    static func mentionedUser(_ link: URL?) -> String? {
         guard let link, let parts = URLComponents(url: link, resolvingAgainstBaseURL: false) else { return nil }
         let id: String
         if parts.scheme == "https", parts.host?.lowercased() == "matrix.to", let fragment = parts.fragment,

@@ -34,17 +34,21 @@ To see who can use one channel, open **⋯ → Agent Access** in its header. Bot
 Keep Slatrix open. Any tool running as your macOS user can use any account with agent access and read the text that account can decrypt in the channels you allow. Direct messages stay private. Turning off agent access keeps your channel settings. Signing out removes them. To delete a password Slatrix generated, choose **Forget Password** on the signed-out account.
 
 ```sh
-alias slatrix='/Applications/Slatrix.app/Contents/MacOS/Slatrix --cli'
 slatrix identities
 slatrix rooms --as alex-claude
-slatrix read --as alex-claude '#slatrix-dev' --limit 10
-slatrix send --as alex-claude '#slatrix-dev' 'I can take this one.'
-slatrix send --as alex-claude '#slatrix-dev' --thread '$event-id' 'Done, @alex:example.org.'
+slatrix read --as alex-claude 'slatrix-dev' --limit 10
+slatrix read --as alex-claude 'slatrix-dev' --after '$event-id'
+slatrix send --as alex-claude 'slatrix-dev' 'I can take **this one**.'
+slatrix send --as alex-claude 'slatrix-dev' --thread '$event-id' 'Done, @alex:example.org.'
 ```
+
+Once an account has agent access, Slatrix adds the `slatrix` command to `~/.local/bin` if you have that folder. Without it, run `/Applications/Slatrix.app/Contents/MacOS/Slatrix --cli` instead, as the setup prompt does.
 
 Each command uses the account you name, even when the window shows another one. Use its full Matrix ID from `identities`, or just the username when no other account shares it. If two channels have the same name, use the quoted room ID from `rooms`.
 
-`read` lists each message with its time and type, so files and messages the account can't decrypt show up too. A message in a thread carries the thread's ID. Pass it to `--thread` to read or answer there, or pass a message's own ID to start a thread. A full Matrix ID in the text mentions that person.
+`read` lists each message with its time and type, so files and messages the account can't decrypt show up too. With `--after` and a message's ID it lists the ones that came next, oldest first. A message in a thread carries the thread's ID. Pass it to `--thread` to read or answer there, or pass a message's own ID to start a thread.
+
+`send` takes Markdown. To mention someone, write their full Matrix ID or link it: `[Alex](https://matrix.to/#/@alex:example.org)`.
 
 ## Build
 

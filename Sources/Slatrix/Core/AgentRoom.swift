@@ -4,6 +4,7 @@ import MatrixRustSDK
 struct AgentMessage: Codable, Sendable {
     let id: String
     let sender: String
+    let name: String
     let time: String
     /// The Matrix message type, such as `m.image`, or `m.room.encrypted` when this account can't read the message.
     let type: String
@@ -14,6 +15,7 @@ struct AgentMessage: Codable, Sendable {
     init(_ message: ChatMessage) {
         id = message.id
         sender = message.senderID
+        name = message.senderName
         time = message.timestamp.formatted(.iso8601)
         type = message.kind
         body = message.body
@@ -22,7 +24,10 @@ struct AgentMessage: Codable, Sendable {
 }
 
 enum AgentRoom {
-    static func read(_ room: Room, thread: String? = nil, limit: Int) async throws -> [AgentMessage] {
+    /// The newest messages, or the first ones after the message `after`. Either way the oldest comes first.
+    static func read(
+        _ room: Room, thread: String? = nil, after: String? = nil, limit: Int
+    ) async throws -> [AgentMessage] {
         guard limit > 0 else { return [] }
         let root = if let thread { try await threadRoot(thread, in: room) } else { String?.none }
         func open() async throws -> Timeline {
@@ -31,25 +36,28 @@ enum AgentRoom {
                     focus: root.map { .thread(rootEventId: $0) } ?? .live(hideThreadedEvents: false), filter: .all,
                     internalIdPrefix: nil, dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false))
         }
-        func messages(in timeline: Timeline) async -> [AgentMessage] {
+        func messages(in timeline: Timeline) async -> [ChatMessage] {
             let collector = TimelineCollector()
             let handle = await timeline.addListener(listener: collector)
             defer { handle.cancel() }
             return collector.snapshot.compactMap { item in
-                guard let event = item.asEvent(), event.isRemote,
-                    let message = MatrixMapping.message(event, roomID: room.id(), ownUserID: nil), !message.isRedacted
-                else { return nil }
-                return AgentMessage(message)
+                guard let event = item.asEvent(), event.isRemote else { return nil }
+                return MatrixMapping.message(event, roomID: room.id(), ownUserID: nil)
             }
         }
+        // A deleted message isn't listed, but reading can still go on from it.
+        func enough(_ found: [ChatMessage]) -> Bool {
+            if let after { return found.contains { $0.id == after } }
+            return found.count { !$0.isRedacted } >= limit
+        }
 
-        let pageSize = UInt16(min(max(limit, 20), 100))
+        let pageSize = UInt16(after == nil ? min(max(limit, 20), 100) : 100)
         var timeline = try await open()
         var found = await messages(in: timeline)
         // Bound work when a busy channel contains mostly membership changes.
         var reachedStart = false
         for _ in 0..<20 {
-            guard found.count < limit, !reachedStart else { break }
+            guard !enough(found), !reachedStart else { break }
             try Task.checkCancellation()
             reachedStart = try await timeline.paginateBackwards(numEvents: pageSize)
             if reachedStart {
@@ -61,10 +69,19 @@ enum AgentRoom {
             found = await messages(in: timeline)
         }
         try Task.checkCancellation()
-        guard reachedStart || found.count >= limit else {
+        if let after {
+            guard let seen = found.firstIndex(where: { $0.id == after }) else {
+                throw MatrixServiceError.request(
+                    reachedStart
+                        ? "Couldn’t find the message to read after in this channel."
+                        : "The message to read after is too far back. Read without --after.")
+            }
+            return found[(seen + 1)...].filter { !$0.isRedacted }.prefix(limit).map(AgentMessage.init)
+        }
+        guard reachedStart || enough(found) else {
             throw MatrixServiceError.request("History incomplete. Try a smaller limit.")
         }
-        return Array(found.suffix(limit))
+        return found.filter { !$0.isRedacted }.suffix(limit).map(AgentMessage.init)
     }
 
     /// The thread a message is in or can start. Matrix ignores a reply to another channel's message and shows it on
@@ -137,31 +154,12 @@ enum AgentRoom {
             case relation = "m.relates_to"
         }
 
-        /// Only punctuation may come between the space before an ID and the ID, so none is found inside a link or an
-        /// address like `git@host:path`.
-        private static let people = try? NSRegularExpression(
-            pattern: #"(?<=(?:^|\s)\p{P}{0,8})"# + MatrixID.userPattern)
-
-        /// The text goes out as written; only the people it names in full are linked and notified.
         init(_ text: String, thread: String?, replyingTo reply: String?) {
+            let message = AgentMarkdown(text)
             body = text
-            var markup = ""
-            var people: Set<String> = []
-            var end = text.startIndex
-            for match in Self.people?.matches(in: text, range: NSRange(end..., in: text)) ?? [] {
-                guard let range = Range(match.range, in: text) else { continue }
-                let id = String(text[range])
-                people.insert(id)
-                markup += ComposerFormat.escape(String(text[end..<range.lowerBound]))
-                markup += "<a href=\"\(MatrixID.permalink(id))\">\(id)</a>"
-                end = range.upperBound
-            }
-            markup += ComposerFormat.escape(String(text[end...]))
-            mentions = Mentions(userIDs: people.sorted())
-            if !people.isEmpty {
-                format = "org.matrix.custom.html"
-                html = markup.replacingOccurrences(of: "\n", with: "<br>")
-            }
+            html = message.html
+            format = html == nil ? nil : "org.matrix.custom.html"
+            mentions = Mentions(userIDs: message.mentions)
             relation = thread.map { Relation(root: $0, reply: Reply(id: reply ?? $0)) }
         }
     }

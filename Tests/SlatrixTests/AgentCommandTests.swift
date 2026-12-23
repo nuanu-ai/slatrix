@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import Slatrix
@@ -24,15 +25,46 @@ struct AgentCommandTests {
         #expect(throws: (any Error).self) { try AgentCommand(send + ["--thread", "root", "hello"]) }
     }
 
-    @Test("History requests accept a bounded page size and a thread, in either order")
+    @Test("History requests accept a bounded page size, a thread and a message to read on from, in any order")
     func history() throws {
         let read = ["read", "--as", "bot", "#dev"]
-        #expect(try AgentCommand(read + ["--limit", "7"]) == .read("bot", "#dev", thread: nil, limit: 7))
-        for options in [["--limit", "7", "--thread", "$root"], ["--thread", "$root", "--limit", "7"]] {
-            #expect(try AgentCommand(read + options) == .read("bot", "#dev", thread: "$root", limit: 7))
+        #expect(try AgentCommand(read + ["--limit", "7"]) == .read("bot", "#dev", thread: nil, after: nil, limit: 7))
+        for options in [
+            ["--limit", "7", "--thread", "$root", "--after", "$seen"],
+            ["--after", "$seen", "--thread", "$root", "--limit", "7"],
+        ] {
+            #expect(try AgentCommand(read + options) == .read("bot", "#dev", thread: "$root", after: "$seen", limit: 7))
         }
-        for options in [["--limit", "0"], ["--since", "7"], ["--thread", "root"]] {
+        for options in [["--limit", "0"], ["--since", "7"], ["--thread", "root"], ["--after", "seen"]] {
             #expect(throws: (any Error).self) { try AgentCommand(read + options) }
         }
+    }
+
+    @Test("slatrix appears among the person's commands, and only a broken link of its own is ever replaced")
+    func link() throws {
+        let folder = try TemporaryDirectory()
+        let files = FileManager.default
+        let (bin, link) = (folder.path("bin"), folder.path("bin/slatrix"))
+        let app = folder.path("New/Slatrix")
+        try files.createDirectory(at: app.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: app)
+        // Without the folder nothing would find the command, so none is made.
+        AgentCommand.link(app, in: bin)
+        #expect(!files.fileExists(atPath: bin.path))
+
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        let old = folder.path("Old/Slatrix.app/Contents/MacOS/Slatrix")
+        try files.createSymbolicLink(at: link, withDestinationURL: old)
+        AgentCommand.link(app, in: bin)
+        #expect(link.resolvingSymlinksInPath() == app.resolvingSymlinksInPath())
+
+        try files.removeItem(at: link)
+        try Data("mine".utf8).write(to: link)
+        AgentCommand.link(app, in: bin)
+        #expect(try String(contentsOf: link, encoding: .utf8) == "mine")
+        try files.removeItem(at: link)
+        try files.createSymbolicLink(at: link, withDestinationURL: folder.path("unmounted/Slatrix"))
+        AgentCommand.link(app, in: bin)
+        #expect(try files.destinationOfSymbolicLink(atPath: link.path).hasSuffix("unmounted/Slatrix"))
     }
 }

@@ -8,6 +8,14 @@ private func fields(_ messages: [AgentMessage]) -> [(String, String, String)] {
     messages.map { ($0.id, $0.sender, $0.body) }
 }
 
+private final class SentContent: Room, @unchecked Sendable {
+    let sent = Recorder<String>()
+    override func sendRaw(eventType: String, content: String) async throws -> String {
+        sent.append(content)
+        return "$sent"
+    }
+}
+
 @MainActor
 struct AgentRoomTests {
     @Test("History distinguishes reaching the start of an empty channel from exhausting a page budget")
@@ -61,11 +69,7 @@ struct AgentRoomTests {
         let scratch = try TemporaryDirectory()
         let client = try await signIn("me", to: server, in: scratch)
         let room = try await client.joinRoomById(roomId: server.room)
-        let body = """
-            @alice:localhost done, not @bob, @room or git@localhost:repo  <b>
-            [docs](https://matrix.to/#/%40bob%3Alocalhost) https://matrix.to/#/@bob:localhost
-            https://localhost/search?users=me,@bob:localhost “@carol:localhost”
-            """
+        let body = "@alice:localhost done"
         let sent = try await AgentRoom.send(body, thread: "$root", to: room)
         #expect(try await AgentRoom.read(room, thread: "$root", limit: 10).map(\.id) == ["$root", sent])
         // A reply's own ID leads to its thread, and a message from elsewhere to none.
@@ -81,19 +85,93 @@ struct AgentRoomTests {
         #expect(again["event_id"] as? String == "$root")
         let relation = try #require(content["m.relates_to"] as? [String: Any])
         #expect(relation["rel_type"] as? String == "m.thread" && relation["event_id"] as? String == "$root")
-        let mentions = try #require(content["m.mentions"] as? [String: Any])
-        #expect(
-            mentions["user_ids"] as? [String] == ["@alice:localhost", "@carol:localhost"] && mentions["room"] == nil)
-        let html = try #require(content["formatted_body"] as? String)
-        #expect(html.contains("href=\"https://matrix.to/#/@alice:localhost\"") && html.contains("&lt;b&gt;<br>[docs]"))
     }
 
-    nonisolated private static func history(_ count: Int) -> [[String: Any]] {
+    // capability: agents.cli
+    @Test(
+        "Markdown arrives formatted, and a person is notified when a message links them or gives their full ID",
+        arguments: [
+            (
+                "**Done**, [Nikita · Claude](https://matrix.to/#/@nikita:localhost), see `@dan:localhost`\nnext line",
+                """
+                <p><strong>Done</strong>, <a href="https://matrix.to/#/@nikita:localhost">Nikita · Claude</a>, see \
+                <code>@dan:localhost</code><br>next line</p>
+                """, ["@nikita:localhost"]
+            ),
+            (
+                "“@carol:localhost”,**@alice:localhost**, not @bob, @room, git@localhost:repo or "
+                    + "https://localhost/?users=me,@bob:localhost",
+                """
+                <p>“<a href="https://matrix.to/#/@carol:localhost">@carol:localhost</a>”,\
+                <strong><a href="https://matrix.to/#/@alice:localhost">@alice:localhost</a></strong>, not @bob, @room, \
+                git@localhost:repo or \
+                <a href="https://localhost/?users=me,@bob:localhost">https://localhost/?users=me,@bob:localhost</a></p>
+                """, ["@alice:localhost", "@carol:localhost"]
+            ),
+            (
+                "## Plan\n\n1. one\n   - inner\n2. two\n\n   more\n\n> said\n\n---\n\n5. five",
+                """
+                <h2>Plan</h2><ol><li>one<ul><li>inner</li></ul></li><li>two<p>more</p></li></ol>\
+                <blockquote><p>said</p></blockquote><hr><ol start="5"><li>five</li></ol>
+                """, []
+            ),
+            (
+                "```swift\nlet a: [T] = \"<b>\"\n\nlet b = 1\n```\n~~old~~ *new*",
+                """
+                <pre><code class="language-swift">let a: [T] = &quot;&lt;b&gt;&quot;
+
+                let b = 1
+                </code></pre><p><del>old</del> <em>new</em></p>
+                """, []
+            ),
+            (
+                "| a | b | c |\n|---|---|---|\n| 1 |  | 3 |",
+                "<table><tr><th>a</th><th>b</th><th>c</th></tr><tr><td>1</td><td></td><td>3</td></tr></table>", []
+            ),
+            (
+                "@alice:localhost,@carol:localhost [https://localhost](https://localhost)",
+                """
+                <p><a href="https://matrix.to/#/@alice:localhost">@alice:localhost</a>,\
+                <a href="https://matrix.to/#/@carol:localhost">@carol:localhost</a> \
+                <a href="https://localhost">https://localhost</a></p>
+                """, ["@alice:localhost", "@carol:localhost"]
+            ),
+            (
+                "[https://localhost](https://localhost)",
+                #"<p><a href="https://localhost">https://localhost</a></p>"#, []
+            ),
+            // HTML typed in the text is text, and a link that isn't one for the web says where it led.
+            (
+                "Vec<String> is *generic*, [Box](src/Box.swift:12)",
+                "<p>Vec&lt;String&gt; is <em>generic</em>, Box (src/Box.swift:12)</p>", []
+            ),
+        ])
+    func markdown(text: String, html: String, people: [String]) async throws {
+        let room = SentContent(noHandle: .init())
+        _ = try await AgentRoom.send(text, to: room)
+        let content = try #require(room.sent.all.first)
+        let message = try #require(try JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+        #expect(message["body"] as? String == text)
+        #expect(message["formatted_body"] as? String == html)
+        let mentions = try #require(message["m.mentions"] as? [String: Any])
+        #expect(mentions["user_ids"] as? [String] == people && mentions["room"] == nil)
+    }
+
+    nonisolated private static func history(_ count: Int, deleted: Int? = nil) -> [[String: Any]] {
         (1...count).reversed().map { number in
-            [
+            var event: [String: Any] = [
                 "type": "m.room.message", "event_id": "$\(number)", "sender": "@alice:localhost",
                 "origin_server_ts": number * 1_000, "content": ["msgtype": "m.text", "body": "\(number)"],
             ]
+            guard number == deleted else { return event }
+            event["content"] = [String: Any]()
+            event["unsigned"] = [
+                "redacted_because": [
+                    "type": "m.room.redaction", "event_id": "$gone", "sender": "@alice:localhost",
+                    "origin_server_ts": 50_000, "redacts": "$\(number)", "content": [:],
+                ]
+            ]
+            return event
         }
     }
 
@@ -107,6 +185,19 @@ struct AgentRoomTests {
         for _ in 1...2 {
             #expect(try await AgentRoom.read(room, limit: 40).map(\.body) == (6...45).map(String.init))
         }
+    }
+
+    // capability: agents.cli
+    @Test("Reading on from a message gives what came next, oldest first, even when that message is deleted")
+    func readOn() async throws {
+        let server = try await FakeHomeserver(room: "!agent:localhost", messages: Self.history(45, deleted: 5))
+        let scratch = try TemporaryDirectory()
+        let client = try await signIn("me", to: server, in: scratch)
+        let room = try await client.joinRoomById(roomId: server.room)
+        #expect(try await AgentRoom.read(room, after: "$5", limit: 3).map(\.body) == ["6", "7", "8"])
+        #expect(try await AgentRoom.read(room, after: "$43", limit: 20).map(\.body) == ["44", "45"])
+        #expect(try await AgentRoom.read(room, after: "$45", limit: 20).isEmpty)
+        await #expect(throws: (any Error).self) { try await AgentRoom.read(room, after: "$elsewhere", limit: 3) }
     }
 
     // capability: agents.cli

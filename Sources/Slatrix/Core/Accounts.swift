@@ -207,9 +207,7 @@ import Observation
             agent.userID = user.id
             try updateAgent(agent)
         }
-        if user.name != agent.form.displayName {
-            try await service.setProfile(name: agent.form.displayName)
-        }
+        try await service.setProfile(name: agent.form.displayName)
         guard service.agentStoreID == storeID else { throw MatrixServiceError.signedOut }
         if grants[storeID] == nil {
             try save(AgentAccess(enabled: true), for: service)
@@ -224,7 +222,14 @@ import Observation
         Task { try? await service.signDevice(password: agent.password) }
     }
 
-    var senderName: String? { services.count > 1 ? current.user?.id : nil }
+    /// Who is writing, once there is more than one account: your name, with your ID when another account shares it.
+    var senderName: String? {
+        guard services.count > 1, let user = current.user else { return nil }
+        let shared = services.contains { $0 !== current && $0.user?.name == user.name }
+        return shared ? "\(user.name) (\(user.id))" : user.name
+    }
+
+    var hasAgents: Bool { grants.values.contains(where: \.enabled) }
 
     /// Whom `--as` may mean: a full ID, or a username when only one account has it. An old prompt's name stays with
     /// the account it was made for, even without access or with its session closed, so it never reaches another.
@@ -345,26 +350,43 @@ import Observation
     func execute(_ arguments: [String]) async throws -> String {
         let command = try AgentCommand(arguments)
         func json(_ value: some Encodable) throws -> String {
-            String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return String(decoding: try encoder.encode(value), as: UTF8.self)
         }
-        let denied = MatrixServiceError.request("Identity or channel unavailable. Check slatrix identities and rooms.")
+        let changed = MatrixServiceError.request("This account’s access changed. Try again.")
+        func list(_ names: [String]) -> String { names.map { "“\($0)”" }.joined(separator: ", ") }
         func account(_ name: String) throws -> MatrixService {
             let matches = agents(named: name)
-            guard matches.count == 1, let service = matches.first, access(for: service).enabled else { throw denied }
+            guard matches.count == 1, let service = matches.first, access(for: service).enabled else {
+                let allowed = services.filter { access(for: $0).enabled }.compactMap(\.user?.id)
+                let reason =
+                    matches.count > 1 ? "Several accounts are called “\(name)”" : "“\(name)” has no agent access"
+                throw MatrixServiceError.request(
+                    allowed.isEmpty
+                        ? "No account has agent access. Turn it on in Slatrix, in Accounts & Agents."
+                        : "\(reason). Use \(list(allowed)).")
+            }
             return service
         }
         func destination(_ service: MatrixService, _ target: String, write: Bool) throws -> ChatRoom {
             let access = access(for: service)
-            let matches = service.rooms.filter { room in
-                guard access.permission(for: room) != .off else { return false }
-                return target.hasPrefix("!") ? room.id == target : "#" + room.name == target
+            let allowed = service.rooms.filter { access.permission(for: $0) != .off }
+            // What may be an ID is never a name, so a channel can't take the messages meant for one closed to the agent.
+            let matches = allowed.filter {
+                target.hasPrefix("!") ? $0.id == target : target == $0.name || target == "#" + $0.name
             }
             if matches.count > 1 {
-                throw MatrixServiceError.request("Several channels have that name. Use a room ID from slatrix rooms.")
+                throw MatrixServiceError.request("Several channels have that name. Use an id from rooms.")
             }
-            guard let room = matches.first else { throw denied }
+            guard let room = matches.first else {
+                throw MatrixServiceError.request(
+                    allowed.isEmpty
+                        ? "This account has no channels yet. Add them in Slatrix, in Accounts & Agents."
+                        : "This account has no channel “\(target)”. It has \(list(allowed.map(\.name))).")
+            }
             if write && access.permission(for: room) != .write {
-                throw MatrixServiceError.request("This channel is read-only for this identity.")
+                throw MatrixServiceError.request("This account can only read this channel.")
             }
             return room
         }
@@ -384,21 +406,22 @@ import Observation
                     guard permission != .off else { return nil }
                     return ["id": room.id, "name": room.name, "access": permission.rawValue]
                 })
-        case .read(let name, let target, let thread, let limit):
+        case .read(let name, let target, let thread, let after, let limit):
             let service = try account(name)
             let session = service.notificationSessionID
             let id = try destination(service, target, write: false).id
-            let messages = try await AgentRoom.read(service.agentRoom(id), thread: thread, limit: limit)
+            let messages = try await AgentRoom.read(
+                service.agentRoom(id), thread: thread, after: after, limit: limit)
             guard service.notificationSessionID == session, try destination(service, id, write: false).id == id
-            else { throw denied }
+            else { throw changed }
             return try json(messages)
         case .send(let name, let target, let thread, let body):
             let service = try account(name)
             let session = service.notificationSessionID
             let id = try destination(service, target, write: true).id
             let event = try await AgentRoom.send(body, thread: thread, to: service.agentRoom(id)) {
-                guard service.notificationSessionID == session else { throw denied }
-                _ = try destination(service, id, write: true)
+                guard service.notificationSessionID == session, try destination(service, id, write: true).id == id
+                else { throw changed }
             }
             return try json(["eventID": event])
         }

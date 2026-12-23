@@ -2159,7 +2159,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 }
             })
         let id = try newClient.userId()
-        user = ChatUser(id: id, name: id)
+        user = ChatUser(id: id, name: DisplayNames.own(id, profile: nil))
         savedMessages.attach(newClient, accountID: id)
         verificationAttachTask = Task { [weak self] in
             guard let self, self.sessionGeneration == generation else { return }
@@ -2282,15 +2282,17 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
 
     private func loadInitialProfile() {
-        guard needsInitialProfileLoad, profileLoadTask == nil, let activeClient = client else { return }
+        guard needsInitialProfileLoad, profileLoadTask == nil, let activeClient = client, let id = user?.id
+        else { return }
         let generation = sessionGeneration
         let loadedProfileRevision = profileRevision
         let loadedAvatarRevision = avatarRevision
         profileLoadTask = Task { [weak self] in
             defer { if let self, self.sessionGeneration == generation { self.profileLoadTask = nil } }
             do {
-                let name = try await activeClient.displayName()
-                let avatar = try await activeClient.avatarUrl()
+                // The SDK's displayName() fails for a profile without a name.
+                let profile = try await activeClient.getProfile(userId: id)
+                let avatar = profile.avatarUrl
                 guard let self, self.sessionGeneration == generation, !Task.isCancelled else { return }
                 if let avatar {
                     // Warm the own avatar before publishing `user.avatarURL` so the sidebar footer Menu label draws
@@ -2301,7 +2303,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     guard self.sessionGeneration == generation, !Task.isCancelled else { return }
                 }
                 self.needsInitialProfileLoad = false
-                if self.profileRevision == loadedProfileRevision { self.user?.name = name }
+                if self.profileRevision == loadedProfileRevision {
+                    self.user?.name = DisplayNames.own(id, profile: profile.displayName)
+                }
                 if self.avatarRevision == loadedAvatarRevision { self.user?.avatarURL = avatar }
             } catch {
                 guard let self, self.sessionGeneration == generation, !Task.isCancelled else { return }
@@ -6547,7 +6551,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             sessionGeneration == generation, user?.id == id
         else { return }
         // An edit saved here meanwhile is newer than what the server just said.
-        if profileRevision == names { user?.name = DisplayNames.name(id, member: nil, global: profile.displayName) }
+        if profileRevision == names { user?.name = DisplayNames.own(id, profile: profile.displayName) }
         if avatarRevision == avatars { user?.avatarURL = profile.avatarUrl }
     }
     /// Uploads `photo` as your profile photo, or removes yours when nil.

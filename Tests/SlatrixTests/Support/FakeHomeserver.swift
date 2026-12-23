@@ -161,7 +161,9 @@ final class FakeHomeserver: @unchecked Sendable {
             if ["interrupted", "late"].contains(user), attempts(user) < 2 {
                 return (403, ["errcode": "M_FORBIDDEN", "error": "No such account"])
             }
-            let id = ["waiting", "lost", "interrupted", "late"].contains(user) ? "@\(user):localhost" : "@me:localhost"
+            let id =
+                ["waiting", "lost", "interrupted", "late", "nameless"].contains(user)
+                ? "@\(user):localhost" : "@me:localhost"
             return (200, ["access_token": "test", "user_id": id, "device_id": "TEST"])
         }
         if method == "POST", path.hasSuffix("/logout") { return (200, [:]) }
@@ -210,7 +212,10 @@ final class FakeHomeserver: @unchecked Sendable {
             return (200, result)
         }
         // GET /_matrix/client/v3/profile/{user}[/{field}], which the app reads once signed in.
-        if method == "GET", segments.count >= 5, segments[3] == "profile" { return (200, ["displayname": "Me"]) }
+        if method == "GET", segments.count >= 5, segments[3] == "profile" {
+            let nameless = segments[4] == "@nameless:localhost"
+            return (200, nameless ? ["avatar_url": "mxc://localhost/photo"] : ["displayname": "Me"])
+        }
         // POST /_matrix/client/v3/rooms/{room}/join
         if method == "POST", segments.count == 6, segments[4] == room, segments[5] == "join" {
             return (200, ["room_id": room])

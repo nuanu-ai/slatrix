@@ -122,16 +122,32 @@ struct ProfileEditingTests {
         #expect(matrix.user?.avatarURL == nil)
     }
 
+    @Test("Until your profile has a name you go by your username, never by your full ID")
+    func namelessProfile() async throws {
+        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
+        let root = try TemporaryDirectory()
+        let matrix = MatrixService(
+            credentials: SecureSessionStore(file: root.path("sessions")),
+            storeRoots: [root.path("data"), root.path("cache")])
+        try await matrix.login(homeserver: server.url, username: "nameless", password: "secret")
+        #expect(matrix.user?.name == "nameless")
+        // The photo arrives with the profile that has no name.
+        try #require(await eventually { matrix.user?.avatarURL != nil })
+        #expect(matrix.user?.name == "nameless")
+        await matrix.stopForChecks()
+    }
+
     @Test("A name and photo changed on another device show once Slatrix is back in front")
     func refreshFromAnotherDevice() async {
         let client = ProfileClient()
-        client.name = "Ana Lima"
+        // The emoji joins two with a hidden character, which in someone else's name would add their ID.
+        client.name = "Ana 👩‍💻"
         client.avatar = "mxc://example.org/new"
         let matrix = signedIn(client)
 
         await matrix.refreshOwnProfile()
 
-        #expect(matrix.user?.name == "Ana Lima")
+        #expect(matrix.user?.name == "Ana 👩‍💻")
         #expect(matrix.user?.avatarURL == "mxc://example.org/new")
     }
 
