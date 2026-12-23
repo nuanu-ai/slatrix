@@ -3671,8 +3671,8 @@ extension TimelineHostedTests {
     }
 
     // capability: conversation.new-below
-    @Test("Around an older message, and back in a conversation left with a count, there is none")
-    func staleCountGoes() async throws {
+    @Test("Around an older message there is no count")
+    func noCountAroundOlder() async throws {
         VoiceOver.listen()
         defer { VoiceOver.done() }
         let old = Self.messages(0..<40)
@@ -3686,15 +3686,6 @@ extension TimelineHostedTests {
         harness.service.focusedEventID = "Message-5"
         harness.hosting.rootView = fixture
         #expect(await shows(harness, "Jump to recent"))
-        // Another conversation, then this one, read elsewhere meanwhile.
-        harness.service.focusedEventID = nil
-        await harness.service.selectRoom("!other:example.org")
-        harness.service.selectedRoomID = Self.room.id
-        fixture.timeline = 2
-        harness.hosting.rootView = fixture
-        await settle(harness) { harness.top(of: "New 1") != nil }
-        harness.scroll(toTop: harness.clip.bounds.minY - 300)
-        #expect(await eventually { harness.top(of: "New 1") == nil } && buttons(harness).isEmpty)
     }
 
     // capability: conversation.new-below

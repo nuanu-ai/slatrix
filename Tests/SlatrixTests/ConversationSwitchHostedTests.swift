@@ -583,7 +583,7 @@ struct ConversationSwitchHostedTests {
     }
 
     // capability: conversation.new-below
-    @Test("Nothing shown in a window that isn't active counts as seen")
+    @Test("Nothing shown in a window that isn't active counts as seen until the conversation opens again")
     func inactiveWindowSeesNothing() async throws {
         VoiceOver.listen()
         defer { VoiceOver.done() }
@@ -604,6 +604,20 @@ struct ConversationSwitchHostedTests {
         try #require(await eventually { harness.sample().rows["$s0-41"] != nil && !count() })
         scroll(harness, by: -40)
         #expect(await eventually { count() })
+        // Opened again, what it opens with counts as seen, so the count isn't left over.
+        harness.rooms[1].buildGate.arm()
+        defer { harness.rooms[1].buildGate.release() }
+        let matrix = harness.matrix
+        harness.menu("next-conversation")
+        try #require(await eventually { matrix.selectedRoomID == harness.rooms[1].id() })
+        harness.menu("back")
+        try #require(
+            await eventually {
+                matrix.selectedRoomID == harness.rooms[0].id() && harness.sample().rows["$s0-41"] != nil
+            })
+        scroll(harness, by: -40)
+        await drainMainActor()
+        #expect(!count())
     }
 
     /// Room `index` with a thread on its message `root` holding `$reply`.
