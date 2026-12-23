@@ -216,14 +216,12 @@ struct TimelineView: View {
                 JumpButtons(
                     state: jumps, reply: wayBack, onBack: onBack ?? { _ in },
                     onRecent: {
-                        if !thread && matrix.focusedEventID != nil {
-                            if let onJumpToLatest {
-                                onJumpToLatest()
-                            } else {
-                                Task { await matrix.selectRoom(room.id) }
-                            }
-                        } else {
-                            scroller.scrollToBottom()
+                        if live { scroller.scrollToBottom() }
+                        guard !thread else { return }
+                        if let onJumpToLatest {
+                            onJumpToLatest()
+                        } else if !live {
+                            Task { await matrix.selectRoom(room.id) }
                         }
                     }
                 )

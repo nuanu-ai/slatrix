@@ -583,6 +583,44 @@ struct ConversationSwitchHostedTests {
     }
 
     // capability: conversation.new-below
+    @Test("Jump to recent drops a quote still loading, and the conversation is at once open for a reply")
+    func recentDropsQuote() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await quoting([110: "$q-60", 60: "$far"])
+        defer { harness.close() }
+        let room = harness.rooms[0]
+        room.focusedItems = [FakeTimelineItem(textEvent("$far", body: "Far"))]
+        try follow("$q-110", harness)
+        try #require(await eventually { harness.sample().rows["$q-60"] != nil && leadsBack(harness) })
+        // The button comes once the reader scrolls.
+        scroll(harness, by: -20)
+        room.eventGate.arm()
+        defer { room.eventGate.release() }
+        try follow("$q-60", harness)
+        try #require(await eventually { room.eventGate.isWaiting })
+        try #require(await eventually { !accessible("Jump to recent", in: harness.hosting).isEmpty })
+        try press("Jump to recent", in: harness.hosting)
+        #expect(await eventually { harness.sample().rows["$q-119"] != nil && !leadsBack(harness) })
+        let cell = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first {
+                guard case .message(let entry) = $0.entry?.kind else { return false }
+                return $0.window != nil && entry.message.eventID == "$q-118"
+            })
+        let event = try #require(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let item = try #require(cell.menu(for: event)?.items.first { $0.identifier?.rawValue == "reply" })
+        _ = item.target?.perform(item.action, with: item)
+        #expect(await eventually { !accessible("Cancel reply", in: harness.hosting).isEmpty })
+        room.eventGate.release()
+        await harness.idle()
+        #expect(harness.sample().rows["$q-119"] != nil && harness.sample().rows["$far"] == nil)
+        #expect(!leadsBack(harness))
+    }
+
+    // capability: conversation.new-below
     @Test("Nothing shown in a window that isn't active counts as seen until the conversation opens again")
     func inactiveWindowSeesNothing() async throws {
         VoiceOver.listen()

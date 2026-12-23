@@ -136,6 +136,45 @@ struct ActivityHostedTests {
             })
     }
 
+    // capability: conversation.new-below
+    @Test("Jump to recent drops a thread reply still opening from Activity, its thread too")
+    func recentDropsReply() async throws {
+        let room = FakeOpenRoom(
+            "!activity:example.org",
+            cached: (0..<80).map { FakeTimelineItem(textEvent("$m-\($0)", body: "Message \($0)")) })
+        room.threadRoots = ["$reply": "$m-0"]
+        room.threadItems = [FakeTimelineItem(textEvent("$reply", body: "Reply"))]
+        room.lookupGate.arm()
+        let body = "Reply \(UUID().uuidString)"
+        let (matrix, hosting, window) = host(room, item: item("$reply", body: body, root: "$m-0"), key: true)
+        VoiceOver.listen()
+        defer {
+            VoiceOver.done()
+            room.lookupGate.release()
+            window.contentView = nil
+            window.close()
+        }
+        await matrix.selectRoom(room.id())
+        await click(body, in: hosting)
+        try #require(await eventually { room.lookupGate.isWaiting })
+        func pane() -> TimelineScrollView? {
+            func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            hosting.layoutSubtreeIfNeeded()
+            return views(hosting).lazy.compactMap { $0 as? TimelineScrollView }.first
+        }
+        try #require(await eventually { (pane()?.documentView?.frame.height ?? 0) > 2_000 })
+        let clip = try #require(pane()).contentView
+        clip.setBoundsOrigin(NSPoint(x: 0, y: 0))
+        func recent() -> [AnyObject] { accessible("Jump to recent", in: hosting) }
+        try #require(await eventually { !recent().isEmpty })
+        #expect(recent().contains { $0.accessibilityPerformPress?() == true })
+        room.lookupGate.release()
+        // The reply's own lookup, let go first, has come back once a later one has.
+        _ = try await room.loadOrFetchEvent(eventId: "$reply")
+        await drainMainActor()
+        #expect(matrix.threadOpening == nil && matrix.jump == nil && matrix.errorMessage == nil)
+    }
+
     // capability: home.open-mention
     @Test("The channel count opens the exact reply and clears the mention once visible")
     func channelMentionButton() async throws {

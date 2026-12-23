@@ -1384,7 +1384,7 @@ struct RootView: View {
                         onOpenProfile: openProfile,
                         canPinMessages: canPin(room), onTogglePin: togglePin,
                         onReport: { [timeline = matrix.shownTimelineID] in matrix.record($0, timeline: timeline) },
-                        onJumpToLatest: { selectRoom(room.id) }, unreadAnchor: unreadAnchor,
+                        onJumpToLatest: { jumpToLatest(room.id) }, unreadAnchor: unreadAnchor,
                         editing: editTarget?.surface == .conversation, onForward: startForward,
                         onEditCaption: startCaption,
                         onOpenMedia: { [viewer] in viewer.open($0, surface: .conversation) },
@@ -2324,6 +2324,13 @@ struct RootView: View {
                 }
             }
         }
+    }
+    /// A live conversation scrolls to its newest message itself; what was still opening in it is dropped.
+    private func jumpToLatest(_ id: String) {
+        guard matrix.focusedEventID == nil else { return selectRoom(id) }
+        guard matrix.leaveJump() else { return }
+        navigationGeneration = UUID()
+        pendingRoomID = nil
     }
     /// A thread in the conversation on screen opens beside it, which stays as it is; one elsewhere opens with its
     /// conversation.

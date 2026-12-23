@@ -3747,6 +3747,24 @@ extension TimelineHostedTests {
         #expect(await shows(harness, "1 new message"))
     }
 
+    // capability: conversation.new-below
+    @Test("The newest message chosen, a message still to come from history no longer takes the screen")
+    func recentDropsFocus() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<80)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 2_000)
+        #expect(await shows(harness, "Jump to recent"))
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Older-0")
+        await settle(harness) { harness.cell(showing: "Message-79") == nil }
+        try press("Jump to recent", harness)
+        harness.service.messages = Self.messages(0..<20, prefix: "Older") + old
+        #expect(await eventually { harness.rowCount > 100 })
+        #expect(abs(harness.distanceFromBottom) < 1)
+    }
+
     /// Eight messages a day.
     private static func daily(_ count: Int) -> [ChatMessage] {
         zip(0..., messages(0..<count)).map { index, message in

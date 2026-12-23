@@ -2760,14 +2760,21 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         return await setupRoom(id, focus: .live(hideThreadedEvents: true), eventID: nil, containing: eventID)
     }
 
-    /// Shows a conversation whose live timeline is still open, rows and all, in the frame of the click. False when
-    /// none is open, or when it does not hold `anchor`.
+    /// The reader went to the newest message: the ways back end, and a jump still loading is dropped. Whether one was.
+    func leaveJump() -> Bool {
+        defer { jumping = nil }
+        jump?.back = []
+        return jumping != nil
+    }
+
     /// Clears any in-flight or remembered message jump on a plain conversation visit.
     func clearJump() {
         jump = nil
         jumping = nil
     }
 
+    /// Shows a conversation whose live timeline is still open, rows and all, in the frame of the click. False when
+    /// none is open, or when it does not hold `anchor`.
     func showRecentRoom(_ id: String, containing anchor: String? = nil) -> Bool {
         guard connectionStopTask == nil, client != nil, !isPreview else { return false }
         func holds(_ kept: KeptTimeline) -> Bool {

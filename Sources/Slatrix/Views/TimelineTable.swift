@@ -373,6 +373,7 @@ struct TimelineTable: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in self?.placeToolbar() }
         }
         configuration.scroller.bottom = { [weak self] in
+            self?.pendingFocus = nil
             self?.glide(to: .bottom)
             self?.afterScroll()
         }
