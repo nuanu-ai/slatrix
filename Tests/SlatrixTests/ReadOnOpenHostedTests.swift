@@ -64,6 +64,24 @@ struct ReadOnOpenHostedTests {
         #expect(harness.matrix.focusedEventID == "$old" && harness.shows("$m0"))
         harness.room.forwardGate.release()
     }
+
+    // capability: conversation.read
+    @Test("A click on the channel that is open and read reads nothing that comes below the screen after it")
+    func clickedAgain() async throws {
+        let harness = try open(Self.messages(0..<100), readTo: "$m99")
+        defer { harness.close() }
+        #expect(await harness.open(showing: "$m99"))
+        #expect(await eventually { receipts(harness) == ["read:$m99", "fully:$m99"] })
+        NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": "next-conversation"])
+        await longEnoughToRead()
+        harness.scroll(by: -3_000)
+        #expect(await eventually { !harness.shows("$m99") })
+        try harness.arrive("$new")
+        #expect(await eventually { harness.matrix.messages.last?.eventID == "$new" })
+        await longEnoughToRead()
+        #expect(!receipts(harness).contains("read:$new") && !harness.shows("$new"))
+    }
+
     // capability: conversation.read
     @Test("Going to an older message from a notification leaves the channel unread")
     func jump() async throws {

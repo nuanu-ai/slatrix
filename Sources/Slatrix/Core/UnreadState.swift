@@ -107,11 +107,17 @@ enum UnreadMapping {
 
 @MainActor
 enum UnreadSDKActions {
-    static func acknowledge(timeline: Timeline, eventID: String, validate: () throws -> Void) async throws {
+    static func acknowledge(
+        timeline: Timeline, eventID: String, isLatest: Bool = true, validate: () throws -> Void
+    ) async throws {
         try validate()
-        // On the timeline's latest event, not the message: the SDK never points a receipt at your own message, so after
-        // one the server would still count what others added to it, a reaction say, as unread.
-        try await timeline.markAsRead(receiptType: .read)
+        if isLatest {
+            // On the timeline's latest event, not the message: the SDK never points a receipt at your own message, so
+            // after one the server would still count what others added to it, a reaction say, as unread.
+            try await timeline.markAsRead(receiptType: .read)
+        } else {
+            try await timeline.sendReadReceipt(receiptType: .read, eventId: eventID)
+        }
         try validate()
         try await timeline.sendReadReceipt(receiptType: .fullyRead, eventId: eventID)
         try validate()

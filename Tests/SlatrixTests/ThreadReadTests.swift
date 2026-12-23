@@ -386,8 +386,8 @@ struct ThreadReadTests {
         let context = ReadStateContext(
             accountID: target.accountID, sessionGeneration: f.session, timelineGeneration: f.selection,
             roomID: f.roomID, selectedRoomID: f.roomID, latestVisibleEventID: f.rootID, isJoined: true,
-            isMainTimeline: true, isLiveTimeline: true, isAtBottom: true, isWindowActive: true, isWindowVisible: true,
-            isWindowUnoccluded: true)
+            isMainTimeline: true, isLiveTimeline: true, isCaughtUp: true, isAtBottom: true, isWindowActive: true,
+            isWindowVisible: true, isWindowUnoccluded: true)
         let reader = Reader()
         f.main.failsNextWrites = 1
         f.main.gate.arm()

@@ -907,6 +907,14 @@ private final class TimelineObserver: TimelineListener, @unchecked Sendable {
     }
 }
 
+/// The items a timeline holds, for a one-time look.
+private final class LatestItems: TimelineListener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [TimelineItem] = []
+    var values: [TimelineItem] { lock.withLock { items } }
+    func onUpdate(diff: [TimelineDiff]) { lock.withLock { items.apply(diff.map(\.change)) } }
+}
+
 private final class RoomsObserver: RoomListEntriesListener, @unchecked Sendable {
     let callback: @Sendable ([RoomListEntriesUpdate]) -> Void
     init(_ callback: @escaping @Sendable ([RoomListEntriesUpdate]) -> Void) { self.callback = callback }
@@ -5555,16 +5563,12 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
     #endif
 
-    /// `opening` reads a conversation as it opens, to its newest message even when its timeline is loaded around an
-    /// older one and doesn't hold it.
     func markVisibleRead(
-        _ target: ReadReceiptTarget, opening: Bool = false, retries: [Duration] = receiptRetries,
-        isCurrent: @escaping @MainActor () -> Bool
+        _ target: ReadReceiptTarget, retries: [Duration] = receiptRetries, isCurrent: @escaping @MainActor () -> Bool
     ) async throws {
         guard lastAutomaticReceipt != target else { return }
-        let originalTimeline = try validatedReadTimeline(target, opening: opening)
+        let originalTimeline = try validatedReadTimeline(target)
         let originalRoom = try requireRoom(target.roomID)
-        let isLive = focusedEventID == nil
         var marked = false
         do {
             try await retryingReceipt(retries) {
@@ -5572,19 +5576,13 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     guard let self else { throw CancellationError() }
                     // Asked before each write, as when the attempt starts, so Mark unread meanwhile stops the rest.
                     let check = {
-                        _ = try self.validatedReadTimeline(target, opening: opening)
+                        _ = try self.validatedReadTimeline(target)
                         guard isCurrent() else { throw CancellationError() }
                     }
-                    let (timeline, newest) =
-                        isLive ? (originalTimeline, target.eventID) : try await self.liveEnd(of: originalRoom)
-                    try await UnreadSDKActions.acknowledge(timeline: timeline, eventID: newest, validate: check)
-                    if self.rooms.first(where: { $0.id == target.roomID })?.isMarkedUnread == true
-                        || self.locallyMarkedUnreadRooms.contains(target.roomID)
-                    {
-                        try await originalRoom.setUnreadFlag(newValue: false)
-                        self.locallyMarkedUnreadRooms.remove(target.roomID)
-                        try check()
-                    }
+                    try await UnreadSDKActions.acknowledge(
+                        timeline: originalTimeline, eventID: target.eventID, validate: check)
+                    try await self.lowerUnreadFlag(of: originalRoom)
+                    try check()
                     self.lastAutomaticReceipt = target
                     marked = true
                     self.requestRefresh()
@@ -5599,27 +5597,86 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         if marked { await notifications?.withdrawRooms([target.roomID], includeThreads: false) }
     }
 
-    /// A conversation's live timeline and its newest message.
-    private func liveEnd(of room: Room) async throws -> (Timeline, String) {
-        let live = try await room.timelineWithConfiguration(configuration: Self.liveConfiguration)
-        let observer = TimelineObserver { _, _, _ in }
-        let listener = await live.addListener(listener: observer)
-        defer { listener.cancel() }
-        let messages = observer.snapshot.items.reversed().lazy.compactMap { item in
-            item.asEvent().flatMap { MatrixMapping.message($0, roomID: room.id(), ownUserID: self.user?.id) }
+    /// Reads a conversation the reader opened, as Slack does: all it held by then, wherever it opened, and nothing that
+    /// came later. `opening` keeps how far that was for an attempt after this one.
+    func readOpened(
+        _ opening: ConversationOpening, retries: [Duration] = receiptRetries,
+        reaches: @escaping @MainActor (String) -> Void, isCurrent: @escaping @MainActor () -> Bool
+    ) async throws {
+        guard let account = user?.id else { throw CancellationError() }
+        let room = try requireRoom(opening.roomID)
+        let session = sessionGeneration
+        var end = opening.end
+        try await retryingReceipt(retries) {
+            try await readDelivery.perform(roomID: opening.roomID) { [weak self] in
+                guard let self else { throw CancellationError() }
+                let check = {
+                    try Task.checkCancellation()
+                    guard !self.isPreview, self.connectionStopTask == nil, self.sessionGeneration == session,
+                        self.selectedRoomID == opening.roomID, room.membership() == .joined, isCurrent()
+                    else { throw CancellationError() }
+                }
+                try check()
+                let (timeline, newest) = try await self.liveEnd(of: room)
+                try check()
+                if end == nil {
+                    reaches(newest)
+                    // Before anything newer can alert.
+                    await self.notifications?.withdrawRooms([opening.roomID], includeThreads: false)
+                }
+                let through = end ?? newest
+                end = through
+                let target = ReadReceiptTarget(
+                    accountID: account, sessionGeneration: session, timelineGeneration: self.selection,
+                    roomID: opening.roomID, eventID: through)
+                guard self.lastAutomaticReceipt != target else { return }
+                try await UnreadSDKActions.acknowledge(
+                    timeline: timeline, eventID: through, isLatest: through == newest, validate: check)
+                try await self.lowerUnreadFlag(of: room)
+                try check()
+                self.lastAutomaticReceipt = target
+                self.requestRefresh()
+            }
         }
-        guard let newest = messages.first(where: { !$0.isSystem && $0.eventID.hasPrefix("$") }) else {
-            throw CancellationError()
-        }
-        return (live, newest.eventID)
     }
 
-    private func validatedReadTimeline(_ target: ReadReceiptTarget, opening: Bool) throws -> Timeline {
+    private func lowerUnreadFlag(of room: Room) async throws {
+        let id = room.id()
+        guard rooms.first(where: { $0.id == id })?.isMarkedUnread == true || locallyMarkedUnreadRooms.contains(id)
+        else { return }
+        try await room.setUnreadFlag(newValue: false)
+        locallyMarkedUnreadRooms.remove(id)
+    }
+
+    /// The live timeline of the conversation on screen and its newest message, also when it is opened around an older
+    /// one, whose rows may end before the conversation does.
+    private func liveEnd(of room: Room) async throws -> (Timeline, String) {
+        func newest(_ messages: some Sequence<ChatMessage>) throws -> String {
+            guard let newest = messages.first(where: { !$0.isSystem && $0.eventID.hasPrefix("$") }) else {
+                throw MatrixServiceError.noRoom
+            }
+            return newest.eventID
+        }
+        if focusedEventID == nil { return (try requireTimeline(), try newest(messages.reversed())) }
+        let live = try await room.timelineWithConfiguration(configuration: Self.liveConfiguration)
+        let items = LatestItems()
+        let listener = await live.addListener(listener: items)
+        defer { listener.cancel() }
+        return (
+            live,
+            try newest(
+                items.values.reversed().lazy.compactMap { item in
+                    item.asEvent().flatMap { MatrixMapping.message($0, roomID: room.id(), ownUserID: self.user?.id) }
+                })
+        )
+    }
+
+    private func validatedReadTimeline(_ target: ReadReceiptTarget) throws -> Timeline {
         try Task.checkCancellation()
         guard !isPreview, connectionStopTask == nil, target.accountID == user?.id,
             target.sessionGeneration == sessionGeneration,
-            target.timelineGeneration == selection, target.roomID == selectedRoomID,
-            opening || focusedEventID == nil, target.eventID.hasPrefix("$"),
+            target.timelineGeneration == selection, target.roomID == selectedRoomID, focusedEventID == nil,
+            target.eventID.hasPrefix("$"),
             messages.last(where: { !$0.isSystem && $0.eventID.hasPrefix("$") })?.eventID == target.eventID,
             try requireRoom(target.roomID).membership() == .joined
         else { throw CancellationError() }

@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -152,18 +153,68 @@ class MatrixConversationTest {
         val room = ConversationRoom(timeline)
         val conversation = MatrixConversation(backgroundScope, room, work = work)
         conversation.state.first { it.rows.messages.isNotEmpty() }
+        assertTrue(conversation.markRead("\$one"))
+        repeat(2) { timeline.receipts.receive() }
+        room.markedUnread = true
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("stable-2", "\$two", "Lunch?"))))
+        conversation.state.first { it.rows.messages.size == 2 }
         timeline.receiptFailure = IllegalStateException("Offline")
-        val read = async { conversation.markRead("\$one") }
+        val read = async { conversation.markRead("\$two") }
         runCurrent()
 
-        val edited = TimelineItemContent.MsgLike(MsgLikeContent(
-            MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent("Hello, all", null)), "Hello, all", true, null)),
-            null, null, null))
-        timeline.emit(listOf(TimelineDiff.Set(0u, conversationItem("stable-1", "\$one", "Hello, all", content = edited))))
+        timeline.emit(listOf(TimelineDiff.Set(1u, conversationItem("stable-2", "\$two", "Lunch at noon?", content = edited("Lunch at noon?")))))
         timeline.receiptFailure = null
         assertFalse(read.await())
         assertTrue(room.markedUnread)
         assertTrue(timeline.receipts.tryReceive().isFailure)
+        conversation.close()
+    }
+
+    private fun edited(body: String) = TimelineItemContent.MsgLike(MsgLikeContent(
+        MsgLikeKind.Message(MessageContent(MessageType.Text(TextMessageContent(body, null)), body, true, null)), null, null, null))
+
+    // capability: conversation.read
+    @Test fun anOpeningThatWaitsForTheNetworkReadsNoFurtherThanItOpenedWith() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "Hello", timestamp = 1_000u)))
+        val room = ConversationRoom(timeline)
+        val conversation = MatrixConversation(backgroundScope, room, work = work)
+        conversation.state.first { it.rows.messages.size == 1 }
+        timeline.receiptFailure = IllegalStateException("Offline")
+        val through = mutableListOf<Long>()
+        val read = async { conversation.markRead("\$a", seen = false) { through += it } }
+        runCurrent()
+
+        timeline.emit(listOf(TimelineDiff.Set(0u, conversationItem("a", "\$a", "Hello, all", content = edited("Hello, all"), timestamp = 1_000u))))
+        timeline.unshownLatest = "\$edit"
+        conversation.state.first { it.rows.messages.single().body == "Hello, all" }
+        timeline.receiptFailure = null
+        assertTrue(read.await())
+        assertEquals(ReceiptType.READ to "\$a", timeline.receipts.receive())
+        assertEquals(ReceiptType.FULLY_READ to "\$a", timeline.receipts.receive())
+        assertEquals(listOf(1_000L), through)
+        assertFalse(room.markedUnread)
+        conversation.close()
+    }
+
+    // capability: conversation.read
+    @Test fun aMessageAfterAnOpeningTheNetworkLostIsReadOnlyOnceSeen() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "Hello", timestamp = 1_000u)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        conversation.state.first { it.rows.messages.size == 1 }
+        timeline.receiptFailure = IllegalStateException("Offline")
+        assertFalse(conversation.markRead("\$a", seen = false))
+        timeline.receiptFailure = null
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("b", "\$b", "Later", timestamp = 2_000u))))
+        conversation.state.first { it.rows.messages.size == 2 }
+
+        val through = mutableListOf<Long>()
+        assertTrue(conversation.markRead("\$b", seen = false) { through += it })
+        assertEquals(ReceiptType.READ to "\$a", timeline.receipts.receive())
+        assertEquals(ReceiptType.FULLY_READ to "\$a", timeline.receipts.receive())
+        assertTrue(conversation.markRead("\$b") { through += it })
+        assertEquals(ReceiptType.READ to "\$b", timeline.receipts.receive())
+        assertEquals(ReceiptType.FULLY_READ to "\$b", timeline.receipts.receive())
+        assertEquals(listOf(1_000L, 2_000L), through)
         conversation.close()
     }
 
@@ -292,6 +343,9 @@ class MatrixConversationTest {
         conversation.revisit()
         assertTrue(conversation.markRead("\$a"))
         assertTrue("Revisit after clearVisit must not trigger a duplicate receipt", timeline.receipts.tryReceive().isFailure)
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("b", "\$b", "Below the screen"))))
+        conversation.state.first { it.rows.messages.size == 2 }
+        assertFalse("Nor open it a second time", conversation.markRead("\$b", seen = false))
         conversation.close()
     }
 
@@ -302,6 +356,8 @@ class MatrixConversationTest {
         val timeline = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier")))
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
         conversation.state.first { it.rows.messages.size == 1 }
+        assertTrue("Opening the conversation reads it", conversation.markRead("\$old"))
+        repeat(2) { timeline.receipts.receive() }
 
         // A newly arrived undecrypted message is queued in the SDK listener before Compose observes it.
         timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("enc", "\$enc", "Waiting", content = undecrypted))))
@@ -326,8 +382,9 @@ class MatrixConversationTest {
         assertTrue(timeline.receipts.tryReceive().isFailure)
         assertTrue(conversation.markRead("\$c"))
 
-        conversation.revisit()
+        conversation.clearVisit()
         timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("d", "\$d", "Later still"))))
+        conversation.revisit()
         conversation.state.first { it.rows.messages.size == 4 }
         assertTrue("Coming back opens it again", conversation.markRead("\$d", seen = false))
         conversation.close()
@@ -335,14 +392,25 @@ class MatrixConversationTest {
 
     // capability: conversation.read
     @Test fun openingFarFromTheNewestMessageReadsTheConversationToIt() = runTest {
-        val live = ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest")))
-        val around = ConversationTimeline(listOf(conversationItem("read", "\$read", "Earlier"), conversationItem("next", "\$next", "Unread")))
+        val live = ConversationTimeline(emptyList())
+        val around = ConversationTimeline(listOf(conversationItem("read", "\$read", "Earlier", timestamp = 1_000u),
+            conversationItem("next", "\$next", "Unread", timestamp = 2_000u)))
         val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$read", resume = true, work = work)
         assertTrue(conversation.state.first { !it.loading }.focused)
+        val through = mutableListOf<Long>()
+        val read = async { conversation.markRead("\$next") { through += it } }
+        runCurrent()
 
-        assertTrue(conversation.markRead("\$next", seen = true))
+        // The newest messages come late, and the network loses the receipt for them once.
+        live.emit(listOf(TimelineDiff.PushBack(conversationItem("new", "\$new", "Latest", timestamp = 9_000u))))
+        live.receiptFailure = IllegalStateException("Offline")
+        advanceTimeBy(2_000)
+        live.emit(listOf(TimelineDiff.PushBack(conversationItem("later", "\$later", "After it opened", timestamp = 9_500u))))
+        live.receiptFailure = null
+        assertTrue(read.await())
         assertEquals(ReceiptType.READ to "\$new", live.receipts.receive())
         assertEquals(ReceiptType.FULLY_READ to "\$new", live.receipts.receive())
+        assertEquals(listOf(9_000L), through)
         assertTrue(around.receipts.tryReceive().isFailure)
         conversation.close()
     }
@@ -1324,6 +1392,9 @@ class MatrixConversationTest {
         conversation.loadOlder()
         timeline.pageStarted.await()
         assertEquals(MessageSendState.Sending, conversation.state.first { it.rows.messages.size == 2 }.rows.messages.last().sendState)
+        assertTrue("Opening the conversation reads it", conversation.markRead("\$old"))
+        repeat(2) { timeline.receipts.receive() }
+        room.markedUnread = true
 
         timeline.emit(listOf(TimelineDiff.Set(2u, conversationItem("stable-new", "\$new", "Delivered"))))
         conversation.state.first { it.rows.messages.last().body == "Delivered" }

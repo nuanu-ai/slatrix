@@ -13,6 +13,8 @@ struct ReadStateContext: Equatable {
     var isJoined = false
     var isMainTimeline = false
     var isLiveTimeline = false
+    /// Sync is up, so the newest message here is the newest there is.
+    var isCaughtUp = false
     /// Its newest message from the server is at or before the newest in view.
     var isAtBottom = false
     var isWindowActive = false
@@ -48,14 +50,31 @@ private struct ReadStateVisit: Equatable {
     }
 }
 
+/// Opening a conversation reads all it holds by then, as in Slack, wherever it opens. What comes later is read once it
+/// is seen.
+struct ConversationOpening: Equatable {
+    let visit = UUID()
+    let roomID: String
+    /// The newest message as it opened, once a read has begun, so no later attempt reads further.
+    var end: String?
+}
+
 /// Arm before requesting Mark unread, so an already-visible bottom cannot immediately clear it.
 struct ReadStateHold: Equatable {
-    /// The conversation this visit has yet to read. Opening one reads it, unless it is marked unread first.
-    var opening: String?
+    /// What this visit still has to read for having opened the conversation, unless it is marked unread first.
+    var opening: ConversationOpening?
     private var heldVisit: ReadStateVisit?
     private var heldToken: UUID?
 
-    init(opening: String? = nil) { self.opening = opening }
+    /// A click on a conversation opens it anew. A jump to a message doesn't open its unread ones, and within the
+    /// conversation on screen it isn't a new visit either.
+    mutating func select(_ roomID: String, eventID: String?, selectedRoomID: String?) {
+        if eventID == nil {
+            self = ReadStateHold(opening: ConversationOpening(roomID: roomID))
+        } else if roomID != selectedRoomID {
+            self = ReadStateHold()
+        }
+    }
 
     @discardableResult
     mutating func markUnread(_ context: ReadStateContext) -> UUID? {
@@ -170,12 +189,25 @@ enum ReadStatePolicy {
         return inMain == nil || inThread == nil ? nil : false
     }
 
+    static func opening(_ context: ReadStateContext, hold: ReadStateHold) -> ConversationOpening? {
+        guard let opening = hold.opening, opening.roomID == context.roomID, canRead(context),
+            context.latestVisibleEventID?.hasPrefix("$") == true,
+            reads(opening: true, seen: false, encrypted: false, markedUnread: hold.blocks(context))
+        else { return nil }
+        return opening
+    }
+
+    private static func canRead(_ context: ReadStateContext) -> Bool {
+        !context.isPreview && context.isCaughtUp && isShown(context)
+    }
+
     static func automaticTarget(_ context: ReadStateContext, hold: ReadStateHold = ReadStateHold())
         -> ReadReceiptTarget?
     {
-        guard !context.isPreview, isShown(context),
+        // Reading what it opened with comes first.
+        guard hold.opening?.roomID != context.roomID, canRead(context),
             reads(
-                opening: hold.opening == context.roomID, seen: context.isLiveTimeline && context.isAtBottom,
+                opening: false, seen: context.isLiveTimeline && context.isAtBottom,
                 encrypted: context.isLatestEncrypted, markedUnread: hold.blocks(context)),
             let account = context.accountID, valid(account, prefix: "@"), account.contains(":"),
             valid(context.roomID, prefix: "!"), let eventID = context.latestVisibleEventID, valid(eventID, prefix: "$"),

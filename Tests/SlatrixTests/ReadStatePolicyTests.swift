@@ -8,12 +8,13 @@ struct ReadStatePolicyTests {
     private static let visible = ReadStateContext(
         accountID: "@reader:example.org", sessionGeneration: UUID(), timelineGeneration: UUID(),
         roomID: "!room:example.org", selectedRoomID: "!room:example.org", latestVisibleEventID: "$rendered",
-        isJoined: true, isMainTimeline: true, isLiveTimeline: true, isAtBottom: true, isWindowActive: true,
-        isWindowVisible: true, isWindowUnoccluded: true)
+        isJoined: true, isMainTimeline: true, isLiveTimeline: true, isCaughtUp: true, isAtBottom: true,
+        isWindowActive: true, isWindowVisible: true, isWindowUnoccluded: true)
     static let ineligible: [(String, Change)] = [
         ("preview", { $0.isPreview = true }), ("not joined", { $0.isJoined = false }),
         ("thread timeline", { $0.isMainTimeline = false }),
         ("historical or pinned focus", { $0.isLiveTimeline = false }),
+        ("sync not up yet", { $0.isCaughtUp = false }),
         ("reading older messages", { $0.isAtBottom = false }), ("inactive app", { $0.isWindowActive = false }),
         ("closed or minimized window", { $0.isWindowVisible = false }),
         ("occluded window", { $0.isWindowUnoccluded = false }), ("modal sheet", { $0.hasModal = true }),
@@ -198,15 +199,46 @@ struct ReadStatePolicyTests {
     @Test("Marked unread before opening it has read it, a conversation stays unread after the hold ends too")
     func markUnreadEndsOpening() {
         let below = Self.changed { $0.isAtBottom = false }
-        var hold = ReadStateHold(opening: below.roomID)
-        #expect(ReadStatePolicy.automaticTarget(below, hold: hold) != nil)
+        var hold = ReadStateHold()
+        hold.select(below.roomID, eventID: nil, selectedRoomID: nil)
+        #expect(ReadStatePolicy.opening(below, hold: hold) != nil)
         hold.markUnread(below)
         let reloaded = Self.changed {
             $0.isAtBottom = false
             $0.timelineGeneration = UUID()
         }
         hold.observe(reloaded)
-        #expect(ReadStatePolicy.automaticTarget(reloaded, hold: hold) == nil)
+        #expect(!hold.blocks(reloaded) && ReadStatePolicy.opening(reloaded, hold: hold) == nil)
+    }
+
+    // capability: conversation.read
+    @Test("Opening a conversation reads it wherever it opens, but not before it is shown and sync is up")
+    func openingWaitsToBeShown() {
+        var hold = ReadStateHold()
+        hold.select(Self.visible.roomID, eventID: nil, selectedRoomID: nil)
+        let anywhere: [Change] = [
+            { $0.isLiveTimeline = false }, { $0.isAtBottom = false }, { $0.isLatestEncrypted = true },
+        ]
+        for change in anywhere { #expect(ReadStatePolicy.opening(Self.changed(change), hold: hold) != nil) }
+        let hidden: [Change] = [
+            { $0.isCaughtUp = false }, { $0.isWindowActive = false }, { $0.hasModal = true }, { $0.isCovered = true },
+            { $0.isMainTimeline = false }, { $0.latestVisibleEventID = nil }, Self.otherRoom,
+        ]
+        for change in hidden { #expect(ReadStatePolicy.opening(Self.changed(change), hold: hold) == nil) }
+    }
+
+    // capability: conversation.mark-unread
+    @Test("Following a quote within a conversation marked unread keeps it unread, and a click on it opens it anew")
+    func jumpWithinKeepsHold() {
+        let room = Self.visible.roomID
+        var hold = ReadStateHold()
+        hold.markUnread(Self.visible)
+        hold.select(room, eventID: "$quoted", selectedRoomID: room)
+        #expect(hold.blocks(Self.visible))
+        hold.select(room, eventID: nil, selectedRoomID: room)
+        #expect(ReadStatePolicy.opening(Self.visible, hold: hold) != nil)
+        hold.select(room, eventID: "$found", selectedRoomID: "!other:example.org")
+        #expect(ReadStatePolicy.opening(Self.visible, hold: hold) == nil)
     }
 
     @Test("Hiding and showing the window keeps a room marked unread")

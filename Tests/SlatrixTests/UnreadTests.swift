@@ -304,3 +304,92 @@ struct ReadStateSpecTests {
                 markedUnread: spec.markedUnread ?? false) == spec.reads)
     }
 }
+
+/// Reading a conversation the reader opened, by the service against SDK fakes.
+@MainActor
+struct ReadOpenedTests {
+    private let room = FakeOpenRoom("!opened:example.org", cached: [remote("$m1"), remote("$m2")])
+    private let service = MatrixService.scratch()
+
+    init() {
+        service.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@me:example.org", name: "Me"))
+    }
+
+    // capability: conversation.read
+    @Test("A receipt that failed goes out again for what the conversation opened with, not for what came since")
+    func retryReadsNoFurther() async throws {
+        await service.selectRoom(room.id())
+        let timeline = try #require(room.timelines.all.first)
+        timeline.receiptGate.arm()
+        timeline.receiptFailure = URLError(.networkConnectionLost)
+        var end: String?
+        let reading = Task {
+            try await service.readOpened(
+                ConversationOpening(roomID: room.id()), retries: [.zero], reaches: { end = $0 }, isCurrent: { true })
+        }
+        #expect(await eventually { timeline.receiptGate.isWaiting })
+        timeline.emit([.pushBack(value: remote("$later"))])
+        #expect(await eventually { service.messages.last?.eventID == "$later" })
+        timeline.receiptGate.release()
+        try await reading.value
+        #expect(timeline.receipts.all == ["read:$m2", "fully:$m2"] && end == "$m2")
+    }
+
+    // capability: conversation.read
+    @Test("After a new connection the read goes as far as it was to go before it")
+    func laterAttemptReadsNoFurther() async throws {
+        await service.selectRoom(room.id())
+        try await service.readOpened(
+            ConversationOpening(roomID: room.id(), end: "$m1"), retries: [], reaches: { _ in }, isCurrent: { true })
+        #expect(room.timelines.all.first?.receipts.all == ["read:$m1", "fully:$m1"])
+    }
+
+    // capability: conversation.read
+    @Test("Opened around an older message, a conversation whose newest ones aren't here yet is read once they are")
+    func newestNotHereYet() async throws {
+        room.focusedItems = [remote("$old")]
+        room.cached = []
+        await service.resumeRoom(room.id(), at: "$old")
+        #expect(service.focusedEventID == "$old")
+        let built = room.timelines.all.count
+        let reading = Task {
+            try await service.readOpened(
+                ConversationOpening(roomID: room.id()), retries: Array(repeating: .milliseconds(5), count: 1_000),
+                reaches: { _ in }, isCurrent: { true })
+        }
+        #expect(await eventually { room.timelines.all.count > built })
+        room.cached = [remote("$new")]
+        try await reading.value
+        #expect(room.timelines.all.last?.receipts.all == ["read:$new", "fully:$new"])
+    }
+
+    // capability: notifications.alert
+    @Test("Opening a conversation takes back its banners, but not one for a message that came after")
+    func bannersOfWhatItOpenedWith() async throws {
+        let center = FakeNotificationCenter()
+        let delivery = DesktopNotificationDelivery(transport: center)
+        delivery.useAccount("@me:example.org")
+        service.notifications = delivery
+        func alert(_ eventID: String) async throws {
+            let target = try #require(
+                MatrixNotificationTarget(accountID: "@me:example.org", roomID: room.id(), eventID: eventID))
+            _ = try await delivery.deliver(
+                DesktopMessageNotification(target: target, title: "Room", body: "Hello", playSound: false))
+        }
+        await service.selectRoom(room.id())
+        try await alert("$m2")
+        let timeline = try #require(room.timelines.all.first)
+        timeline.receiptGate.arm()
+        let reading = Task {
+            try await service.readOpened(
+                ConversationOpening(roomID: room.id()), retries: [], reaches: { _ in }, isCurrent: { true })
+        }
+        #expect(await eventually { timeline.receiptGate.isWaiting })
+        try await alert("$later")
+        timeline.receiptGate.release()
+        try await reading.value
+        #expect(center.shown.compactMap(\.target.eventID) == ["$later"])
+    }
+}
