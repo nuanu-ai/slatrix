@@ -254,6 +254,12 @@ struct TimelineTable: NSViewRepresentable {
     private var covered = false
     private var pendingFocus: String?
     private var hoveredID: String?
+    /// The pill of the day at the top, over the rows once its divider has scrolled up to where it stays; the divider
+    /// keeps only its rules then. Slack leaves it there at rest too.
+    private let floatingDay = TimelineFloatingDayView(rootView: nil)
+    private var floatingDayID: String?
+    /// The rows of the day dividers.
+    private var days: [Int] = []
     private let toolbar = TimelineToolbarView(rootView: nil)
     private var toolbarEntry: TimelineEntry?
     private let tooltip = TooltipPresenter()
@@ -312,6 +318,8 @@ struct TimelineTable: NSViewRepresentable {
         table.dataSource = self
         table.delegate = self
         scrollView.documentView = table
+        floatingDay.isHidden = true
+        scrollView.addSubview(floatingDay, positioned: .above, relativeTo: scrollView.contentView)
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -517,20 +525,28 @@ struct TimelineTable: NSViewRepresentable {
                 for row in changed { refresh(row, watched: before != nil) }
             }
         }
-        if let before {
+        if var before {
+            // A day whose divider is back on screen goes on from where it floated.
+            if let day = before.day, let row = index[day.id], row > (floatingDayID.flatMap { index[$0] } ?? -1) {
+                before.tops[day.id] = day.top
+                if let layer = table.rowView(atRow: row, makeIfNecessary: false)?.layer {
+                    Self.follow(floatingDay.layer, with: layer)
+                }
+            }
             var arrived = Set<String>()
             if before.following { for case .insert(_, let id, _) in difference.insertions { arrived.insert(id) } }
             // Reactions that take another line, or leave one, move the replies bar under them.
             for (row, height) in replied where table.rect(ofRow: row).height != height {
                 crossing.insert(rows[row].id)
             }
-            travel(from: before.tops, left: before.left, arrived: arrived, changed: crossing)
+            travel(from: before.tops, left: before.left, day: before.day, arrived: arrived, changed: crossing)
         }
         if !opened { open() }
     }
 
     private func reindex() {
         index = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($1.id, $0) })
+        days = rows.indices.filter { if case .day = rows[$0].kind { true } else { false } }
     }
 
     private func refresh(_ row: Int, watched: Bool = false) {
@@ -546,7 +562,8 @@ struct TimelineTable: NSViewRepresentable {
         let hovered = entry.id == hoveredID
         let row = TimelineRow(
             entry: entry, hovered: hovered, reportsParts: hovered || entry.id == underID,
-            watched: watched, context: configuration?.context ?? TimelineRowContext())
+            watched: watched, dayFloats: entry.id == floatingDayID,
+            context: configuration?.context ?? TimelineRowContext())
         guard row != cell.row else { return }
         let commands: ((Bool) -> [MessageMenuCommand])? =
             if case .message(let row) = entry.kind, let context = configuration?.context {
@@ -891,10 +908,47 @@ struct TimelineTable: NSViewRepresentable {
             jump.landed.contains(nil) || jump.id == landedJump
         else { return }
         let shown = Set(inView.compactMap { rows[$0].anchorEventID })
-        let newest = configuration.live && rows.last { $0.anchorEventID != nil }?.anchorEventID.map(shown.contains) == true
+        let newest =
+            configuration.live && rows.last { $0.anchorEventID != nil }?.anchorEventID.map(shown.contains) == true
         guard WayBack.showed(jump.back, onScreen: shown, newest: newest) != jump.back else { return }
         // SwiftUI state; never changed from inside its own update or layout.
         DispatchQueue.main.async { matrix.showed(shown, newest: newest, since: jump.id) }
+    }
+
+    /// Floats the day of what is at the top under the header: its divider's own row, stopped there, until the next
+    /// divider pushes it up.
+    private func placeDay() {
+        var id: String?
+        defer {
+            if id != floatingDayID {
+                let previous = floatingDayID.flatMap { index[$0] }
+                floatingDayID = id
+                floatingDay.isHidden = id == nil
+                for row in [previous, id.flatMap { index[$0] }] { if let row { refresh(row) } }
+            }
+        }
+        guard opened, let context = configuration?.context, let appearance = context.appearance else { return }
+        let m = context.metrics
+        let rest = viewport.top + m.sp8 - m(TimelineDayDivider.gap)
+        let top = table.row(at: NSPoint(x: 1, y: rest))
+        guard let day = days.lastIndex(where: { $0 <= top }), case .day(let label) = rows[days[day]].kind else {
+            return
+        }
+        id = rows[days[day]].id
+        var frame = table.rect(ofRow: days[day])
+        let next = days.dropFirst(day + 1).first.map { table.rect(ofRow: $0).minY - frame.height }
+        frame.origin.y = min(rest, next ?? rest)
+        frame = scrollView.convert(frame, from: table)
+        if floatingDay.frame != frame { floatingDay.frame = frame }
+        let pill = TimelineFloatingDay(
+            label: label, isThread: context.isThread, metrics: m, displayScale: context.displayScale,
+            appearance: appearance)
+        if floatingDay.rootView != pill { floatingDay.rootView = pill }
+    }
+
+    /// Where the floating day is drawn, from the pane's top as `places` has the rows.
+    private var floatingDayTop: CGFloat {
+        table.convert(floatingDay.frame, from: scrollView).minY - scrollView.contentView.bounds.minY
     }
 
     private func frame(_ id: String) -> Policy.RowFrame? {
@@ -1258,9 +1312,11 @@ struct TimelineTable: NSViewRepresentable {
             && inserted.allSatisfy { next[$0].sentAt.map { $0.timeIntervalSinceNow > -Self.justSent } ?? false }
     }
 
-    /// Where the rows on screen are, from the pane's top, how far from there at most they are still drawn, and whether
-    /// the reader follows the newest message.
-    private func places() -> (tops: [String: CGFloat], left: ClosedRange<CGFloat>, following: Bool) {
+    /// Where the rows on screen are, from the pane's top, how far from there at most they are still drawn, where the
+    /// floating day is, and whether the reader follows the newest message.
+    private func places() -> (
+        tops: [String: CGFloat], left: ClosedRange<CGFloat>, day: (id: String, top: CGFloat)?, following: Bool
+    ) {
         let top = scrollView.contentView.bounds.minY
         var tops: [String: CGFloat] = [:]
         for row in Range(table.rows(in: table.visibleRect)) ?? 0..<0 where rows[row].hasContent {
@@ -1273,7 +1329,7 @@ struct TimelineTable: NSViewRepresentable {
                 left = min(left.lowerBound, lag.lowerBound)...max(left.upperBound, lag.upperBound)
             }
         }
-        return (tops, left, position() == .bottom)
+        return (tops, left, floatingDayID.map { ($0, floatingDayTop) }, position() == .bottom)
     }
 
     /// How far from its place at most a row's animations still draw it.
@@ -1305,7 +1361,8 @@ struct TimelineTable: NSViewRepresentable {
     /// from where they are drawn. A change that would leave rows drawn a pane or more from their places, past the ones
     /// the table keeps, is in place at once.
     private func travel(
-        from tops: [String: CGFloat], left: ClosedRange<CGFloat>, arrived: Set<String>, changed: Set<String>
+        from tops: [String: CGFloat], left: ClosedRange<CGFloat>, day: (id: String, top: CGFloat)?,
+        arrived: Set<String>, changed: Set<String>
     ) {
         let top = scrollView.contentView.bounds.minY
         var ways: [Int: CGFloat] = [:]
@@ -1337,11 +1394,7 @@ struct TimelineTable: NSViewRepresentable {
                 self.arriving = []
             }
         }
-        var others: [Int] = []
-        table.enumerateAvailableRowViews { rowView, row in
-            guard let way = ways[row] else { return others.append(row) }
-            guard way != 0 else { return }
-            rowView.wantsLayer = true
+        func slide(_ way: CGFloat, _ layer: CALayer?) {
             let animation = CABasicAnimation(keyPath: "position.y")
             animation.isAdditive = true
             animation.fromValue = way
@@ -1350,7 +1403,24 @@ struct TimelineTable: NSViewRepresentable {
             // A frame rounded to just before the start still shows the row where it was.
             animation.fillMode = .backwards
             animation.timingFunction = Motion.curve
-            rowView.layer?.add(animation, forKey: "\(Self.travelKey).\(travel)")
+            layer?.add(animation, forKey: "\(Self.travelKey).\(travel)")
+        }
+        // A day that floats from now on goes on from where its divider is drawn.
+        if let id = floatingDayID, Motion.travelDuration > 0, let layer = floatingDay.layer {
+            if day?.id != id {
+                let row = index[id].flatMap { table.rowView(atRow: $0, makeIfNecessary: false) }
+                Self.follow(row?.layer, with: layer)
+            }
+            if let was = day?.id == id ? day?.top : tops[id], was != floatingDayTop {
+                slide(was - floatingDayTop, layer)
+            }
+        }
+        var others: [Int] = []
+        table.enumerateAvailableRowViews { rowView, row in
+            guard let way = ways[row] else { return others.append(row) }
+            guard way != 0 else { return }
+            rowView.wantsLayer = true
+            slide(way, rowView.layer)
         }
         let first = ways.keys.min() ?? 0
         for row in others where row > first { join(row, from: -1) }
@@ -1400,7 +1470,7 @@ struct TimelineTable: NSViewRepresentable {
         table.travel = 0...0
         arriving = []
         table.enumerateAvailableRowViews { rowView, _ in Self.rest(rowView) }
-        if let layer = toolbar.layer { Self.follow(nil, with: layer) }
+        for layer in [toolbar.layer, floatingDay.layer] { if let layer { Self.follow(nil, with: layer) } }
     }
 
     private static func rest(_ rowView: NSTableRowView) {
@@ -1525,13 +1595,15 @@ struct TimelineTable: NSViewRepresentable {
         closeGap()
         if let pendingFocus, let row = rows.first(where: { $0.anchorEventID == pendingFocus }) {
             landed()
-            if let frame = frame(row.id), let position = Policy.landing(on: frame, in: viewport, offset: configuration.jumpOffset)
+            if let frame = frame(row.id),
+                let position = Policy.landing(on: frame, in: viewport, offset: configuration.jumpOffset)
             {
                 scrolledByReader = false
                 glide(to: position)
             }
             if !configuration.context.isThread { Performance.finishOnScreen(.roomOpen, ["rows": rows.count]) }
         }
+        placeDay()
         updateHover()
         let inView = rowsInView
         followReading(inView)
@@ -2267,27 +2339,30 @@ struct TimelineRow: View, Equatable {
     let reportsParts: Bool
     /// The reader sees the row change into this, so what is new in it eases in. Not part of what it shows.
     let watched: Bool
+    /// A day divider whose pill floats over the rows, so it draws only its rules.
+    let dayFloats: Bool
     /// Copy both values so changing zoom or moving the window to another display redraws the row.
     let metrics: Metrics
     let displayScale: CGFloat
     let context: TimelineRowContext
 
     init(
-        entry: TimelineEntry, hovered: Bool, reportsParts: Bool = false, watched: Bool = false,
+        entry: TimelineEntry, hovered: Bool, reportsParts: Bool = false, watched: Bool = false, dayFloats: Bool = false,
         context: TimelineRowContext
     ) {
         self.entry = entry
         self.hovered = hovered
         self.reportsParts = reportsParts
         self.watched = watched
+        self.dayFloats = dayFloats
         metrics = context.metrics
         displayScale = context.displayScale
         self.context = context
     }
 
     static func == (a: Self, b: Self) -> Bool {
-        a.entry == b.entry && a.hovered == b.hovered && a.reportsParts == b.reportsParts && a.metrics == b.metrics
-            && a.displayScale == b.displayScale && a.context === b.context
+        a.entry == b.entry && a.hovered == b.hovered && a.reportsParts == b.reportsParts && a.dayFloats == b.dayFloats
+            && a.metrics == b.metrics && a.displayScale == b.displayScale && a.context === b.context
     }
 
     var body: some View {
@@ -2328,8 +2403,8 @@ struct TimelineRow: View, Equatable {
         case .welcome(let welcome):
             TimelineWelcomeRow(welcome: welcome).conversationRow(metrics, isThread: context.isThread)
         case .day(let label):
-            TimelineDayDivider(label: label, isThread: context.isThread).conversationRow(
-                metrics, isThread: context.isThread)
+            TimelineDayDivider(label: label, isThread: context.isThread, part: dayFloats ? .rules : nil)
+                .conversationRow(metrics, isThread: context.isThread)
         case .unread: TimelineUnreadDivider().conversationRow(metrics, isThread: context.isThread)
         case .replies(let count): TimelineRepliesDivider(count: count)
         case .system(let row):
@@ -2440,25 +2515,71 @@ private struct TimelineWelcomeRow: View {
 }
 
 struct TimelineDayDivider: View {
+    enum Part { case rules, pill }
+    /// The space over the pill in its row.
+    static let gap: CGFloat = 18
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
     let label: String
     let isThread: Bool
+    /// The one part to draw, each in its place in the whole.
+    var part: Part? = nil
     var body: some View {
         let colors = appearance.colors
         HStack(spacing: m.sp12) {
-            Rectangle().fill(colors.border.opacity(0.7)).frame(height: 1)
+            Rectangle().fill(colors.border.opacity(part == .pill ? 0 : 0.7)).frame(height: 1)
             Text(label).font(m.font(.subheadline, .medium)).foregroundStyle(colors.textTertiary)
                 .padding(.horizontal, m(10))
                 .frame(height: m(18))
                 .background(colors.canvas, in: Capsule())
                 .overlay(Capsule().strokeBorder(colors.border.opacity(0.75), lineWidth: 1))
-            Rectangle().fill(colors.border.opacity(0.7)).frame(height: 1)
+                .opacity(part == .rules ? 0 : 1)
+            Rectangle().fill(colors.border.opacity(part == .pill ? 0 : 0.7)).frame(height: 1)
         }
         // 18 above the 18 pt capsule: 36 pt in all.
-        .frame(height: m(18)).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m(18))
-        .accessibilityAddTraits(.isHeader)
+        .frame(height: m(18)).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m(Self.gap))
+        // The divider says its day wherever its pill is drawn.
+        .accessibilityElement(children: .ignore).accessibilityLabel(label)
+        .accessibilityAddTraits([.isHeader, .isStaticText])
     }
+}
+
+/// A day divider's pill where it would be in the divider's row, for the row's frame floating over the others.
+struct TimelineFloatingDay: View, Equatable {
+    let label: String
+    let isThread: Bool
+    let metrics: Metrics
+    let displayScale: CGFloat
+    let appearance: AppearanceStore
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.label == b.label && a.isThread == b.isThread && a.metrics == b.metrics && a.displayScale == b.displayScale
+            && a.appearance === b.appearance
+    }
+
+    var body: some View {
+        TimelineDayDivider(label: label, isThread: isThread, part: .pill)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .environment(\.metrics, metrics).environment(\.displayScale, displayScale).environmentObject(appearance)
+            // The divider in the list says it.
+            .accessibilityHidden(true)
+    }
+}
+
+final class TimelineFloatingDayView: NSHostingView<TimelineFloatingDay?> {
+    required init(rootView: TimelineFloatingDay?) {
+        super.init(rootView: rootView)
+        sizingOptions = []
+        // It moves with every scroll step; as in `TimelineCell`.
+        safeAreaRegions = []
+        postsFrameChangedNotifications = false
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    // The rows under it keep their clicks and hover.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// Under a thread's root, Slack's count of its replies with a rule running on to the pane's edge.

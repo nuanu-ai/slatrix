@@ -466,11 +466,14 @@ struct ConversationSwitchHostedTests {
                             id: $0,
                             details: .ready(
                                 content: textEvent($0, body: "Quoted").content, sender: "@alice:example.org",
-                                senderProfile: .unavailable, timestamp: 1_000, eventOrTransactionId: .eventId(eventId: $0)))
+                                senderProfile: .unavailable, timestamp: 1_000,
+                                eventOrTransactionId: .eventId(eventId: $0)))
                     }))
         }
         try #require(harness.rooms[0].timelines.all.first).emit([.reset(values: items)])
         try #require(await eventually { harness.sample().rows["$q-119"] != nil })
+        // As in the active window.
+        harness.matrix.readsConversation = true
         await harness.idle()
         scroll(harness, by: -up)
         return harness
@@ -518,6 +521,11 @@ struct ConversationSwitchHostedTests {
         harness.rooms[0].focusedItems = (0..<40).map {
             FakeTimelineItem(textEvent("$far-\($0)", body: "Far \($0)", timestamp: UInt64($0) * 600_000))
         }
+        try #require(harness.rooms[0].timelines.all.first).emit([
+            .append(values: (120..<122).map { FakeTimelineItem(textEvent("$q-\($0)", body: "Message \($0)")) })
+        ])
+        let counts = { !accessible("2 new messages", in: harness.hosting).isEmpty }
+        #expect(await eventually { counts() })
         let place = try #require(harness.sample().rows["$q-110"])
         #expect(!leadsBack(harness))
         try follow("$q-110", harness)
@@ -529,6 +537,25 @@ struct ConversationSwitchHostedTests {
         try press("Back to reply", in: harness.hosting)
         #expect(await eventually { harness.sample().rows["$q-110"] != nil && !leadsBack(harness) })
         #expect(abs(try #require(harness.sample().rows["$q-110"]) - place) < 0.5)
+        #expect(await eventually { counts() })
+    }
+
+    // capability: conversation.back-from-quote
+    @Test("A quote of a message on the same screen offers no way back, not even for a moment")
+    func quoteOnScreen() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await quoting([112: "$q-109"], up: 150)
+        defer { harness.close() }
+        try #require(harness.sample().rows["$q-109"] != nil)
+        try follow("$q-112", harness)
+        var offered = false
+        #expect(
+            await eventually {
+                offered = offered || leadsBack(harness)
+                return harness.matrix.jump?.landed.contains(nil) == true && harness.matrix.jump?.back.isEmpty == true
+            })
+        #expect(!offered)
     }
 
     // capability: conversation.back-from-quote

@@ -3737,6 +3737,165 @@ extension TimelineHostedTests {
         #expect(await shows(harness, "1 new message"))
     }
 
+    /// Eight messages a day.
+    private static func daily(_ count: Int) -> [ChatMessage] {
+        zip(0..., messages(0..<count)).map { index, message in
+            var message = message
+            message.timestamp = Date(
+                timeIntervalSince1970: 1_761_220_000 + Double(index / 8) * 86_400 + Double(index % 8))
+            return message
+        }
+    }
+
+    /// The day floating under the header, with its row's frame in the table.
+    private func floatingDay(_ harness: Harness) -> (label: String?, frame: NSRect, view: TimelineFloatingDayView)? {
+        harness.layout()
+        return Harness.views(in: harness.hosting).compactMap { $0 as? TimelineFloatingDayView }
+            .first { !$0.isHidden }.map {
+                ($0.rootView?.label, $0.convert($0.bounds, to: harness.scrollView?.documentView), $0)
+            }
+    }
+
+    /// The day dividers' rows, with the label of each.
+    private func dividers(_ harness: Harness) throws -> [(label: String, frame: NSRect)] {
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        return (0..<table.numberOfRows).compactMap { row in
+            guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? TimelineCell,
+                case .day(let label) = cell.entry?.kind
+            else { return nil }
+            return (label, table.rect(ofRow: row))
+        }
+    }
+
+    /// What the pane draws in `rect`, in the table's coordinates.
+    private func drawing(_ rect: NSRect, in harness: Harness) throws -> Data {
+        harness.layout()
+        let local = harness.hosting.convert(rect, from: harness.scrollView?.documentView)
+        let image = try #require(harness.hosting.bitmapImageRepForCachingDisplay(in: local))
+        harness.hosting.cacheDisplay(in: local, to: image)
+        return Data(bytes: try #require(image.bitmapData), count: image.bytesPerPlane)
+    }
+
+    // capability: conversation.floating-date
+    @Test("The day at the top floats under the header, from its divider's place until the next divider pushes it up")
+    func dayFloats() async throws {
+        let harness = try await conversation(Self.daily(64))
+        defer { harness.close() }
+        let days = try dividers(harness)
+        #expect(days.count == 8)
+        // From a divider further down to one a screen above it, a few points at a time.
+        var last: (label: String, bottom: CGFloat)?
+        var labels = Set<String>()
+        for step in 0..<200 {
+            let clip = days[5].frame.minY - Self.insets.top - 60 - CGFloat(step) * 3
+            harness.scroll(toTop: clip)
+            let header = clip + Self.insets.top
+            let float = try #require(floatingDay(harness))
+            let label = try #require(float.label)
+            labels.insert(label)
+            // The day is that of the row at the top, and it keeps clear of the next divider's row.
+            let index = try #require(days.firstIndex { $0.label == label })
+            #expect(days[index].frame.minY <= header && float.frame.minY >= days[index].frame.minY)
+            #expect(float.frame.maxY <= days[index + 1].frame.minY && days[index + 1].frame.maxY > header)
+            #expect(float.frame.maxY - header <= 26)
+            // It never jumps: it stays, or moves with the rows.
+            let bottom = float.frame.maxY - header
+            if let last, last.label == label { #expect(abs(last.bottom - bottom) <= 3) }
+            last = (label, bottom)
+        }
+        #expect(labels.count >= 2)
+        // At the conversation's start its first divider is there itself.
+        harness.scroll(toTop: -Self.insets.top)
+        #expect(floatingDay(harness) == nil)
+    }
+
+    // capability: conversation.floating-date
+    @Test("A divider's pill becomes the floating one in place: drawn the same, with no second pill as its row goes on")
+    func dayTakesOverInPlace() async throws {
+        let harness = try await conversation(Self.daily(64))
+        defer { harness.close() }
+        let day = try dividers(harness)[5]
+        // The pill, without what shows through around its round ends.
+        let pill = NSRect(x: day.frame.midX - 40, y: day.frame.minY + 20, width: 80, height: 14)
+        harness.scroll(toTop: day.frame.minY - Self.insets.top - 40)
+        let resting = try drawing(pill, in: harness)
+        #expect(floatingDay(harness)?.label != day.label)
+        harness.scroll(toTop: day.frame.minY - Self.insets.top + 10)
+        #expect(floatingDay(harness)?.label == day.label && floatingDay(harness)?.frame == day.frame)
+        #expect(try drawing(pill, in: harness) == resting)
+        // The strip between the header and the pill stays empty as the divider passes under it.
+        let strip = pill.offsetBy(dx: 0, dy: -9).insetBy(dx: 0, dy: 4)
+        let empty = try drawing(strip, in: harness)
+        harness.scroll(toTop: day.frame.minY - Self.insets.top + 19)
+        #expect(try drawing(strip.offsetBy(dx: 0, dy: 9), in: harness) == empty)
+        #expect(try drawing(pill.offsetBy(dx: 0, dy: 9), in: harness) == resting)
+    }
+
+    // capability: conversation.floating-date
+    @Test("VoiceOver finds the floating day once, as its divider's heading")
+    func dayIsReadOnce() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try await conversation(Self.daily(64))
+        defer { harness.close() }
+        let day = try dividers(harness)[5]
+        harness.scroll(toTop: day.frame.minY - Self.insets.top + 14)
+        try #require(floatingDay(harness)?.label == day.label)
+        // Its row says it, with the pill gone from it; the pill over the rows doesn't.
+        let row = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first {
+                $0.window != nil && $0.entry?.kind == .day(day.label)
+            })
+        let found = accessible(day.label, in: row)
+        #expect(found.count == 1 && found.first?.accessibilityRole?() == .init(rawValue: "AXHeading"))
+        let scrollView = try #require(harness.scrollView)
+        #expect(accessible(day.label, in: scrollView).isEmpty)
+    }
+
+    // capability: conversation.floating-date
+    @Test("A change that moves a divider to or from where its day floats has the pill go on from where it was drawn")
+    func dayFollowsChanges() async throws {
+        let old = Self.daily(64)
+        // The last divider ends up just under the header.
+        let harness = try await conversation(old, height: 700)
+        defer { harness.close() }
+        let day = try #require(try dividers(harness).last)
+        harness.window.setContentSize(
+            NSSize(width: 620, height: harness.clip.bounds.maxY - day.frame.minY + Self.insets.top + 20))
+        await settle(harness) { harness.still }
+        let table = try #require(harness.scrollView?.documentView)
+        func drawn(_ view: NSView) -> CGFloat? {
+            CATransaction.flush()
+            guard let layer = view.layer?.presentation(), let pane = harness.scrollView?.layer?.presentation() else {
+                return nil
+            }
+            return layer.convert(layer.bounds, to: pane).minY
+        }
+        try #require(floatingDay(harness)?.label != day.label)
+        func divider() throws -> TimelineCell {
+            try #require(
+                Harness.views(in: table).compactMap { $0 as? TimelineCell }.first {
+                    $0.window != nil && $0.entry?.kind == .day(day.label)
+                })
+        }
+        let before = try #require(drawn(divider()))
+        let float = try #require(Harness.views(in: harness.hosting).compactMap { $0 as? TimelineFloatingDayView }.first)
+        // What moves holds at its first frame.
+        float.layer?.speed = 0
+        harness.service.messages = old + arriving(1..<2)
+        #expect(await eventually { floatingDay(harness)?.label == day.label })
+        #expect(abs(try #require(drawn(float)) - before) < 1)
+        float.layer?.speed = 1
+        #expect(await eventually { drawn(float).map { abs($0 - float.frame.minY) < 0.5 } == true })
+        // A deletion that brings the divider back down has it go on from there.
+        try #require(await eventually { harness.still })
+        let floated = try #require(drawn(float))
+        harness.service.messages = old
+        try #require(await eventually { floatingDay(harness)?.label != day.label })
+        harness.hold(at: 0)
+        #expect(abs(try #require(drawn(divider())) - floated) < 1)
+    }
+
     private func timeUntilShown(_ body: String, in harness: Harness, after change: () -> Void) async -> Duration {
         let start = ContinuousClock.now
         change()
@@ -3820,7 +3979,6 @@ extension TimelineHostedTests {
         #expect(steps > 1_000)
         #expect(worst < .milliseconds(300), "\(worst)")
     }
-
 
     // capability: conversation.intro
     @Test("A conversation whose loaded history shows nothing loads the rest and shows its intro")

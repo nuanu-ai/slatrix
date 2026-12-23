@@ -627,8 +627,12 @@ private struct JumpButtons: View {
 
     @ViewBuilder private var buttons: some View {
         if let reply {
-            Button { onBack(reply) } label: { JumpLabel(title: "Back to reply", symbol: "arrow.uturn.backward") }
-                .buttonStyle(.row).transition(transition)
+            Button {
+                onBack(reply)
+            } label: {
+                JumpLabel(title: "Back to reply", symbol: "arrow.uturn.backward")
+            }
+            .buttonStyle(.row).transition(transition)
         }
         ZStack(alignment: .trailing) {
             if let new = state.recent {
