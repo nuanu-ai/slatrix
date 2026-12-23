@@ -3832,6 +3832,24 @@ extension TimelineHostedTests {
     }
 
     // capability: conversation.floating-date
+    @Test("A long date shows whole in a narrow thread")
+    func longDateFits() throws {
+        func pill(width: CGFloat) throws -> Data {
+            let view = NSHostingView(
+                rootView: TimelineFloatingDay(
+                    label: "Wednesday, 15 November 2023", isThread: true, metrics: Metrics(), displayScale: 1,
+                    appearance: AppearanceStore()))
+            view.frame = NSRect(x: 0, y: 0, width: width, height: 36)
+            view.layoutSubtreeIfNeeded()
+            let middle = NSRect(x: width / 2 - 110, y: 0, width: 220, height: 36)
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: middle))
+            view.cacheDisplay(in: middle, to: image)
+            return Data(bytes: try #require(image.bitmapData), count: image.bytesPerPlane)
+        }
+        #expect(try pill(width: 300) == pill(width: 900))
+    }
+
+    // capability: conversation.floating-date
     @Test("VoiceOver finds the floating day once, as its divider's heading")
     func dayIsReadOnce() async throws {
         VoiceOver.listen()

@@ -2534,6 +2534,8 @@ struct TimelineDayDivider: View {
                 .background(colors.canvas, in: Capsule())
                 .overlay(Capsule().strokeBorder(colors.border.opacity(0.75), lineWidth: 1))
                 .opacity(part == .rules ? 0 : 1)
+                // The rules give way to the whole date in a narrow pane.
+                .layoutPriority(1)
             Rectangle().fill(colors.border.opacity(part == .pill ? 0 : 0.7)).frame(height: 1)
         }
         // 18 above the 18 pt capsule: 36 pt in all.
