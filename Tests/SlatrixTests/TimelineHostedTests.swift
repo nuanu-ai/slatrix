@@ -227,6 +227,88 @@ struct TimelineHostedTests {
             if end < window.maxY - 1 { faults.append("blank under \(end) of \(window)") }
             return (clip.bounds.minY - pane.bounds.minY, faults)
         }
+        /// How far below its place the screen draws each row in the pane and how opaque, mid-animation too, by row ID.
+        func travels() -> [String: (lag: CGFloat, opacity: Float)] {
+            layout()
+            CATransaction.flush()
+            guard let clip = scrollView?.contentView, let pane = clip.layer?.presentation() else { return [:] }
+            var travels: [String: (lag: CGFloat, opacity: Float)] = [:]
+            for case let cell as TimelineCell in Self.views(in: clip) {
+                guard let id = cell.entry?.id, let layer = cell.layer?.presentation(),
+                    let row = cell.superview?.layer?.presentation()
+                else { continue }
+                let place = cell.convert(cell.bounds, to: clip)
+                guard place.intersects(clip.bounds) else { continue }
+                let drawn = layer.convert(layer.bounds, to: pane)
+                let lag = (drawn.minY - pane.bounds.minY) - (place.minY - clip.bounds.minY)
+                travels[id] = ((lag * 10).rounded() / 10, (row.opacity * layer.opacity * 100).rounded() / 100)
+            }
+            return travels
+        }
+        /// Holds each row's motion `time` after it began, or lets it run on.
+        func hold(at time: TimeInterval?) {
+            layout()
+            CATransaction.flush()
+            for case let cell as TimelineCell in Self.views(in: clip) {
+                guard let layer = cell.superview?.layer else { continue }
+                let began = [layer, cell.layer].compactMap { layer in
+                    layer?.animationKeys()?.compactMap { layer?.animation(forKey: $0)?.beginTime }.max()
+                }.max()
+                layer.speed = time == nil ? 1 : 0
+                layer.timeOffset = time.map { (began ?? CACurrentMediaTime()) + $0 } ?? 0
+            }
+            // A jump moves the pane as a whole.
+            if let layer = clip.layer, let glide = layer.animationKeys()?.first.flatMap(layer.animation(forKey:)) {
+                layer.speed = time == nil ? 1 : 0
+                layer.timeOffset = time.map { glide.beginTime + $0 } ?? 0
+            }
+            CATransaction.flush()
+        }
+        /// The pane as the window server shows it, without the scroller.
+        func screen() -> [UInt8]? {
+            layout()
+            CATransaction.flush()
+            guard let image = composited([window]) else { return nil }
+            let width = image.width - image.width / 30
+            guard
+                let context = CGContext(
+                    data: nil, width: width, height: image.height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return nil }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return context.data.map { Array(UnsafeRawBufferPointer(start: $0, count: width * image.height * 4)) }
+        }
+        /// Whether the pane shows `other`, but for what blending rounds away.
+        func shows(_ other: [UInt8]?) -> Bool {
+            guard let now = screen(), let other, now.count == other.count else { return false }
+            return now == other || zip(now, other).allSatisfy { abs(Int($0) - Int($1)) <= 2 }
+        }
+        /// The row as SwiftUI draws it now, mid-animation too.
+        func picture(of eventID: String) -> Data? {
+            layout()
+            guard let cell = cell(showing: eventID),
+                let image = cell.bitmapImageRepForCachingDisplay(in: cell.bounds)
+            else { return nil }
+            cell.cacheDisplay(in: cell.bounds, to: image)
+            return image.bitmapData.map { Data(bytes: $0, count: image.bytesPerPlane) }
+        }
+        /// The rows with anything animating on them, by ID.
+        var animating: Set<String> {
+            layout()
+            CATransaction.flush()
+            return Set(
+                Self.views(in: clip).compactMap { $0 as? TimelineCell }.filter {
+                    [$0.layer, $0.superview?.layer].contains { $0?.animationKeys()?.isEmpty == false }
+                }.compactMap { $0.entry?.id })
+        }
+        /// The rows drawn over what they showed before, by ID.
+        var fading: Set<String> {
+            layout()
+            return Set(
+                Self.views(in: clip).compactMap { $0 as? TimelineCell }
+                    .filter { $0.layer?.animation(forKey: kCATransition) != nil }.compactMap { $0.entry?.id })
+        }
+        var still: Bool { travels().values.allSatisfy { $0.lag == 0 && $0.opacity == 1 } }
         var picture: NSImage? { Self.views(in: hosting).lazy.compactMap { ($0 as? MediaImageView)?.image }.first }
         var showsImage: Bool { Self.views(in: hosting).contains { ($0 as? NSImageView)?.image != nil } }
     }
@@ -1047,7 +1129,7 @@ struct TimelineHostedTests {
                     ($0 as? TimelineCell)?.entry?.id == "older" && $0.window != nil
                 }
             })
-        harness.layout()
+        #expect(harness.still)
         let rootAfter = try #require(harness.top(of: root.body))
         #expect(
             abs(rootAfter - rootBefore) < 0.5,
@@ -1099,7 +1181,7 @@ struct TimelineHostedTests {
         // Finish Page 2 (endReached == true): the loading row removes cleanly and the root stays anchored at top.
         thread?.gate.release()
         #expect(await eventually(timeout: .seconds(2)) { !harness.service.hasMoreThreadHistory && !olderCellVisible() })
-        harness.layout()
+        #expect(harness.still)
         let rootAfter = try #require(harness.top(of: root.body))
         #expect(
             abs(rootAfter - rootBefore) < 0.5,
@@ -1937,6 +2019,584 @@ struct TimelineHostedTests {
         #expect(first.lag < 0, "It eases")
         await settle(harness) { Self.highlighted(messages[40].eventID, in: harness) }
         #expect(abs(try #require(middle()) - landed) < 0.5)
+    }
+
+    // MARK: Motion
+
+    private let watched = Date()
+
+    /// Messages that come while the reader watches, each from someone else than the one before.
+    private func arriving(_ range: Range<Int>) -> [ChatMessage] {
+        range.map { index in
+            ChatMessage(
+                id: "New-\(index)", roomID: Self.room.id, senderID: index % 2 == 0 ? Self.user : "@other:example.org",
+                senderName: index % 2 == 0 ? "Reader" : "Other", body: "New \(index)",
+                timestamp: watched.addingTimeInterval(Double(index)))
+        }
+    }
+
+    /// A conversation at its newest message.
+    private func conversation(_ messages: [ChatMessage]? = nil, height: CGFloat = 700) async throws -> Harness {
+        let messages = messages ?? Self.messages(0..<40)
+        let harness = Harness(messages: messages, height: height)
+        await settle(harness) { harness.cell(showing: messages[messages.count - 1].eventID) != nil }
+        try #require(harness.still)
+        return harness
+    }
+
+    /// Lets held motion run out.
+    private func finish(_ harness: Harness) async -> Bool {
+        harness.hold(at: nil)
+        return await eventually { harness.still }
+    }
+
+    private func contentHeight(_ harness: Harness) -> CGFloat { harness.scrollView?.documentView?.frame.height ?? 0 }
+
+    @Test(
+        "New messages are in place at once while the list is drawn moving up to them in one piece and they fade in",
+        arguments: [1, 3])
+    func arrivalMovesTheList(count: Int) async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        let height = contentHeight(harness)
+        harness.service.messages += arriving(0..<count)
+        harness.hold(at: 0)
+        let first = harness.travels()
+        #expect(abs(harness.distanceFromBottom) < 1)
+        #expect(Set(first.values.map(\.lag)) == [contentHeight(harness) - height])
+        for index in 0..<count { #expect(first["New-\(index)"]?.opacity == 0) }
+        #expect(first.filter { $0.key.hasPrefix("Message") }.allSatisfy { $0.value.opacity == 1 })
+        // The rows that leave at the top are there until they have left.
+        #expect(harness.drawn().faults.isEmpty, "\(harness.drawn().faults)")
+        #expect(await finish(harness))
+        #expect(abs(harness.distanceFromBottom) < 1)
+    }
+
+    enum FirstFrame: CaseIterable {
+        case arrival, arrivalUnderTables, edit, reactionOverReplies, jump
+    }
+
+    @Test("The first frame of a change looks like the last one before it", arguments: FirstFrame.allCases)
+    func motionStartsFromTheScreen(change: FirstFrame) async throws {
+        var messages = Self.messages(0..<40)
+        if change == .arrivalUnderTables {
+            for index in 0..<40 {
+                messages[index].formattedBody =
+                    "<table><tr><th>Service</th><th>p95</th></tr><tr><td>Search \(index)</td><td>95 ms</td></tr></table>"
+            }
+        }
+        if change == .reactionOverReplies { messages[37].replyCount = 2 }
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        // Still off screen, but ordered in, so the window server composites it.
+        harness.window.orderFrontRegardless()
+        var before: [UInt8]?
+        var unchanged = 0
+        try #require(
+            await eventually {
+                let now = harness.screen()
+                unchanged = now != nil && now == before ? unchanged + 1 : 0
+                before = now
+                return unchanged == 10
+            })
+        switch change {
+        case .arrival, .arrivalUnderTables: harness.service.messages += arriving(0..<3)
+        case .edit: harness.service.messages[37].body += "\nOne more line"
+        case .reactionOverReplies:
+            harness.service.messages[37].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
+        // Close enough to glide all the way, with its highlight still above the pane.
+        case .jump: harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-27")
+        }
+        harness.hold(at: 0)
+        #expect(await eventually(timeout: .seconds(1)) { harness.shows(before) })
+        #expect(await finish(harness))
+        #expect(await eventually { !harness.shows(before) })
+    }
+
+    enum Unwatched: CaseIterable {
+        case opening, history, catchUp, readingAbove, scrolling, replaced, taller
+    }
+
+    @Test("What the reader doesn't watch happen is in place at once", arguments: Unwatched.allCases)
+    func unwatchedChangeIsInPlace(change: Unwatched) async throws {
+        let short = change == .history
+        let harness =
+            change == .opening
+            ? Harness(messages: arriving(0..<30), height: 700)
+            : try await conversation(Self.messages(short ? 36..<40 : 0..<40))
+        defer { harness.close() }
+        let rows = harness.rowCount
+        switch change {
+        case .opening: break
+        case .history: harness.service.messages = Self.messages(30..<40)
+        case .catchUp: harness.service.messages += Self.messages(40..<43)
+        case .readingAbove:
+            harness.scroll(toTop: harness.clip.bounds.minY - 60)
+            harness.service.messages += arriving(0..<1)
+        case .scrolling:
+            NotificationCenter.default.post(
+                name: NSScrollView.willStartLiveScrollNotification, object: harness.scrollView)
+            harness.service.messages += arriving(0..<1)
+        case .replaced:
+            // A send confirmed under another ID.
+            harness.service.messages[39...] = arriving(0..<1)[...]
+        case .taller:
+            harness.service.messages += arriving(0..<1).map {
+                var message = $0
+                message.body = String(repeating: "Line\n", count: 25)
+                return message
+            }
+        }
+        // A message taller than the pane leaves nothing on screen to move; it only fades in.
+        #expect(change == .taller ? harness.travels().values.allSatisfy { $0.lag == 0 } : harness.still)
+        #expect(change == .replaced || harness.rowCount > rows)
+    }
+
+    enum RowChange: CaseIterable {
+        case reaction, edit, removal
+    }
+
+    @Test("A row that changes height is in place at once and its neighbors slide", arguments: RowChange.allCases)
+    func changedRowMovesNeighbors(change: RowChange) async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        let height = contentHeight(harness)
+        switch change {
+        case .reaction:
+            harness.service.messages[37].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
+        case .edit: harness.service.messages[37].body += "\nOne more line"
+        case .removal: harness.service.messages.remove(at: 37)
+        }
+        harness.hold(at: 0)
+        let first = harness.travels()
+        let grown = contentHeight(harness) - height
+        #expect(grown != 0)
+        #expect(first["Message-36"]?.lag == grown)
+        #expect(first["Message-38"]?.lag == 0)
+        #expect(first["Message-39"]?.lag == 0)
+        #expect(first.values.allSatisfy { $0.opacity == 1 })
+        #expect(await finish(harness))
+    }
+
+    @Test("A deleted message's words are gone at once while the rows around it slide")
+    func deletionClearsTheWords() async throws {
+        var messages = Self.messages(0..<40)
+        messages[37].body += "\nOne more line"
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        harness.service.messages[36].body = "Edited"
+        harness.service.messages[37].isRedacted = true
+        harness.hold(at: 0)
+        #expect(harness.travels()["Message-36"]?.lag != 0)
+        #expect(harness.fading == ["Message-36"])
+        #expect(await finish(harness))
+    }
+
+    @Test("Words deleted while their row still fades from an edit are gone at once", arguments: ["message", "quote"])
+    func deletionEndsTheFade(of deleted: String) async throws {
+        var messages = Self.messages(0..<40)
+        messages[37].replyPreview = ChatReplyPreview(
+            state: .ready, eventID: "$Message-1", senderID: "@bo:example.org", senderName: "Bo", body: "Quoted")
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        harness.service.messages[37].body = "Edited"
+        harness.hold(at: 0.03)
+        try #require(harness.fading == ["Message-37"])
+        if deleted == "message" {
+            harness.service.messages[37].isRedacted = true
+        } else {
+            harness.service.messages[37].replyPreview?.isRedacted = true
+        }
+        #expect(harness.fading.isEmpty)
+        #expect(await finish(harness))
+    }
+
+    @Test("While the reader is further up, a row that grows pushes the ones under it")
+    func changedRowAboveNewest() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.scroll(toTop: try #require(harness.rowFrame(showing: "Message-32")).minY - Self.insets.top - 300)
+        let before = try #require(harness.rowFrame(showing: "Message-32")).height
+        harness.service.messages[32].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
+        harness.hold(at: 0)
+        let first = harness.travels()
+        let grown = try #require(harness.rowFrame(showing: "Message-32")).height - before
+        #expect(grown > 0)
+        #expect(first["Message-31"]?.lag == 0)
+        #expect(first["Message-32"]?.lag == 0)
+        #expect(first["Message-33"]?.lag == -grown)
+        #expect(await finish(harness))
+    }
+
+    @Test("A message that comes during an arrival joins it from where the rows are drawn")
+    func arrivalJoinsArrival() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        func drawn(_ id: String) -> CGFloat? {
+            guard let row = harness.rowFrame(showing: id), let travel = harness.travels()[id] else { return nil }
+            return row.minY - harness.clip.bounds.minY + travel.lag
+        }
+        harness.service.messages += arriving(0..<1)
+        harness.hold(at: 0.03)
+        let before = try ["Message-39", "New-0"].map { try #require(drawn($0)) }
+        harness.service.messages += arriving(1..<2)
+        let after = try ["Message-39", "New-0"].map { try #require(drawn($0)) }
+        for (before, after) in zip(before, after) { #expect(abs(before - after) < 0.5) }
+        #expect(await finish(harness))
+    }
+
+    @Test("Changes that together would move the rows by more than the pane are in place at once")
+    func arrivalsPastThePaneLand() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.service.messages += arriving(0..<7)
+        harness.hold(at: 0.01)
+        try #require(!harness.still)
+        harness.service.messages += arriving(7..<14)
+        #expect(harness.still)
+        #expect(harness.drawn().faults.isEmpty, "\(harness.drawn().faults)")
+        #expect(await finish(harness))
+        // The next one moves them again.
+        harness.service.messages += arriving(14..<15)
+        #expect(!harness.still)
+        #expect(await finish(harness))
+    }
+
+    @Test("Changes within one frame count together")
+    func arrivalsInOneFrame() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.service.messages += arriving(0..<7)
+        harness.layout()
+        harness.service.messages += arriving(7..<14)
+        harness.layout()
+        #expect(harness.still)
+        #expect(harness.rowCount > 14)
+        #expect(await finish(harness))
+    }
+
+    @Test("A jump to a message that isn't here leaves the rest moving")
+    func jumpElsewhereKeepsMotion() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Elsewhere")
+        harness.layout()
+        harness.service.messages += arriving(0..<1)
+        #expect(!harness.still)
+        #expect(await finish(harness))
+    }
+
+    @Test("A change adds only to what is left of the one before")
+    func arrivalAfterMostOfAnother() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.service.messages += arriving(0..<7)
+        harness.hold(at: 0.1)
+        try #require(!harness.still)
+        harness.service.messages += arriving(7..<14)
+        #expect(!harness.still)
+        #expect(await finish(harness))
+    }
+
+    @Test("Messages in quick succession move the list as one piece in every frame")
+    func quickArrivalsStayTogether() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        for index in 0..<4 {
+            harness.service.messages += arriving(index..<index + 1)
+            #expect(!harness.still)
+            for _ in 0..<3 {
+                let lags = harness.travels().values.map(\.lag)
+                #expect(try #require(lags.max()) - (try #require(lags.min())) < 1, "\(lags)")
+                #expect(harness.drawn().faults.isEmpty, "\(harness.drawn().faults)")
+                let last = try #require(lags.max())
+                #expect(
+                    await eventually {
+                        let lag = harness.travels().values.map(\.lag).max() ?? 0
+                        return lag < last || lag == 0
+                    })
+            }
+        }
+        #expect(await finish(harness))
+    }
+
+    enum TakeOver: CaseIterable {
+        case trackpad, wheel, keys, resize, zoom
+    }
+
+    @Test("A scroll, a resize or a zoom ends an arrival at once", arguments: TakeOver.allCases)
+    func readerEndsArrival(by input: TakeOver) async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.service.messages += arriving(0..<1)
+        harness.hold(at: 0.03)
+        try #require(!harness.still)
+        let scrollView = try #require(harness.scrollView)
+        switch input {
+        case .trackpad:
+            NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+        case .wheel:
+            let event = try #require(
+                CGEvent(
+                    scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 0, wheel2: 0, wheel3: 0))
+            scrollView.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+        case .keys: harness.scroll(toTop: harness.clip.bounds.minY - 100)
+        case .resize: harness.window.setContentSize(NSSize(width: 500, height: 700))
+        case .zoom:
+            var fixture = harness.fixture(Self.room)
+            fixture.zoom = 1.25
+            harness.hosting.rootView = fixture
+        }
+        #expect(harness.still)
+    }
+
+    @Test("A mark fades in on its message and moves nothing; a scroll ends the fade")
+    func markFadesIn() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        func pin(_ ids: [String]) {
+            harness.service.rooms[0].pinnedEventIDs = ids
+            harness.hosting.rootView = harness.fixture(harness.service.rooms[0])
+        }
+        let height = contentHeight(harness)
+        pin(["Message-38"])
+        #expect(harness.animating == ["Message-38"])
+        #expect(harness.still)
+        #expect(contentHeight(harness) == height)
+        #expect(await eventually { harness.animating.isEmpty })
+        // The highlight of a jump is there at once.
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-38")
+        #expect(await eventually { Self.highlighted("Message-38", in: harness) })
+        #expect(harness.animating.isEmpty)
+        pin([])
+        try #require(harness.animating == ["Message-38"])
+        harness.scroll(toTop: harness.clip.bounds.minY - 10)
+        #expect(harness.animating.isEmpty)
+    }
+
+    @Test("Someone reading on past messages that show no ticks fades nothing")
+    func readingOnFadesNothing() async throws {
+        var messages = Self.messages(0..<40)
+        for index in 36..<40 { messages[index].senderID = "@other:example.org" }
+        messages[37].readBy = ["@third:example.org"]
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        messages[37].readBy = []
+        messages[39].readBy = ["@third:example.org"]
+        harness.service.messages = messages
+        #expect(harness.animating.isEmpty)
+    }
+
+    @Test("A conversation opened during a change shows none of it", arguments: [true, false])
+    func switchLeavesMotionBehind(arrival: Bool) async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        if arrival {
+            harness.service.messages += arriving(0..<1)
+        } else {
+            harness.service.messages[38].body = "Edited"
+        }
+        try #require(!harness.animating.isEmpty)
+        let other = ChatRoom(id: "!other:example.org", name: "Other")
+        harness.service.rooms.append(other)
+        harness.service.selectedRoomID = other.id
+        harness.service.messages = Self.messages(0..<40, prefix: "Other")
+        harness.hosting.rootView = harness.fixture(other)
+        // At once: what was left of the change would be over in a moment.
+        harness.layout()
+        try #require(harness.cell(showing: "Other-39") != nil)
+        #expect(harness.animating.isEmpty)
+        #expect(harness.still)
+    }
+
+    enum ReactionChange: CaseIterable {
+        case first, another, count
+    }
+
+    @Test(
+        "A reaction the reader sees land eases in; one that lands under a scroll is there at once",
+        arguments: ReactionChange.allCases, [true, false])
+    func reactionEasesIn(change: ReactionChange, watched: Bool) async throws {
+        var messages = Self.messages(0..<40)
+        if change != .first { messages[38].reactions = [MessageReaction(key: "👍", count: 1, mine: false)] }
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        if !watched {
+            NotificationCenter.default.post(
+                name: NSScrollView.willStartLiveScrollNotification, object: harness.scrollView)
+        }
+        messages[38].reactions =
+            [MessageReaction(key: "👍", count: change == .count ? 2 : 1, mine: false)]
+            + (change == .another ? [MessageReaction(key: "🎉", count: 1, mine: false)] : [])
+        harness.service.messages = messages
+        let first = try #require(harness.picture(of: "Message-38"))
+        // The same row, opened with the reaction in it.
+        let other = try await conversation(messages)
+        defer { other.close() }
+        let final = try #require(other.picture(of: "Message-38"))
+        #expect((first == final) != watched)
+        #expect(await eventually { harness.picture(of: "Message-38") == final })
+    }
+
+    @Test("A row fades over when its counts push the replies under them to another line", arguments: [2, 1000])
+    func wrappedReactionsFade(count: Int) async throws {
+        var messages = Self.messages(0..<40)
+        messages[37].replyCount = 2
+        messages[37].reactions = ["👍", "🎉", "❤️", "🚀", "👀", "🔥", "🙏", "😄"].map {
+            MessageReaction(key: $0, count: 1, mine: false)
+        }
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        let height = contentHeight(harness)
+        for index in messages[37].reactions.indices { messages[37].reactions[index].count = count }
+        harness.service.messages = messages
+        #expect(harness.fading == (count == 1000 ? ["Message-37"] : []))
+        #expect((contentHeight(harness) > height) == (count == 1000))
+        #expect(await finish(harness))
+    }
+
+    @Test("With Reduce Motion a new message still fades in, but nothing slides or rolls")
+    func reduceMotionOnlyFades() async throws {
+        var messages = Self.messages(0..<40)
+        messages[36].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        try await reducingMotion {
+            harness.service.messages += arriving(0..<1)
+            harness.hold(at: 0)
+            let first = harness.travels()
+            #expect(first["New-0"]?.opacity == 0)
+            #expect(first.values.allSatisfy { $0.lag == 0 })
+            #expect(await finish(harness))
+            harness.service.messages[38].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
+            #expect(harness.travels().values.allSatisfy { $0.lag == 0 })
+            harness.service.messages[36].reactions[0].count = 2
+            let counted = harness.picture(of: "Message-36")
+            let other = try await conversation(harness.service.messages)
+            defer { other.close() }
+            #expect(counted == other.picture(of: "Message-36"))
+        }
+    }
+
+    @Test("With Reduce Motion a message goes on fading in when the next one comes; a scroll ends it")
+    func reduceMotionFadesOverlap() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        try await reducingMotion {
+            harness.service.messages += arriving(0..<1)
+            harness.hold(at: 0.03)
+            let before = try #require(harness.travels()["New-0"]?.opacity)
+            try #require(before < 1)
+            harness.service.messages += arriving(1..<2)
+            #expect(harness.travels()["New-0"]?.opacity == before)
+            harness.scroll(toTop: harness.clip.bounds.minY - 10)
+            #expect(harness.still)
+        }
+    }
+
+    @Test("A reaction still growing leaves none of it to the message that takes its cell")
+    func recycledReactionIsWhole() async throws {
+        var messages = Self.messages(0..<120)
+        // Cells go to rows of their kind, so all have reactions from the start.
+        let both = ["👍", "🎉"].map { MessageReaction(key: $0, count: 1, mine: false) }
+        for index in 0..<120 { messages[index].reactions = index == 119 ? [both[0]] : both }
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        harness.service.messages[119].reactions = both
+        try #require(harness.picture(of: "Message-119") != nil)
+        let cell = try #require(harness.cell(showing: "Message-119"))
+        var top = harness.clip.bounds.minY
+        while cell.entry?.id == "Message-119" || cell.window == nil, top > 1000 {
+            top -= 20
+            harness.scroll(toTop: top)
+        }
+        guard case .message(let entry) = cell.entry?.kind else {
+            Issue.record("No message took the cell")
+            return
+        }
+        try #require(entry.message.eventID != "Message-119", "The table kept the cell")
+        // The same message, in a cell of its own.
+        let other = try await conversation(messages)
+        defer { other.close() }
+        other.scroll(toTop: top)
+        let settled = try #require(other.picture(of: entry.message.eventID))
+        #expect(harness.picture(of: entry.message.eventID) == settled)
+    }
+
+    @Test("A jump during an arrival takes none of it to the rows it lands on")
+    func jumpLeavesArrivalBehind() async throws {
+        let harness = try await conversation(Self.messages(0..<120))
+        defer { harness.close() }
+        harness.service.messages += arriving(0..<1)
+        harness.hold(at: 0.03)
+        try #require(!harness.still)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-20")
+        let landed = harness.travels()
+        #expect(landed["Message-20"] != nil)
+        #expect(landed.values.allSatisfy { $0.opacity == 1 })
+        // Only the jump itself moves them, all alike.
+        #expect(Set(landed.values.map { $0.lag.rounded() }).count == 1)
+        #expect(await finish(harness))
+    }
+
+    @Test("A jump and an arrival at once both end in their places, with no gap on the way", arguments: [true, false])
+    func jumpMeetsArrival(jumpFirst: Bool) async throws {
+        let harness = try await conversation(Self.messages(0..<120))
+        defer { harness.close() }
+        if jumpFirst {
+            VoiceOver.listen()
+            defer { VoiceOver.done() }
+            try await jumpToRecent(harness)
+            harness.hold(at: 0.03)
+            try #require(harness.drawn().lag != 0)
+            harness.hold(at: nil)
+            harness.service.messages += arriving(0..<1)
+        } else {
+            harness.service.messages += arriving(0..<1)
+            harness.hold(at: 0.03)
+            try #require(!harness.still)
+            harness.hold(at: nil)
+            harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-100")
+        }
+        harness.layout()
+        func middle() -> CGFloat? {
+            harness.cell(showing: "Message-100").map { $0.convert($0.bounds, to: nil).midY }
+        }
+        let landed = middle()
+        var frames: [(lag: CGFloat, faults: [String])] = []
+        #expect(
+            await eventually {
+                harness.layout()
+                frames.append(harness.drawn())
+                return frames.last?.lag == 0 && harness.still
+            })
+        #expect(frames.flatMap(\.faults).isEmpty, "\(frames.filter { !$0.faults.isEmpty }.prefix(3))")
+        if jumpFirst {
+            #expect(abs(harness.distanceFromBottom) < 1)
+            #expect(harness.cell(showing: "New-0") != nil)
+        } else {
+            #expect(abs(try #require(landed) - (harness.composerTop + harness.headerBottom) / 2) <= 1)
+            #expect(middle() == landed)
+        }
+    }
+
+    @Test("A jump that comes with a change is all that moves the rows")
+    func jumpInTheSameUpdate() async throws {
+        let harness = try await conversation()
+        defer { harness.close() }
+        harness.service.messages[33].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-27")
+        let reacted = try #require(harness.picture(of: "Message-33"))
+        harness.hold(at: 0)
+        let glide = harness.drawn().lag
+        #expect(glide != 0)
+        #expect(harness.travels().values.allSatisfy { abs($0.lag - glide) < 1 }, "\(glide) \(harness.travels())")
+        #expect(harness.drawn().faults.isEmpty, "\(harness.drawn().faults)")
+        #expect(await finish(harness))
+        // The same row, opened with the reaction in it.
+        let other = try await conversation(harness.service.messages)
+        defer { other.close() }
+        #expect(other.picture(of: "Message-33") == reacted)
     }
 
     /// The pane closed and opened again, as from the replies bar, or moved between the side and the overlay.

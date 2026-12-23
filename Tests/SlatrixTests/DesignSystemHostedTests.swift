@@ -52,7 +52,7 @@ struct DesignSystemHostedTests {
             return false
         }
 
-        private func snapshot() -> NSBitmapImageRep? {
+        func snapshot() -> NSBitmapImageRep? {
             hosting.layoutSubtreeIfNeeded()
             guard let image = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { return nil }
             hosting.cacheDisplay(in: hosting.bounds, to: image)
@@ -61,15 +61,16 @@ struct DesignSystemHostedTests {
 
         /// A click at `point`, in the window's top-left coordinates.
         func click(_ point: CGPoint) async {
-            let location = CGPoint(x: point.x, y: hosting.bounds.height - point.y)
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                await drainMainActor()
-                window.sendEvent(
-                    NSEvent.mouseEvent(
-                        with: type, location: location, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime,
-                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
-            }
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { await mouse(type, at: point) }
+        }
+
+        func mouse(_ type: NSEvent.EventType, at point: CGPoint) async {
+            await drainMainActor()
+            window.sendEvent(
+                NSEvent.mouseEvent(
+                    with: type, location: CGPoint(x: point.x, y: hosting.bounds.height - point.y), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
         }
 
         func pressEscape() { press(53, "\u{1b}") }
@@ -107,6 +108,29 @@ struct DesignSystemHostedTests {
             }
             return found.isNull ? nil : found
         }
+    }
+
+    @Test("A chip shrinks under a press, or dims with Reduce Motion", arguments: [false, true])
+    func chipPress(reduced: Bool) async throws {
+        let host = Host(
+            Button {
+            } label: {
+                Color.red.frame(width: 60, height: 24)
+            }.buttonStyle(.chip)
+                .frame(width: 100, height: 60).background(Color.white),
+            size: CGSize(width: 100, height: 60))
+        defer { host.close() }
+        let rest = try #require(host.redFrame())
+        let look = host.snapshot()?.tiffRepresentation
+        func press() async throws {
+            await host.mouse(.leftMouseDown, at: CGPoint(x: 50, y: 30))
+            #expect(await eventually { host.snapshot()?.tiffRepresentation != look })
+            // Dimmed, it is too pale to count as red.
+            #expect((host.redFrame().map { $0.width < rest.width } ?? false) == !reduced)
+            await host.mouse(.leftMouseUp, at: CGPoint(x: 50, y: 30))
+            #expect(await eventually { host.snapshot()?.tiffRepresentation == look })
+        }
+        if reduced { try await reducingMotion(press) } else { try await press() }
     }
 
     @Test(

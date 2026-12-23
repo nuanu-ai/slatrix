@@ -10,7 +10,7 @@ Slatrix is a Matrix client that should feel like Slack to someone who has used S
 - No visible kitchen. Show what's cached at once and reconcile quietly; late pieces (members, pins, reply previews, avatars) land without changing a row's height. A loading indicator waits ~400 ms, never covers content already on screen, and never comes with "Loading…" text.
 - Every string earns its place. No explanations of how things work under the hood, no "SDK", no apologies, no disclaimers. If a label needs a sentence of justification, the design is wrong.
 - Deliberate type and grid. Sizes, spacing and radii come from the design tokens, and the whole UI scales with the platform's text size: zoom (⌘= / ⌘- / ⌘0) on the Mac, the system font size on Android. A hard-coded font size is a bug.
-- Motion is quiet. Panes and overlays ease in over 120–150 ms. Everything else is instant.
+- Motion is quiet. Panes and overlays ease in over 120–150 ms. In the Mac timeline, what changes in front of the reader takes as long to ease into the place it already has. Everything else is instant.
 
 ## Shared by both apps
 

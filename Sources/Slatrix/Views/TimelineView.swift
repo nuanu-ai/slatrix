@@ -730,6 +730,8 @@ struct MessageRow: View {
     var sendBusy = false
     /// The timeline tracks the pointer for all rows, so hover never resets when a row's values change.
     var hovered = false
+    /// See `TimelineRow.watched`.
+    var watched = false
     /// Precomputed by the timeline's layout; formatted here only for rows shown elsewhere.
     var timeLabel: String? = nil
     /// Ticks by the time: whether someone has read it, and who, for the tooltip.
@@ -1008,10 +1010,11 @@ struct MessageRow: View {
                 } label: {
                     ReactionChip(mine: reaction.mine) {
                         Text(EmojiCatalog.presented(reaction.key)).font(m.font(.body)).lineLimit(1)
-                        Text("\(reaction.count)").font(m.font(.subheadline, .semibold)).fixedSize()
+                        RollingCount(count: reaction.count).font(m.font(.subheadline, .semibold)).monospacedDigit()
                             .foregroundStyle(reaction.mine ? colors.accent : colors.textSecondary)
+                            .animation(watched && !Motion.isReduced ? Motion.arrival : nil, value: reaction.count)
                     }
-                }.buttonStyle(.row).disabled(actions.react == nil)
+                }.buttonStyle(.chip).disabled(actions.react == nil)
                     .accessibilityLabel(
                         reaction.tooltip(me: mentions.me) { id in mentions.members.first { $0.id == id }?.name }
                     )
@@ -1024,7 +1027,7 @@ struct MessageRow: View {
                                 reactionFrame(reaction.key, $0)
                             }
                         }
-                    }.rowPart()
+                    }.rowPart().modifier(GrowsIn(watched))
             }
             // Shown on hover only, in space it always has, as Slack does.
             Button {
@@ -1033,9 +1036,11 @@ struct MessageRow: View {
                 ReactionChip(mine: false) {
                     Image(systemName: "face.smiling").font(m.font(.body)).foregroundStyle(colors.textSecondary)
                 }
-            }.buttonStyle(.row).disabled(actions.openReactions == nil).help("Add reaction")
+            }.buttonStyle(.chip).disabled(actions.openReactions == nil).help("Add reaction")
                 .opacity(hovered ? 1 : 0).allowsHitTesting(hovered).accessibilityHidden(!hovered)
         }
+        // A reused cell shows another message: nothing still easing may carry over to it.
+        .id(message.id)
     }
 }
 
@@ -1230,6 +1235,48 @@ private struct ReactionChip<Content: View>: View {
     }
 }
 
+/// A reaction added while the reader watches grows into its place.
+private struct GrowsIn: ViewModifier {
+    @State private var shown: Bool
+    init(_ grows: Bool) { _shown = State(initialValue: !grows) }
+    func body(content: Content) -> some View {
+        content.scaleEffect(shown || Motion.isReduced ? 1 : 0.85).opacity(shown ? 1 : 0)
+            .onAppear { if !shown { withAnimation(Motion.arrival) { shown = true } } }
+    }
+}
+
+/// A count whose number rolls up to a higher one and down to a lower one when it animates.
+private struct RollingCount: View, Animatable {
+    private let count: Int
+    private var shown: Double
+    var animatableData: Double {
+        get { shown }
+        set { shown = newValue }
+    }
+
+    init(count: Int) {
+        self.count = count
+        shown = Double(count)
+    }
+
+    var body: some View {
+        let rolling = shown != Double(count)
+        let low = shown.rounded(.down)
+        // As wide as the number it lands on from the start.
+        Text("\(count)").fixedSize().opacity(rolling ? 0 : 1).overlay {
+            if rolling {
+                GeometryReader { geometry in
+                    ForEach([low, low + 1], id: \.self) { number in
+                        let away = number - shown
+                        Text("\(Int(number))").fixedSize().offset(y: away * geometry.size.height * 0.6)
+                            .opacity(1 - abs(away))
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Its views in lines as wide as the column, as Slack wraps reactions, so none is ever squeezed.
 private struct WrappingRow: Layout {
     let spacing: CGFloat
@@ -1317,7 +1364,7 @@ struct ThreadRepliesBar: View {
                 .surfaceSheen(cornerRadius: m.radius, active: hovering)
                 .animation(Motion.overlay, value: hovering)
             }
-        }.buttonStyle(.row)
+        }.buttonStyle(.chip)
             .onHover {
                 hovering = $0
                 if $0 { prepare() }

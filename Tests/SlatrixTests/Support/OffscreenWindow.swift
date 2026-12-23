@@ -50,3 +50,18 @@ final class OffscreenWindow: NSWindow {
 
     private var offscreen: Bool { !NSScreen.screens.contains { $0.frame.intersects(frame) } }
 }
+
+/// `windows`, front to back, as the window server composites them now, mid-animation too; nil until it has a frame of
+/// them. A window must be ordered in.
+@MainActor func composited(_ windows: [NSWindow]) -> CGImage? {
+    var ids = windows.map { UnsafeRawPointer(bitPattern: $0.windowNumber) }
+    let list = ids.withUnsafeMutableBufferPointer { CFArrayCreate(nil, $0.baseAddress, $0.count, nil) }
+    // Ignore framing (1), best resolution (8).
+    return list.flatMap { windowsImage(.null, $0, 1 | 8)?.takeRetainedValue() }
+}
+
+/// `CGWindowListCreateImageFromArray`, unavailable in the SDK but still in the OS; reading the process's own windows
+/// needs no screen recording permission, which ScreenCaptureKit would.
+@MainActor private let windowsImage = unsafeBitCast(
+    dlsym(dlopen(nil, RTLD_NOW), "CGWindowListCreateImageFromArray"),
+    to: (@convention(c) (CGRect, CFArray, UInt32) -> Unmanaged<CGImage>?).self)

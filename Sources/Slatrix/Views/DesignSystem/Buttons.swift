@@ -238,19 +238,23 @@ struct IconButton: View {
 /// its label and a trailing spacer, which `.plain` leaves dead. A keyboard focus ring shows around the frame, and the
 /// label dims while pressed: at once, then easing back.
 struct RowButtonStyle: ButtonStyle {
+    var shrinks = false
     func makeBody(configuration: Configuration) -> some View {
-        Row(label: configuration.label, pressed: configuration.isPressed)
+        Row(label: configuration.label, pressed: configuration.isPressed, shrinks: shrinks && !Motion.isReduced)
     }
 
     private struct Row: View {
         let label: Configuration.Label
         let pressed: Bool
+        let shrinks: Bool
         @Environment(\.isFocused) private var focusedWithin
         @Environment(\.metrics) private var m
         var body: some View {
             label.contentShape(Rectangle())
-                // Scoped to the opacity, so what the click changes in the label still changes at once.
-                .animation(pressed ? nil : Motion.overlay) { $0.opacity(pressed ? 0.7 : 1) }
+                // Scoped to the press, so what the click changes in the label still changes at once.
+                .animation(pressed ? nil : Motion.overlay) {
+                    $0.opacity(pressed && !shrinks ? 0.7 : 1).scaleEffect(pressed && shrinks ? 0.95 : 1)
+                }
                 .focusRing(keyboardFocused(focusedWithin), cornerRadius: m.radius)
         }
     }
@@ -258,6 +262,8 @@ struct RowButtonStyle: ButtonStyle {
 
 extension ButtonStyle where Self == RowButtonStyle {
     static var row: RowButtonStyle { RowButtonStyle() }
+    /// A chip or a card, which shrinks under a press; it dims under Reduce Motion.
+    static var chip: RowButtonStyle { RowButtonStyle(shrinks: true) }
 }
 
 extension View {

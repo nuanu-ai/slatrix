@@ -579,6 +579,15 @@ class MessageTextView: NSTextView {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
     }
 
+    // AppKit drops what a text view has drawn outside the pane, though a row leaving it is still drawn on its way out.
+    override var visibleRect: NSRect {
+        // A table in a message scrolls sideways in a scroll view of its own.
+        var pane = enclosingScrollView
+        while let inner = pane, !(inner is TimelineScrollView) { pane = inner.enclosingScrollView }
+        guard let table = pane?.documentView as? TimelineTableView, table.moves else { return super.visibleRect }
+        return bounds.intersection(convert(table.visibleRect, from: table))
+    }
+
     /// True while `sizeThatFits` temporarily adjusts the text container width, preventing re-entrant frame syncs.
     var isMeasuring = false
 

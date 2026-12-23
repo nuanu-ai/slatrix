@@ -117,15 +117,27 @@ In Accounts & Agents, separate rows and sections with a single `colors.border` d
 
 ## Motion
 
-Motion stays quiet and respects macOS Reduce Motion. Every token in `Motion` uses a crisp exponential ease-out (`cubic-bezier(0.16, 1, 0.3, 1)`) and returns `nil` when `accessibilityDisplayShouldReduceMotion` is enabled:
+Motion stays quiet and respects macOS Reduce Motion. Every token in `Motion` uses a crisp exponential ease-out (`cubic-bezier(0.16, 1, 0.3, 1)`) and, except where noted, returns `nil` when `accessibilityDisplayShouldReduceMotion` is enabled:
 
 - `Motion.overlay` (`120 ms` exponential ease-out): popovers, menus, toasts, hover toolbar entry, `ThreadRepliesBar` hover crossfade, `CodeBlockView` Copy feedback, composer focus lift, and floating jump pill (`6 pt` offset).
 - `Motion.content` (`120 ms` exponential ease-out): late-arriving images fading over placeholders, typing indicator updates, and composer height changes when edit, formatting, or attachment strips toggle.
 - `Motion.pane` (`150 ms` exponential ease-out): sidebar and side pane open/close transitions.
-- `Motion.jumpDuration` (`150 ms`, the same curve): Jump to recent and jumps to a message. The timeline is at its new place from the first frame and only the drawing eases in: all the way from within a screen, the last `160 pt` from farther. A message already in full view stays where it is and only lights up. One taller than the screen shows from its start.
+- `Motion.travelDuration` (`150 ms`, the same curve): rows sliding to their places after a change (below), Jump to recent and jumps to a message. The timeline is at its new place from the first frame and only the drawing eases in: all the way from within a screen, the last `160 pt` from farther. A message already in full view stays where it is and only lights up. One taller than the screen shows from its start.
+- `Motion.arrival` (`150 ms`) and `Motion.markDuration` (`120 ms`), kept under Reduce Motion: new messages and reactions, and marks and edited text, fading in.
 - `Motion.highlight` (`1 s` exponential ease-out): jump-to-message highlight fading out after landing.
 - Live typing in `ChannelHeader` renders through `ShimmerText` (a quiet breathing accent dot with a sweeping gradient mask), falling back to static text under Reduce Motion.
 
-Borderless `.row` buttons dim to `70%` while pressed, at once, and ease back over `Motion.overlay`.
+In the timeline only what changed moves, and only while the reader watches. Rows are in their final places from the first frame, for clicks, scrolling and VoiceOver too, and only the drawing travels:
+
+| Event | What the reader sees | Time |
+|---|---|---|
+| New messages while the list follows the newest | The list moves up by their height as one piece and they fade in | `150 ms` |
+| Edit, reaction row, deletion | The row changes, its neighbors slide to their new places. Deleted words, in a quote too, are gone at once | `150 ms` |
+| Reaction | A new chip grows from `85%`; a count rolls up or down. When reactions take another line over the replies, the row fades over into its new self | `150 ms` |
+| Sent, read, saved, pinned, edited | The mark fades in where it stands | `120 ms` |
+
+A change during a change adds to it from where the rows are drawn. A scroll, a resize or a zoom ends the sliding and the fades of rows at once. History, opening a conversation, messages over a minute old when they land, rows past the screen's edge, a change that comes with a jump, and changes that together would move the rows by a screen are in place at once. Reduce Motion keeps only the fades.
+
+Borderless `.row` buttons dim to `70%` while pressed, at once, and ease back over `Motion.overlay`. Reaction chips and the replies bar (`.chip`) shrink to `95%` instead.
 
 Row hover, selection changes, tab switches, and ordinary button clicks are instant. Never introduce bouncy springs or durations longer than `150 ms` for routine desktop chrome.
