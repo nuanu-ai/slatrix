@@ -168,6 +168,11 @@ struct ThreadPaneHostedTests {
     }
 
     private func openThreadMenu(for eventID: String, in harness: Harness) throws {
+        try choose("thread", for: eventID, in: harness)
+    }
+
+    /// Chooses a command from a message's menu.
+    private func choose(_ command: String, for eventID: String, in harness: Harness) throws {
         let cell = try #require(
             Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first { cell in
                 guard cell.window != nil, case .message(let entry) = cell.entry?.kind else { return false }
@@ -177,7 +182,7 @@ struct ThreadPaneHostedTests {
             NSEvent.mouseEvent(
                 with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
                 windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-        let item = try #require(cell.menu(for: event)?.items.first { $0.identifier?.rawValue == "thread" })
+        let item = try #require(cell.menu(for: event)?.items.first { $0.identifier?.rawValue == command })
         _ = item.target?.perform(item.action, with: item)
     }
 
@@ -369,5 +374,54 @@ struct ThreadPaneHostedTests {
         await harness.idle()
         #expect(prepared.paginations.all.count == 1)
         #expect(threadRows(harness)[rootID] != nil)
+    }
+
+    // capability: conversation.new-below
+    @Test("A thread's count of new replies outlives a profile opened over it, and goes when the thread closes")
+    func countOutlivesProfile() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let harness = try Harness()
+        defer { harness.close() }
+        try #require(await harness.settled(on: 0))
+        let room = harness.rooms[0]
+        let replies = (0..<62).map {
+            FakeTimelineItem(
+                textEvent("$t-\($0)", body: "Reply \($0)", sender: "@bob:example.org"), uniqueID: "t-\($0)")
+        }
+        room.threadItems = Array(replies.prefix(60))
+        room.threadStartReached = true
+        room.pageGate.release()
+        try openThreadMenu(for: "$s0-39", in: harness)
+        try #require(await eventually { threadRows(harness)["$t-59"] != nil })
+        // As in the active window.
+        harness.matrix.readsThread = true
+        await harness.idle()
+        let pane = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineScrollView }
+                .max { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })
+        pane.contentView.setBoundsOrigin(NSPoint(x: 0, y: pane.contentView.bounds.minY - 300))
+        pane.reflectScrolledClipView(pane.contentView)
+        room.threadItems = replies
+        try #require(room.timelines.all.last).emit([.append(values: Array(replies.suffix(2)))])
+        func counts() -> Bool { !accessible("2 new messages", in: harness.hosting).isEmpty }
+        func press(_ label: String) throws {
+            let button = try #require(
+                accessible(label, in: harness.hosting).first { $0.accessibilityRole?() == .button })
+            try #require(button.accessibilityPerformPress?() == true)
+        }
+        try #require(await eventually { counts() })
+        try choose("profile", for: try #require(threadRows(harness).keys.first { $0.hasPrefix("$t-") }), in: harness)
+        try #require(await eventually { !accessible("Close profile", in: harness.hosting).isEmpty })
+        #expect(await eventually { !counts() })
+        try press("Close profile")
+        #expect(await eventually { !threadRows(harness).isEmpty && counts() })
+        // Opened again, what it opens with counts as seen.
+        try press("Close thread")
+        try #require(await eventually { harness.matrix.threadOpening == nil })
+        try openThreadMenu(for: "$s0-39", in: harness)
+        try #require(await eventually { threadRows(harness).keys.contains { $0.hasPrefix("$t-") } })
+        await harness.idle()
+        #expect(!counts())
     }
 }

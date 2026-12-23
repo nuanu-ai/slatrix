@@ -1265,6 +1265,9 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     /// thread pane shows.
     var threadOpening: (rootID: String, openedWith: Int?)? {
         didSet {
+            if threadOpening?.rootID != oldValue?.rootID {
+                seenMarks = seenMarks.filter { $0.key.threadRootID == nil }
+            }
             countThreadReplies()
             threadPageError = nil
         }
@@ -1640,8 +1643,15 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     /// Whether the reader can see the conversation's pane, and the thread's: shown in the active window, uncovered.
     var readsConversation = true
     var readsThread = true
-    /// The newest message seen in the conversation on screen, for each timeline it shows; nil once another opens.
-    @ObservationIgnored var seenMark: (key: TimelineMemory.Key, eventID: String?)?
+    /// The newest message seen in the conversation on screen and in its open thread, for each table that shows them;
+    /// gone once the reader leaves either.
+    @ObservationIgnored private(set) var seenMarks: [TimelineMemory.Key: String] = [:]
+    /// A table on its way out, of a conversation or thread already left, says nothing.
+    func saw(_ eventID: String?, in key: TimelineMemory.Key) {
+        guard key.roomID == selectedRoomID, key.threadRootID == nil || key.threadRootID == threadOpening?.rootID
+        else { return }
+        seenMarks[key] = eventID
+    }
     /// A report from a pane on another timeline than the one on screen is dropped.
     func record(_ report: PaneReport, timeline: UUID) {
         guard timeline == shownTimelineID else { return }
@@ -3198,7 +3208,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         shownSelection = token
         openState = .opening
         failedOpen = nil
-        if selectedRoomID != id { seenMark = nil }
+        if selectedRoomID != id { seenMarks = [:] }
         if selectedRoomID != id || !messages.isEmpty { shownTimelineID = token }
         if let live = liveTimeline {
             live.revision = timelineRevision

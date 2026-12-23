@@ -885,8 +885,8 @@ struct TimelineTable: NSViewRepresentable {
         let me = matrix?.user?.id
         let messages = rows.lazy.map { $0.readingMessage(me: me) }
         if place == nil {
-            // Another timeline of the conversation may have shown some of it already.
-            let kept = matrix?.seenMark.flatMap { $0.key == configuration.memoryKey ? $0.eventID : nil }
+            // Another table may have shown some of it already.
+            let kept = configuration.memoryKey.flatMap { matrix?.seenMarks[$0] }
             let line = index["unread"].flatMap { rows[$0...].lazy.compactMap(\.persistentAnchorEventID).first }
             place = ReadingPlace(seen: kept ?? ReadingPlace.opening(messages, line: line), in: messages)
         } else if placeIsStale {
@@ -896,9 +896,7 @@ struct TimelineTable: NSViewRepresentable {
         if configuration.isRead, let row = inView.last(where: { rows[$0].messageEventID != nil }) {
             place?.show(row, of: messages)
         }
-        if !configuration.context.isThread, let key = configuration.memoryKey, key.roomID == matrix?.selectedRoomID {
-            matrix?.seenMark = (key, place?.seen)
-        }
+        if let key = configuration.memoryKey { matrix?.saw(place?.seen, in: key) }
     }
 
     /// Ends the ways back to what is on screen again, once a jump that has them landed.
