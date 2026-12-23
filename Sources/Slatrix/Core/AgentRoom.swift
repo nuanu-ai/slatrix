@@ -80,7 +80,7 @@ enum AgentRoom {
             let collector = TimelineCollector()
             let handle = await timeline.addListener(listener: collector)
             defer { handle.cancel() }
-            return collector.snapshot.compactMap { $0.asEvent() }.filter(\.isRemote)
+            return collector.events
         }
         var timeline = try await open(room, root: root)
         var found = await events(in: timeline)
@@ -102,19 +102,20 @@ enum AgentRoom {
         return (found, reachedStart)
     }
 
-    /// The first messages from others to come to any of the channels, and the event to go on from once they are heard;
-    /// nil when the time runs out. `place` says where each channel was heard up to, and `move` changes that when what
-    /// came is for no one here.
+    /// The first messages from others to come to any of the channels, and the event to go on from once they are
+    /// delivered; nil when the time runs out. `place` says where each channel was heard up to, unless `after` says so
+    /// for the only one. `move` changes that when what came is for no one here.
     static func wait(
-        in rooms: [Room], thread: String?, mentionsOnly: Bool, user: String, timeout: Duration,
-        place: @MainActor @Sendable (String) throws -> String?,
+        in rooms: [Room], root: String?, after: String?, mentionsOnly: Bool, user: String,
+        until deadline: ContinuousClock.Instant, place: @MainActor @Sendable (String) throws -> String?,
         move: @MainActor @Sendable (String, String) throws -> Void
     ) async throws -> (roomID: String, messages: [AgentMessage], place: String)? {
-        var root: String?
-        if let thread, let room = rooms.first { root = try await threadRoot(thread, in: room) }
+        func newest(in room: Room) async throws -> String? {
+            try await load(room, root: nil, pageSize: 20) { !$0.isEmpty }.events.last?.id
+        }
         let (changes, changed) = AsyncStream.makeStream(of: Int.self)
         let end = Task {
-            try await Task.sleep(for: timeout)
+            try await Task.sleep(until: deadline)
             changed.finish()
         }
         defer { end.cancel() }
@@ -123,44 +124,51 @@ enum AgentRoom {
         for (index, room) in rooms.enumerated() {
             let timeline = try await open(room)
             // What the timeline holds already comes as the first change.
-            listening.append((timeline, await timeline.addListener(listener: ChangeListener { changed.yield(index) })))
+            let collector = TimelineCollector { changed.yield(index) }
+            listening.append((timeline, await timeline.addListener(listener: collector)))
+            // Each channel gets its place before any answers, so what comes to it meanwhile is news the next time.
+            guard after == nil, try await place(room.id()) == nil else { continue }
+            var last = collector.events.last?.id
+            if last == nil { last = try await newest(in: room) }
+            if let last { try await move(room.id(), last) }
         }
+        var after = after
         for await index in changes {
             let room = rooms[index]
-            guard let heard = try await place(room.id()) else {
-                let newest = try await load(room, root: nil, pageSize: 20) { !$0.isEmpty }.events.last
-                if let newest { try await move(room.id(), newest.id) }
-                continue
-            }
+            var start = after
+            if start == nil { start = try await place(room.id()) }
+            guard let start else { continue }
             let events: ArraySlice<EventTimelineItem>
-            do { events = try await self.events(after: heard, in: room) } catch let error as MatrixServiceError {
-                // Too much has come since, so the next wait starts from now.
-                if let newest = try? await load(room, root: nil, pageSize: 20, until: { !$0.isEmpty }).events.last {
-                    try await move(room.id(), newest.id)
-                }
+            do { events = try await self.events(after: start, in: room) } catch let error as MatrixServiceError {
+                // Too much has come since the last wait, so the next one starts from now. A wrong ID changes nothing.
+                if after == nil, let last = try? await newest(in: room) { try await move(room.id(), last) }
                 throw error
             }
-            guard let last = events.last else { continue }
-            var news: [ChatMessage] = []
-            for event in events where event.sender != user && news.count < 100 {
-                guard let message = messages([event], in: room).first, root == nil || message.threadRootID == root
-                else { continue }
-                if mentionsOnly, !(await isAddressed(event, to: user, in: room)) { continue }
-                news.append(message)
-            }
-            // A key often comes just after its message.
-            if news.contains(where: { $0.isLocked && abs($0.timestamp.timeIntervalSinceNow) < 10 }) {
-                Task {
-                    try await Task.sleep(for: .seconds(10))
-                    changed.yield(index)
+            after = nil
+            var (news, heard) = ([ChatMessage](), start)
+            for event in events {
+                if event.sender != user, let message = messages([event], in: room).first,
+                    root == nil || message.threadRootID == root
+                {
+                    // A key often comes just after its message.
+                    let patience = 10 + message.timestamp.timeIntervalSinceNow
+                    if message.isLocked, patience > 0, patience < 20 {
+                        Task {
+                            try await Task.sleep(for: .seconds(patience))
+                            changed.yield(index)
+                        }
+                        break
+                    }
+                    var isNews = !mentionsOnly
+                    if mentionsOnly { isNews = await isAddressed(event, to: user, in: room) }
+                    if isNews { news.append(message) }
                 }
-                continue
+                heard = event.id
+                if news.count == 100 { break }
             }
-            guard let final = news.last else {
-                try await move(room.id(), last.id)
-                continue
-            }
-            return (room.id(), news.map(AgentMessage.init), news.count < 100 ? last.id : final.id)
+            // The place before the news stands until they are delivered.
+            try await move(room.id(), news.isEmpty ? heard : start)
+            if !news.isEmpty { return (room.id(), news.map(AgentMessage.init), heard) }
         }
         try Task.checkCancellation()
         return nil
@@ -182,13 +190,13 @@ enum AgentRoom {
         }
         guard let root = content.threadRoot else { return false }
         let wrote = { (events: [EventTimelineItem]) in events.contains { $0.sender == user } }
-        guard let replies = try? await load(room, root: root, pageSize: 100, until: wrote).events else { return true }
-        return wrote(replies)
+        guard let thread = try? await load(room, root: root, pageSize: 100, until: wrote) else { return true }
+        return wrote(thread.events) || !thread.reachedStart
     }
 
     /// The thread a message is in or can start. Matrix ignores a reply to another channel's message and shows it on
     /// its own, so the message has to be here.
-    private static func threadRoot(_ id: String, in room: Room) async throws -> String {
+    static func threadRoot(_ id: String, in room: Room) async throws -> String {
         guard let event = try? await room.loadOrFetchEvent(eventId: id) else {
             throw MatrixServiceError.request("Couldn’t find that thread in this channel.")
         }
@@ -315,18 +323,18 @@ extension ChatMessage {
     fileprivate var isLocked: Bool { kind == "m.room.encrypted" && isUnlockable }
 }
 
-private final class ChangeListener: TimelineListener, @unchecked Sendable {
-    private let changed: @Sendable () -> Void
-    init(_ changed: @escaping @Sendable () -> Void) { self.changed = changed }
-    func onUpdate(diff: [TimelineDiff]) { changed() }
-}
-
 private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [TimelineItem] = []
-    var snapshot: [TimelineItem] { lock.withLock { items } }
+    private let changed: @Sendable () -> Void
+    init(_ changed: @escaping @Sendable () -> Void = {}) { self.changed = changed }
+    /// What reached the server, oldest first.
+    var events: [EventTimelineItem] {
+        lock.withLock { items }.compactMap { $0.asEvent() }.filter(\.isRemote)
+    }
 
     func onUpdate(diff: [TimelineDiff]) {
         _ = lock.withLock { items.apply(diff.map(\.change)) }
+        changed()
     }
 }

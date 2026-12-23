@@ -215,7 +215,10 @@ struct AgentRoomTests {
     // capability: agents.react
     @Test(
         "A reaction is an emoji or Slack's name for one, on a message of the channel",
-        arguments: [("👀", "👀"), (":white_check_mark:", "✅"), ("+1", "👍"), ("👍🏽", "👍🏽"), ("\u{2764}", "❤️")])
+        arguments: [
+            ("👀", "👀"), (":white_check_mark:", "✅"), ("+1", "👍"), ("👍🏽", "👍🏽"),
+            (":+1::skin-tone-4:", "👍🏽"), ("\u{2764}", "❤️"),
+        ])
     func react(given: String, key: String) async throws {
         let room = FakeOpenRoom("!dev:example.org", cached: [])
         room.eventTimestamps = ["$hi": 1_000]
@@ -255,36 +258,54 @@ struct AgentRoomTests {
         let scratch = try TemporaryDirectory()
         let client = try await signIn("me", to: server, in: scratch)
         let room = try await client.joinRoomById(roomId: server.room)
-        func heard(thread: String? = nil, mentionsOnly: Bool = false) async throws -> [String]? {
-            try await AgentRoom.wait(
-                in: [room], thread: thread, mentionsOnly: mentionsOnly, user: me, timeout: .seconds(30),
-                place: { _ in "$start" }, move: { _, _ in })?.messages.map(\.body)
+        func heard(thread: String? = nil, mentionsOnly: Bool = false) async throws -> [String] {
+            try await hear(room, after: "$start", thread: thread, mentionsOnly: mentionsOnly, as: me).bodies
         }
-        #expect(
-            try await heard() == ["theirs", "mention", "in mine", "follow-up", "elsewhere", "quote"])
+        #expect(try await heard() == ["theirs", "mention", "in mine", "follow-up", "elsewhere", "quote"])
         #expect(try await heard(mentionsOnly: true) == ["mention", "in mine", "follow-up", "quote"])
         #expect(try await heard(thread: "$theirs") == ["follow-up"])
     }
 
+    /// What a wait answers with, and the event it goes on from.
+    private func hear(
+        _ room: Room, after: String, thread: String? = nil, mentionsOnly: Bool = false,
+        as user: String = "@bot:example.org"
+    ) async throws -> (bodies: [String], place: String?) {
+        let news = try await AgentRoom.wait(
+            in: [room], root: thread, after: after, mentionsOnly: mentionsOnly, user: user, until: .now + .seconds(30),
+            place: { _ in nil }, move: { _, _ in })
+        return (news?.messages.map(\.body) ?? [], news?.place)
+    }
+
     // capability: agents.wait
-    @Test("A message whose key is still on its way is heard once it can be read")
+    @Test("A message whose key is still on its way is heard once it can be read, and holds up nothing before it")
     func waitForKey() async throws {
         let now = UInt64(Date.now.timeIntervalSince1970 * 1000)
-        let old = FakeTimelineItem(textEvent("$old", body: "old"))
-        let room = FakeOpenRoom(
-            "!dev:example.org",
-            cached: [old, FakeTimelineItem(textEvent("$new", body: "", locked: true, timestamp: now))])
-        let waiting = Task {
-            try await AgentRoom.wait(
-                in: [room], thread: nil, mentionsOnly: false, user: "@bot:example.org", timeout: .seconds(30),
-                place: { _ in "$old" }, move: { _, _ in })?.messages.map(\.body)
-        }
+        let known = [
+            FakeTimelineItem(textEvent("$old", body: "old")), FakeTimelineItem(textEvent("$hi", body: "hi")),
+        ]
+        let locked = FakeTimelineItem(textEvent("$new", body: "", locked: true, timestamp: now))
+        let room = FakeOpenRoom("!dev:example.org", cached: known + [locked])
+        let first = try await hear(room, after: "$old")
+        #expect(first.bodies == ["hi"] && first.place == "$hi")
+
+        let opened = room.timelines.all.count
+        let waiting = Task { try await hear(room, after: "$hi").bodies }
         // One timeline listens and another reads.
-        #expect(await eventually { room.timelines.all.count > 1 })
+        #expect(await eventually { room.timelines.all.count > opened + 1 })
         let read = FakeTimelineItem(textEvent("$new", body: "secret", timestamp: now))
-        room.cached = [old, read]
-        room.timelines.all[0].emit([.set(index: 1, value: read)])
+        room.cached = known + [read]
+        room.timelines.all[opened].emit([.set(index: 2, value: read)])
         #expect(try await waiting.value == ["secret"])
+    }
+
+    // capability: agents.wait
+    @Test("In a thread too long to tell whether the account wrote in it, a new message counts")
+    func waitInLongThread() async throws {
+        let reply = FakeTimelineItem(textEvent("$reply", body: "and this?", thread: "$root"))
+        let room = FakeOpenRoom("!dev:example.org", cached: [FakeTimelineItem(textEvent("$old", body: "old")), reply])
+        room.threadItems = [reply]
+        #expect(try await hear(room, after: "$old", mentionsOnly: true).bodies == ["and this?"])
     }
 
     // capability: agents.cli

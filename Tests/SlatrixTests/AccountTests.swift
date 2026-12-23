@@ -163,8 +163,19 @@ struct AccountTests {
         #expect(room.raw.all.count == 1)
     }
 
+    /// Runs a wait as its client does, hearing the answer unless it is gone by then.
+    private func hear(
+        _ accounts: Accounts, _ args: [String], isGone: Bool = false
+    ) async throws -> [AgentMessage] {
+        let delivery = AgentDelivery()
+        let reply = try await accounts.execute(
+            ["wait", "--as", "bot"] + args + ["--timeout", "10"], delivery: delivery)
+        if !isGone { try delivery.confirm?() }
+        return try JSONDecoder().decode([AgentMessage].self, from: Data(reply.utf8))
+    }
+
     // capability: agents.wait
-    @Test("An agent hears each message from others once, and one that came after its command was gone the next time")
+    @Test("An agent hears each message from others once, and again only if its command was gone by then")
     func wait() async throws {
         let scratch = try TemporaryDirectory()
         let accounts = agents(in: scratch)
@@ -173,37 +184,76 @@ struct AccountTests {
         let bot = try accounts.signIn(
             "@bot:example.org", client: FakeClient(rooms: [room]), in: scratch, access: access)
         bot.rooms = [ChatRoom(id: room.id(), name: "dev")]
-        func say(_ body: String, by sender: String = "@alice:example.org") {
-            let item = FakeTimelineItem(textEvent("$" + body, body: body, sender: sender))
-            room.cached.append(item)
-            for timeline in room.timelines.all { timeline.emit([.pushBack(value: item)]) }
-        }
-        func heard(_ accounts: Accounts, _ options: String...) async throws -> [AgentMessage] {
-            let reply = try await accounts.execute(["wait", "--as", "bot", "dev", "--timeout", "10"] + options)
-            return try JSONDecoder().decode([AgentMessage].self, from: Data(reply.utf8))
-        }
 
-        let gone = Task {
-            try await accounts.execute(["wait", "--as", "bot", "dev", "--after", "$old"], isConnected: { false })
-        }
+        let gone = Task { try await hear(accounts, ["dev", "--after", "$old"], isGone: true) }
         #expect(await eventually { !room.timelines.all.isEmpty })
-        say("mine", by: "@bot:example.org")
-        say("hi")
-        _ = try? await gone.value
-        let messages = try await heard(accounts)
+        room.say("mine", by: "@bot:example.org")
+        room.say("hi")
+        #expect(try await gone.value.map(\.body) == ["hi"])
+        let messages = try await hear(accounts, ["dev"])
         #expect(messages.map(\.body) == ["hi"])
         #expect(messages.first?.channel == room.id() && messages.first?.channelName == "dev")
-        #expect(try await heard(accounts, "--timeout", "1").isEmpty)
+        #expect(try await accounts.execute(["wait", "--as", "bot", "dev", "--timeout", "1"]) == "[]")
 
-        // It goes on from there after the app restarts.
-        say("later")
-        let restarted = agents(in: scratch)
-        restarted.current.configureRoomOpenForChecks(
-            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
-            user: ChatUser(id: "@bot:example.org", name: "Bot"), storeID: try #require(bot.agentStoreID))
-        restarted.current.rooms = bot.rooms
-        try restarted.save(access, for: restarted.current)
-        #expect(try await heard(restarted).map(\.body) == ["later"])
+        // A thread is the same one by any of its messages.
+        room.eventTimestamps = ["$first": 1_000]
+        room.threadRoots = ["$first": "$old"]
+        room.say("first", in: "$old")
+        #expect(try await hear(accounts, ["dev", "--thread", "$first", "--after", "$hi"]).map(\.body) == ["first"])
+        room.say("second", in: "$old")
+        room.eventTimestamps["$old"] = 1_000
+        #expect(try await hear(accounts, ["dev", "--thread", "$old"]).map(\.body) == ["second"])
+        #expect(try await hear(accounts, ["dev"]).map(\.body) == ["first", "second"])
+
+        // A wrong ID moves nothing, and a restarted app goes on from the same place.
+        room.say("later")
+        await #expect(throws: (any Error).self) { try await hear(accounts, ["dev", "--after", "$nowhere"]) }
+        let store = try #require(bot.agentStoreID)
+        func restarted() throws -> Accounts {
+            let accounts = agents(in: scratch)
+            accounts.current.configureRoomOpenForChecks(
+                client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+                user: ChatUser(id: "@bot:example.org", name: "Bot"), storeID: store)
+            accounts.current.rooms = bot.rooms
+            try accounts.save(access, for: accounts.current)
+            return accounts
+        }
+        #expect(try await hear(restarted(), ["dev"]).map(\.body) == ["later"])
+
+        // Starting over would skip what came meanwhile without a word.
+        try Data("{".utf8).write(to: scratch.path("data/Sessions/\(store)/agent-places.json"))
+        await #expect(throws: (any Error).self) { try await hear(restarted(), ["dev"]) }
+    }
+
+    // capability: agents.wait
+    @Test("A wait listens to every channel from its start, and tells nothing of one closed to the agent meanwhile")
+    func waitInChannels() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let old = { (id: String) in FakeOpenRoom(id, cached: [FakeTimelineItem(textEvent("$old", body: "old"))]) }
+        let (dev, ops) = (old("!dev:example.org"), old("!ops:example.org"))
+        var access = AgentAccess(enabled: true, permissions: [dev.id(): .read, ops.id(): .read])
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: FakeClient(rooms: [dev, ops]), in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: dev.id(), name: "dev"), ChatRoom(id: ops.id(), name: "ops")]
+
+        let first = Task { try await hear(accounts, []) }
+        #expect(await eventually { !ops.timelines.all.isEmpty })
+        dev.say("one")
+        #expect(try await first.value.map(\.channelName) == ["dev"])
+        ops.say("two")
+        #expect(try await hear(accounts, []).map(\.body) == ["two"])
+
+        let opened = ops.timelines.all.count
+        let last = Task { () -> String in
+            do { return String(describing: try await hear(accounts, [])) } catch { return error.localizedDescription }
+        }
+        #expect(await eventually { ops.timelines.all.count > opened })
+        access.permissions[ops.id()] = .off
+        try accounts.save(access, for: bot)
+        ops.say("secret")
+        let answer = await last.value
+        #expect(answer.contains("access changed") && !answer.contains("ops") && !answer.contains("secret"))
     }
 
     // capability: accounts.switch
@@ -382,6 +432,15 @@ extension Accounts {
         if let access { try save(access, for: service) }
         if open.user != nil { select(open) }
         return service
+    }
+}
+
+extension FakeOpenRoom {
+    /// A new message, in the timelines already open too.
+    fileprivate func say(_ body: String, by sender: String = "@alice:example.org", in thread: String? = nil) {
+        let item = FakeTimelineItem(textEvent("$" + body, body: body, sender: sender, thread: thread))
+        cached.append(item)
+        for timeline in timelines.all { timeline.emit([.pushBack(value: item)]) }
     }
 }
 

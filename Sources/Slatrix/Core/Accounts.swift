@@ -356,25 +356,25 @@ import Observation
         root.appendingPathComponent("Sessions/\(id)/agent-places.json")
     }
 
-    private func places(in store: String) -> [String: String] {
+    /// Starting over when the file can't be read would skip what came since, so that fails instead.
+    private func places(in store: String) throws -> [String: String] {
         if let saved = places[store] { return saved }
-        let data = try? Data(contentsOf: Self.placesURL(store, root: roots[0]))
-        let saved = data.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        let url = Self.placesURL(store, root: roots[0])
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        let saved = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
         places[store] = saved
         return saved
     }
 
     private func move(_ key: String, to event: String, in store: String) throws {
-        var saved = places(in: store)
+        var saved = try places(in: store)
+        guard saved[key] != event else { return }
         saved[key] = event
         try JSONEncoder().encode(saved).write(to: Self.placesURL(store, root: roots[0]), options: .atomic)
         places[store] = saved
     }
 
-    /// `isConnected` says whether whoever ran the command still waits for its answer.
-    func execute(
-        _ arguments: [String], isConnected: @Sendable () -> Bool = { true }
-    ) async throws -> String {
+    func execute(_ arguments: [String], delivery: AgentDelivery = AgentDelivery()) async throws -> String {
         let command = try AgentCommand(arguments)
         func json(_ value: some Encodable) throws -> String {
             let encoder = JSONEncoder()
@@ -463,6 +463,7 @@ import Observation
             else { throw changed }
             return try json(messages)
         case .wait(let name, let targets, let thread, let after, let mentionsOnly, let seconds):
+            let deadline = ContinuousClock.now + .seconds(seconds)
             let service = try account(name)
             let session = service.notificationSessionID
             guard let store = service.agentStoreID, let user = service.user?.id else {
@@ -474,26 +475,26 @@ import Observation
                 ? service.rooms.filter { access.permission(for: $0) != .off }
                 : try targets.map { try destination(service, $0, write: false) }
             guard !channels.isEmpty else { throw noChannels }
+            let rooms = try channels.map { try service.agentRoom($0.id) }
+            var root: String?
+            if let thread { root = try await AgentRoom.threadRoot(thread, in: rooms[0]) }
             // Hearing a message in one wait doesn't hide it from another that listens for something else.
-            func key(_ room: String) -> String {
-                ([room] + [thread, mentionsOnly ? "mentions" : nil].compactMap(\.self)).joined(separator: " ")
+            let key = { [root] (room: String) in
+                ([room] + [root, mentionsOnly ? "mentions" : nil].compactMap(\.self)).joined(separator: " ")
             }
-            if let after, let room = channels.first { try move(key(room.id), to: after, in: store) }
             // A napping app would answer late, and its client gives up on one that is silent.
             let activity = ProcessInfo.processInfo.beginActivity(
                 options: .userInitiatedAllowingIdleSystemSleep, reason: "An agent waits for messages")
             defer { ProcessInfo.processInfo.endActivity(activity) }
             guard
                 let news = try await AgentRoom.wait(
-                    in: channels.map({ try service.agentRoom($0.id) }), thread: thread, mentionsOnly: mentionsOnly,
-                    user: user, timeout: .seconds(seconds), place: { self.places(in: store)[key($0)] },
-                    move: { try self.move(key($0), to: $1, in: store) })
+                    in: rooms, root: root, after: after, mentionsOnly: mentionsOnly, user: user, until: deadline,
+                    place: { try self.places(in: store)[key($0)] }, move: { try self.move(key($0), to: $1, in: store) })
             else { return "[]" }
-            guard service.notificationSessionID == session else { throw changed }
-            let room = try destination(service, news.roomID, write: false)
-            // What nobody was there to hear comes again.
-            guard isConnected() else { throw CancellationError() }
-            try move(key(room.id), to: news.place, in: store)
+            guard service.notificationSessionID == session,
+                let room = try? destination(service, news.roomID, write: false)
+            else { throw changed }
+            delivery.confirm = { try self.move(key(room.id), to: news.place, in: store) }
             return try json(
                 news.messages.map { message in
                     var message = message

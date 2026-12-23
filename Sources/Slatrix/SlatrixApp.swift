@@ -68,8 +68,8 @@ struct SlatrixApp: App {
                 await accounts.restore()
                 PlatformIntegration.shared.accounts = accounts
                 do {
-                    try socket.start { [accounts] args, isConnected in
-                        try await accounts.execute(args, isConnected: isConnected)
+                    try socket.start { [accounts] args, delivery in
+                        try await accounts.execute(args, delivery: delivery)
                     }
                 } catch {
                     matrix.errorMessage = "Couldn’t start agent access. Check whether another copy of Slatrix is open."

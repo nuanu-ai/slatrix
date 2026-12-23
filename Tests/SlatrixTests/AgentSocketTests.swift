@@ -51,20 +51,22 @@ struct AgentSocketTests {
     }
 
     // capability: agents.wait
-    @Test("A command that takes its time knows whether the one who ran it is still there")
+    @Test("An answer counts as heard only when whoever ran the command was there to get it")
     @MainActor func goneClient() async throws {
         let dir = try PrivateSocketDir()
         let socketURL = dir.socket()
-        let (leaving, answers) = (Gate(), Recorder<Bool>())
+        let (leaving, heard) = (Gate(), Recorder<String>())
         leaving.arm()
         let server = AgentSocket(url: socketURL)
-        try server.start { arguments, isConnected in
+        try server.start { arguments, delivery in
             if arguments == ["leave"] { await leaving.wait() }
-            answers.append(isConnected())
+            await MainActor.run { delivery.confirm = { heard.append(arguments[0]) } }
             return "done"
         }
         defer { server.stop() }
-        #expect(try await Task.detached { try AgentSocket.request(["stay"], url: socketURL) }.value == "done")
+        func stay() async throws {
+            #expect(try await Task.detached { try AgentSocket.request(["stay"], url: socketURL) }.value == "done")
+        }
 
         let client = Process()
         client.executableURL = URL(filePath: "/usr/bin/nc")
@@ -79,7 +81,8 @@ struct AgentSocketTests {
         client.terminate()
         client.waitUntilExit()
         leaving.release()
-        #expect(await eventually { answers.all.count == 2 })
-        #expect(answers.all == [true, false])
+        // The answer nobody took is dealt with by the time later ones are.
+        for _ in 1...3 { try await stay() }
+        #expect(heard.all == ["stay", "stay", "stay"])
     }
 }

@@ -1,7 +1,13 @@
 import Darwin
 import Foundation
 
-/// One command and one reply per connection. Each side half-closes after its JSON document.
+/// What is left to do once an answer has reached whoever asked. What nobody was there to hear comes again.
+@MainActor final class AgentDelivery {
+    var confirm: (@MainActor () throws -> Void)?
+    nonisolated init() {}
+}
+
+/// One command and one reply per connection. The client half-closes after its JSON document.
 final class AgentSocket {
     private let url: URL
     private var source: DispatchSourceRead?
@@ -19,10 +25,7 @@ final class AgentSocket {
     init(url: URL) { self.url = url }
     deinit { stop() }
 
-    /// `handler` gets the arguments and a way to ask whether whoever sent them is still there.
-    func start(
-        handler: @escaping @Sendable ([String], @escaping @Sendable () -> Bool) async throws -> String
-    ) throws {
+    func start(handler: @escaping @Sendable ([String], AgentDelivery) async throws -> String) throws {
         guard source == nil else { return }
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(
@@ -71,14 +74,16 @@ final class AgentSocket {
                     return
                 }
                 Task {
-                    // JSON may start with spaces, so each one only tells the client to wait on.
-                    let isConnected: @Sendable () -> Bool = { Darwin.write(stream.fileDescriptor, " ", 1) == 1 }
-                    let work = Task { try await handler(args, isConnected) }
-                    // Anything else should fail after the client's 20 seconds of silence.
+                    let delivery = AgentDelivery()
+                    let work = Task { try await handler(args, delivery) }
+                    // JSON may start with spaces, so each one only tells the client to wait on, and fails once it is
+                    // gone. Anything but a wait should fail after the client's 20 seconds of silence.
                     let pulse =
                         args.first == "wait"
                         ? Task {
-                            while (try? await Task.sleep(for: .seconds(5))) != nil, isConnected() {}
+                            while (try? await Task.sleep(for: .seconds(5))) != nil,
+                                Darwin.write(stream.fileDescriptor, " ", 1) == 1
+                            {}
                             work.cancel()
                         } : nil
                     let reply: Reply
@@ -87,13 +92,16 @@ final class AgentSocket {
                     }
                     pulse?.cancel()
                     await pulse?.value
-                    workers.async {
-                        defer {
-                            try? stream.close()
-                            capacity.signal()
+                    let isDelivered = await withCheckedContinuation { written in
+                        workers.async {
+                            written.resume(
+                                returning: (try? Self.write(reply, to: stream, limit: Self.responseLimit)) != nil)
                         }
-                        try? Self.write(reply, to: stream, limit: Self.responseLimit)
                     }
+                    // The client reads until the stream closes, so its next command finds this done.
+                    if isDelivered { try? await delivery.confirm?() }
+                    try? stream.close()
+                    capacity.signal()
                 }
             }
         }
@@ -119,6 +127,7 @@ final class AgentSocket {
         defer { try? stream.close() }
         try configure(fd)
         try write(arguments, to: stream, limit: requestLimit)
+        shutdown(fd, SHUT_WR)
         let reply: Reply
         do {
             reply = try JSONDecoder().decode(Reply.self, from: read(fd, limit: responseLimit))
@@ -174,7 +183,6 @@ final class AgentSocket {
         let data = try JSONEncoder().encode(value)
         guard data.count <= limit else { throw MatrixServiceError.request("CLI message too large.") }
         try stream.write(contentsOf: data)
-        shutdown(stream.fileDescriptor, SHUT_WR)
     }
 
     private static func read(_ fd: Int32, limit: Int) throws -> Data {
