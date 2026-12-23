@@ -19,8 +19,8 @@ import Observation
     private var savedAgents: [SavedAgent] = []
     private(set) var creatingAgent = false
     private var syncing = false
-    /// Agents from another Mac whose password the server turned down, so coming back to the app doesn't try it again.
-    private var refused: Set<UUID> = []
+    /// When agents from another Mac last tried to sign in, so coming back to the app doesn't ask the server each time.
+    private var tried: [UUID: Date] = [:]
     /// Agents forgotten on this Mac. Another Mac's late change can put one back in iCloud.
     private var forgotten: Set<UUID> {
         (try? JSONDecoder().decode(Set<UUID>.self, from: Data(contentsOf: forgottenURL))) ?? []
@@ -246,7 +246,7 @@ import Observation
                 agent.recoveryKey = key
                 try updateAgent(agent)
             }
-            await syncAgents()
+            shareAgents()
         }
     }
 
@@ -263,13 +263,8 @@ import Observation
         restored && !current.isPreview && services.contains { $0.user != nil && !isAgent($0) }
     }
 
-    func syncAgents() async {
-        guard let cloud, sharesAgents, !syncing else { return }
-        syncing = true
-        defer { syncing = false }
-        // The Keychain can keep its caller waiting.
-        guard let items = try? await Task.detached(operation: { try cloud.load() }).value else { return }
-        for item in items where forgotten.contains(item.agent.id) { try? cloud.remove(item.agent.id) }
+    private func shareAgents() {
+        guard let cloud else { return }
         for var agent in savedAgents where agent.shared != true && agent.recoveryKey != nil {
             guard let service = services.first(where: { $0.user?.id == agent.userID }) else { continue }
             agent.shared = true
@@ -278,25 +273,37 @@ import Observation
                 try locked { try updateAgent(agent) }
             } catch {}
         }
-        for item in items where canArrive(item.agent) {
+    }
+
+    func syncAgents(now: Date = .now) async {
+        shareAgents()
+        guard let cloud, sharesAgents, !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        // The Keychain can keep its caller waiting.
+        guard let items = try? await Task.detached(operation: { try cloud.load() }).value else { return }
+        for item in items where forgotten.contains(item.agent.id) { try? cloud.remove(item.agent.id) }
+        // Another running copy may have signed an agent out here. Its record says so, and this reads it again.
+        guard items.contains(where: { canArrive($0.agent, now) }), (try? locked {}) != nil else { return }
+        for item in items where canArrive(item.agent, now) {
+            tried[item.agent.id] = now
+            guard let service = try? await connect(item.agent), let id = service.agentStoreID else { continue }
             do {
-                let service = try await connect(item.agent)
+                // An arrival cut short is finished later, when the owner may have changed the access here. The record
+                // comes last: once it's there, saving the access also sends it to the other Macs.
+                if grants[id] == nil { try save(item.access, for: service) }
                 try locked {
                     if !savedAgents.contains(where: { $0.id == item.agent.id }) { try updateAgent(item.agent) }
                 }
-                // An arrival cut short is finished later, when the owner may have changed the access here.
-                if let id = service.agentStoreID, grants[id] == nil { try save(item.access, for: service) }
-            } catch MatrixServiceError.wrongPassword {
-                refused.insert(item.agent.id)
             } catch {}
         }
     }
 
-    private func canArrive(_ agent: SavedAgent) -> Bool {
-        !refused.contains(agent.id) && !forgotten.contains(agent.id)
-            && !savedAgents.contains { $0.userID == agent.userID }
+    private func canArrive(_ agent: SavedAgent, _ now: Date) -> Bool {
+        sharesAgents && !forgotten.contains(agent.id) && !savedAgents.contains { $0.userID == agent.userID }
             // The owner may have signed in to the account themselves. In the agent's own slot it's an arrival cut short.
             && !services.contains { $0.user?.id == agent.userID && $0.credentials.slot != agent.slot }
+            && tried[agent.id].map { now.timeIntervalSince($0) >= 600 } != false
     }
 
     /// Who is writing, once there is more than one account: your name, with your ID when another account shares it.

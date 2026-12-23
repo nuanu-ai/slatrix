@@ -40,6 +40,9 @@ final class FakeHomeserver: @unchecked Sendable {
     private func attempts(_ username: String) -> Int { registrations.count { $0 == username } }
     private var logins: [String: Int] = [:]
     private var loginError: String?
+    private var beforeLogin: (@Sendable () -> Void)?
+    /// Runs this when the next sign-in reaches the server, before it answers.
+    func onNextLogin(_ action: @escaping @Sendable () -> Void) { queue.sync { beforeLogin = action } }
     /// Turns every sign-in down with this error code, or accepts them again.
     func refuseLogins(_ code: String?) { queue.sync { loginError = code } }
     private var deviceKeys: [String: [String: [String: Any]]] = [:]
@@ -187,6 +190,8 @@ final class FakeHomeserver: @unchecked Sendable {
             let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
             let identifier = body?["identifier"] as? [String: String]
             let user = identifier?["user"] ?? ""
+            beforeLogin?()
+            beforeLogin = nil
             if let loginError { return (403, ["errcode": loginError, "error": "Refused"]) }
             if let password = passwords[user], body?["password"] as? String != password {
                 return (403, ["errcode": "M_FORBIDDEN", "error": "Wrong password"])

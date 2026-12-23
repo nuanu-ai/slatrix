@@ -18,8 +18,8 @@ struct AgentCloud: Sendable {
 
     /// Without `adding`, an agent another Mac took out of iCloud stays out.
     func save(_ item: Item, adding: Bool = false) throws {
-        guard try adding || read(item.agent.id) != nil else { return }
-        try write(JSONEncoder().encode(item), item.agent.id)
+        let data = try JSONEncoder().encode(item)
+        if try !update(item.agent.id, data), adding { try add(item.agent.id, data) }
     }
 
     private func ids() throws -> [UUID] {
@@ -39,20 +39,30 @@ struct AgentCloud: Sendable {
         return try Self.copy([kSecAttrAccount: id.uuidString, kSecReturnData: true]) as? Data
     }
 
-    private func write(_ data: Data, _ id: UUID) throws {
+    private func update(_ id: UUID, _ data: Data) throws -> Bool {
+        if let file = file(id) {
+            guard FileManager.default.fileExists(atPath: file.path) else { return false }
+            try data.write(to: file, options: .atomic)
+            return true
+        }
+        let status = SecItemUpdate(
+            Self.query([kSecAttrAccount: id.uuidString]), [kSecValueData: data] as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw SecureSessionStore.StoreError.keychain(status)
+        }
+        return status == errSecSuccess
+    }
+
+    private func add(_ id: UUID, _ data: Data) throws {
         if let folder, let file = file(id) {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             return try data.write(to: file, options: .atomic)
         }
-        let query = Self.query([kSecAttrAccount: id.uuidString])
-        var status = SecItemUpdate(query, [kSecValueData: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            status = SecItemAdd(
-                Self.query([
-                    kSecAttrAccount: id.uuidString, kSecValueData: data, kSecAttrLabel: "Slatrix agent",
-                    kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlock,
-                ]), nil)
-        }
+        let status = SecItemAdd(
+            Self.query([
+                kSecAttrAccount: id.uuidString, kSecValueData: data, kSecAttrLabel: "Slatrix agent",
+                kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlock,
+            ]), nil)
         guard status == errSecSuccess else { throw SecureSessionStore.StoreError.keychain(status) }
     }
 

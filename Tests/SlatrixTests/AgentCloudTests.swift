@@ -43,13 +43,18 @@ import Testing
         return (accounts, agent)
     }
 
+    /// Opens another copy of Slatrix on the same Mac.
+    func copy(of accounts: Accounts) async throws -> Accounts {
+        try await mac(root: #require(opened.first { $0.accounts === accounts }).root)
+    }
+
     /// Quits Slatrix on a Mac, changes what it saved and opens it again.
     func reopen(_ accounts: Accounts, saving agents: ([SavedAgent]) -> [SavedAgent]) async throws -> Accounts {
         let root = try #require(opened.first { $0.accounts === accounts }).root
         for service in accounts.services { await service.stopForChecks() }
         let credentials = SecureSessionStore(file: root.path("sessions"))
         try credentials.saveAgents(agents(credentials.agents()))
-        return try await mac(root: root)
+        return try await copy(of: accounts)
     }
 
     func stop() async {
@@ -162,18 +167,51 @@ import Testing
         await macs.stop()
     }
 
-    @Test(
-        "An agent the server didn't let in is tried again, unless its password was wrong",
-        arguments: [("M_UNKNOWN", true), ("M_FORBIDDEN", false)])
-    func refused(error: String, triesAgain: Bool) async throws {
+    @Test("Access taken away while an agent arrives stays taken away in iCloud")
+    func revokedOnTheWay() async throws {
+        let macs = try await Macs()
+        let (first, agent) = try await macs.macWithAgent()
+        try first.save(AgentAccess(enabled: true, permissions: ["!dev:localhost": .write]), for: agent)
+        let item = try #require(macs.cloud.load().first)
+        let second = try await macs.mac()
+        let revoked = AgentCloud.Item(agent: item.agent, access: AgentAccess(enabled: true))
+        let cloud = macs.cloud
+        macs.server.onNextLogin { try? cloud.save(revoked) }
+        await second.syncAgents()
+        #expect(second.services.contains { $0.user?.id == "@me:localhost" })
+        #expect(try cloud.load().map(\.access) == [revoked.access])
+        await macs.stop()
+    }
+
+    @Test("Another running copy of Slatrix doesn't sign an agent back in after its owner signed it out")
+    func anotherCopy() async throws {
         let macs = try await Macs()
         _ = try await macs.macWithAgent()
         let second = try await macs.mac()
-        macs.server.refuseLogins(error)
+        let copy = try await macs.copy(of: second)
         await second.syncAgents()
+        let arrived = try #require(second.services.first { $0.user?.id == "@me:localhost" })
+        try await arrived.logoutLocally()
+        second.signedOut(arrived)
+        await copy.syncAgents()
+        #expect(copy.services.allSatisfy { $0.user?.id != "@me:localhost" })
+        #expect(copy.pendingAgents.count == 1)
+        await macs.stop()
+    }
+
+    @Test("An agent the server didn't let in is tried again later, not each time its owner comes back")
+    func refused() async throws {
+        let macs = try await Macs()
+        _ = try await macs.macWithAgent()
+        let second = try await macs.mac()
+        let start = Date.now
+        macs.server.refuseLogins("M_FORBIDDEN")
+        await second.syncAgents(now: start)
         macs.server.refuseLogins(nil)
-        await second.syncAgents()
-        #expect(second.services.contains { $0.user?.id == "@me:localhost" } == triesAgain)
+        await second.syncAgents(now: start + 60)
+        #expect(second.services.count == 1)
+        await second.syncAgents(now: start + 3600)
+        #expect(second.services.contains { $0.user?.id == "@me:localhost" })
         await macs.stop()
     }
 
