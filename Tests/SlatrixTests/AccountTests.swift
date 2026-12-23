@@ -184,7 +184,8 @@ struct AccountTests {
         bot.rooms = [ChatRoom(id: room.id(), name: "dev")]
 
         let listed = try JSONDecoder().decode(
-            [AgentMessage].self, from: Data(try await accounts.execute(["read", "--as", "bot", "dev"]).utf8))
+            [AgentMessage].self,
+            from: Data(try await accounts.execute(["read", "--as", "bot", "dev", "--limit", "1"]).utf8))
         #expect(listed.first?.file?.name == "../report.txt")
 
         let folder = scratch.path("folder")

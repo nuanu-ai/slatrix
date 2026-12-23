@@ -494,12 +494,11 @@ import Observation
             let found = try await AgentRoom.search(query, in: Set(allowed().keys), limit: limit, with: search)
             let rooms = try allowed()
             return try json(
-                found.compactMap { hit in
-                    rooms[hit.roomID].map { room in
-                        var message = AgentMessage(hit)
-                        (message.channel, message.channelName) = (room.id, room.name)
-                        return message
-                    }
+                found.map { hit in
+                    guard let room = rooms[hit.roomID] else { throw changed }
+                    var message = AgentMessage(hit)
+                    (message.channel, message.channelName) = (room.id, room.name)
+                    return message
                 })
         case .read(let name, let target, let thread, let after, let limit):
             let service = try account(name)

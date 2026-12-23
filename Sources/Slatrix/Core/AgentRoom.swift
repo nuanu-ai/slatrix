@@ -257,7 +257,7 @@ enum AgentRoom {
         }
         let timeline = try await open(room)
         let (changes, changed) = AsyncStream.makeStream(of: [TimelineItem].self)
-        let collector = TimelineCollector { changed.yield($0) }
+        let collector = TimelineCollector { for items in $0 { changed.yield(items) } }
         let handle = await timeline.addListener(listener: collector)
         defer { handle.cancel() }
         let known = Set(collector.items.map { $0.uniqueId().id })
@@ -428,15 +428,21 @@ extension ChatMessage {
 private final class TimelineCollector: TimelineListener, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [TimelineItem] = []
-    private let changed: @Sendable ([TimelineItem]) -> Void
-    init(_ changed: @escaping @Sendable ([TimelineItem]) -> Void = { _ in }) { self.changed = changed }
+    private let changed: @Sendable ([[TimelineItem]]) -> Void
+    /// `changed` gets what the timeline held after each change, since several can come at once.
+    init(_ changed: @escaping @Sendable ([[TimelineItem]]) -> Void = { _ in }) { self.changed = changed }
     var items: [TimelineItem] { lock.withLock { stored } }
     /// What reached the server, oldest first.
     var events: [EventTimelineItem] { items.compactMap { $0.asEvent() }.filter(\.isRemote) }
 
     func onUpdate(diff: [TimelineDiff]) {
-        _ = lock.withLock { stored.apply(diff.map(\.change)) }
-        changed(items)
+        changed(
+            lock.withLock {
+                diff.map {
+                    stored.apply([$0.change])
+                    return stored
+                }
+            })
     }
 }
 

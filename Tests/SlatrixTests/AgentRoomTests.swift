@@ -460,7 +460,7 @@ private final class FileRoom: Room, @unchecked Sendable {
 }
 
 /// Holds a file of the same name that failed earlier, and queues another as the SDK does: an echo first, then its `outcome`, or
-/// nothing when that is nil. A third one, sent from elsewhere, comes meanwhile.
+/// nothing when that is nil. A third one, sent from elsewhere, comes with them.
 private final class FileTimeline: Timeline, @unchecked Sendable {
     let sent = Recorder<UploadParameters>()
     let aborted = Recorder<EventOrTransactionId>()
@@ -495,9 +495,10 @@ private final class FileTimeline: Timeline, @unchecked Sendable {
         let (echo, done) = (try file(id, .notSentYet(progress: nil)), try outcome.map { try file(id, $0) })
         let other = try file(.eventId(eventId: "$other"), nil)
         for listener in listeners.all {
-            listener.onUpdate(diff: [.insert(index: 1, value: other)])
-            listener.onUpdate(diff: [.pushBack(value: echo)])
-            listener.onUpdate(diff: [done.map { .set(index: 2, value: $0) } ?? .remove(index: 2)])
+            listener.onUpdate(diff: [
+                .insert(index: 1, value: other), .pushBack(value: echo),
+                done.map { .set(index: 2, value: $0) } ?? .remove(index: 2),
+            ])
         }
         return Queued(noHandle: .init())
     }

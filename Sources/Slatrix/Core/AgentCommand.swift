@@ -105,11 +105,14 @@ enum AgentCommand: Equatable {
             args[4] = copy.path
             return try send(args)
         case .download(_, _, _, let path):
+            guard !files.fileExists(atPath: path) else {
+                throw MatrixServiceError.request("“\(path)” already exists. Choose another name.")
+            }
             try makeFolder()
             args[5] = folder.path
             let reply = try JSONDecoder().decode([String: String].self, from: Data(try send(args).utf8))
             let target = URL(filePath: path)
-            // Fails when there is something already.
+            // Fails if something has taken the name since.
             try files.moveItem(at: URL(filePath: reply["path"] ?? ""), to: target)
             return target.path
         default: return try send(args)
