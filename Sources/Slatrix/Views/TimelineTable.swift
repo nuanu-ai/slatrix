@@ -152,10 +152,11 @@ struct TimelineTable: NSViewRepresentable {
     var onLoadNewer: () -> Void
     /// The jump this table landed on, once it centres its message.
     var onLand: (UUID) -> Void = { _ in }
-    /// Whether the newest message is on screen, whether to offer a way to it (nil for none) with how many new ones are
-    /// below, whether messages sit above the top edge (nil until the table shows its rows), and what the read checks
-    /// need of what it shows.
-    var onScroll: (Bool, Int?, Bool?, PaneReport) -> Void
+    /// Whether the newest message is on screen, whether messages sit above the top edge (nil until the table shows its
+    /// rows), and what the read checks need of what it shows.
+    var onScroll: (Bool, Bool?, PaneReport) -> Void
+    /// How many new messages are below, zero for only a way down to the newest, nil for neither.
+    var onRecent: (Int?) -> Void = { _ in }
     /// Whether the reader can see the pane; what it shows otherwise isn't seen.
     var isRead = true
     /// What the read checks take the report for; when it changes, the table reports again.
@@ -289,8 +290,9 @@ struct TimelineTable: NSViewRepresentable {
     /// Whether the reader moved the view since the table last put it somewhere.
     private var scrolledByReader = false
     private var atOlderMessage = false
-    private var reported: (Bool, Int?, Bool?, PaneReport)?
-    private var reportedFlags: (Bool, Int?, Bool?)?
+    private var reported: (Bool, Bool?, PaneReport)?
+    private var reportedFlags: (Bool, Bool?)?
+    private var recent: Int?
     /// What the reader has seen, once the table shows the newest messages, and whether rows changed since.
     private var place: ReadingPlace?
     private var placeIsStale = false
@@ -1607,29 +1609,30 @@ struct TimelineTable: NSViewRepresentable {
         let inView = rowsInView
         followReading(inView)
         followWaysBack(inView)
-        let flags = flags(configuration)
-        // During trackpad momentum, only dispatch SwiftUI state updates immediately when chrome flags (bottom / jump
-        // button / scrolled edge) flip; a 150 ms trailing debounce still reports read-state if the reader pauses with
+        showRecent(configuration)
+        let flags = flags
+        // During trackpad momentum, only dispatch SwiftUI state updates immediately when chrome flags (bottom /
+        // scrolled edge) flip; a 150 ms trailing debounce still reports read-state if the reader pauses with
         // a scrollbar thumb held down, without firing on every 120 Hz scroll frame.
         if liveScrolling {
             liveScrollReportTask?.cancel()
             liveScrollReportTask = nil
             if reportedFlags.map({ $0 != flags }) ?? true {
                 reportedFlags = flags
-                let state = (flags.0, flags.1, flags.2, report(inView))
+                let state = (flags.0, flags.1, report(inView))
                 reported = state
-                DispatchQueue.main.async { configuration.onScroll(state.0, state.1, state.2, state.3) }
+                DispatchQueue.main.async { configuration.onScroll(state.0, state.1, state.2) }
             } else {
                 let work = DispatchWorkItem { [weak self] in
                     MainActor.assumeIsolated {
                         guard let self, self.liveScrolling, let configuration = self.configuration else { return }
                         self.liveScrollReportTask = nil
-                        let flags = self.flags(configuration)
-                        let state = (flags.0, flags.1, flags.2, self.report(self.rowsInView))
+                        let flags = self.flags
+                        let state = (flags.0, flags.1, self.report(self.rowsInView))
                         if self.reported.map({ $0 != state }) ?? true {
                             self.reportedFlags = flags
                             self.reported = state
-                            configuration.onScroll(state.0, state.1, state.2, state.3)
+                            configuration.onScroll(state.0, state.1, state.2)
                         }
                     }
                 }
@@ -1639,22 +1642,32 @@ struct TimelineTable: NSViewRepresentable {
         } else {
             liveScrollReportTask?.cancel()
             liveScrollReportTask = nil
-            let state = (flags.0, flags.1, flags.2, report(inView))
+            let state = (flags.0, flags.1, report(inView))
             if reported.map({ $0 != state }) ?? true {
                 reportedFlags = flags
                 reported = state
                 // SwiftUI state; never changed from inside its own update or layout.
-                DispatchQueue.main.async { configuration.onScroll(state.0, state.1, state.2, state.3) }
+                DispatchQueue.main.async { configuration.onScroll(state.0, state.1, state.2) }
             }
         }
         checkHistory()
     }
 
-    private func flags(_ configuration: TimelineTable) -> (Bool, Int?, Bool?) {
+    private var flags: (Bool, Bool?) {
+        let viewport = viewport
+        return (viewport.isAtBottom, opened ? viewport.top > 0.5 : nil)
+    }
+
+    /// Apart from the report, which every message passed in a flick would otherwise send.
+    private func showRecent(_ configuration: TimelineTable) {
         let viewport = viewport
         let far = Policy.showsJumpToLatest(viewport, live: configuration.live, scrolledByReader: scrolledByReader)
         let new = viewport.isAtBottom ? nil : place?.count(around: !configuration.live)
-        return (viewport.isAtBottom, opened ? new ?? (far ? 0 : nil) : nil, opened ? viewport.top > 0.5 : nil)
+        let now = opened ? new ?? (far ? 0 : nil) : nil
+        guard now != recent else { return }
+        recent = now
+        // SwiftUI state; never changed from inside its own update or layout.
+        DispatchQueue.main.async { configuration.onRecent(now) }
     }
 
     /// The focus is on screen; a jump that put it there landed, once.

@@ -3474,7 +3474,7 @@ extension TimelineHostedTests {
             rootView: TimelineTable(
                 entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
                 startsAtUnread: false, memoryKey: nil, canLoadOlder: false, canLoadNewer: false,
-                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _, _ in }))
+                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _ in }))
         window.contentView = hosting
         defer {
             window.contentView = nil
@@ -3524,7 +3524,7 @@ extension TimelineHostedTests {
                 entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
                 startsAtUnread: false, memoryKey: nil, canLoadOlder: false, canLoadNewer: false,
                 scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {},
-                onScroll: { _, _, top, _ in
+                onScroll: { _, top, _ in
                     if let top {
                         above = top
                         reports.append(top)
@@ -3572,7 +3572,7 @@ extension TimelineHostedTests {
                 entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
                 startsAtUnread: false, memoryKey: nil, pagesLanded: landed, canLoadOlder: canLoadOlder,
                 canLoadNewer: false, scroller: TimelineScroller(), onLoadOlder: { asked += 1 }, onLoadNewer: {},
-                onScroll: { _, _, _, _ in })
+                onScroll: { _, _, _ in })
         }
         let window = offscreenWindow(NSSize(width: 620, height: 400))
         // A failed page shows its error, so the table doesn't ask.
@@ -3745,6 +3745,38 @@ extension TimelineHostedTests {
         harness.scroll(toTop: harness.clip.bounds.minY - 300)
         harness.service.threadMessages = old + arriving(0..<2)
         #expect(await shows(harness, "1 new message"))
+    }
+
+    // capability: conversation.new-below
+    @Test("A flick down past unread messages counts them down, and says what is on screen only once it slows")
+    func flickCountsDown() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let old = Self.messages(0..<40)
+        let harness = try await conversation(old)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.messages = old + arriving(0..<80)
+        try #require(await shows(harness, "40 new messages"))
+        NotificationCenter.default.post(
+            name: NSScrollView.willStartLiveScrollNotification, object: harness.scrollView)
+        defer {
+            NotificationCenter.default.post(
+                name: NSScrollView.didEndLiveScrollNotification, object: harness.scrollView)
+        }
+        harness.reports = []
+        for _ in 0..<20 { harness.scroll(toTop: harness.clip.bounds.minY + 60) }
+        let newest = try #require(
+            (0..<80).last { index in
+                harness.rowFrame(showing: "New-\(index)").map {
+                    $0.minY < harness.clip.bounds.maxY - Self.insets.bottom
+                } == true
+            })
+        let left = (newest + 1..<80).count { $0 % 2 != 0 }
+        try #require(left > 0 && left < 35)
+        #expect(await shows(harness, "\(left) new messages"))
+        #expect(await eventually { harness.reports.last?.newestInView == "New-\(newest)" })
+        #expect(Set(harness.reports.map(\.newestInView)) == ["New-\(newest)"])
     }
 
     // capability: conversation.new-below
@@ -4249,7 +4281,7 @@ struct TimelineRowHeightTests {
                     TimelineEntry(id: "day", kind: .day("Today")),
                 ], context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
                 startsAtUnread: false, memoryKey: nil, canLoadOlder: false, canLoadNewer: false,
-                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _, _ in }))
+                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _ in }))
         scrollView.tile()
         let table = try #require(scrollView.documentView as? NSTableView)
         // Under the spacer and the welcome.
@@ -4274,7 +4306,7 @@ struct TimelineRowHeightTests {
                 entries: [TimelineEntry(id: "day", kind: .day("Today"))], context: context, live: true,
                 bottomAligned: true, focusedEventID: nil, jumpID: nil, startsAtUnread: false, memoryKey: nil,
                 canLoadOlder: false, canLoadNewer: false, scroller: TimelineScroller(), onLoadOlder: {},
-                onLoadNewer: {}, onScroll: { _, _, _, _ in }))
+                onLoadNewer: {}, onScroll: { _, _, _ in }))
         scrollView.tile()
         let table = try #require(scrollView.documentView as? NSTableView)
         let cell = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? TimelineCell)
@@ -4319,7 +4351,7 @@ struct TimelineRowHeightTests {
                 TimelineTable(
                     entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil,
                     jumpID: nil, startsAtUnread: false, memoryKey: key, canLoadOlder: false, canLoadNewer: false,
-                    scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _, _ in }))
+                    scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _ in }))
             scrollView.tile()
             let table = scrollView.documentView as! NSTableView
             return (coordinator, scrollView, table)
@@ -4343,7 +4375,7 @@ struct TimelineRowHeightTests {
                     return c
                 }(), live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil, startsAtUnread: false,
                 memoryKey: key, canLoadOlder: false, canLoadNewer: false, scroller: TimelineScroller(), onLoadOlder: {},
-                onLoadNewer: {}, onScroll: { _, _, _, _ in }))
+                onLoadNewer: {}, onScroll: { _, _, _ in }))
         // Only hold heights once row 1 has its real measured height.
         #expect(abs(table1.rect(ofRow: 1).height - measuredWelcome) < 1)
         first.holdHeights()

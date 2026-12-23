@@ -177,14 +177,14 @@ struct TimelineView: View {
                 highlighted = target
                 landing = jump
             },
-            onScroll: { atBottom, recent, scrolled, report in
+            onScroll: { atBottom, scrolled, report in
                 self.atBottom = atBottom
-                if jumps.recent != recent { jumps.recent = recent }
                 if let scrolled, let scrollEdge, scrolled != scrollEdge.contentAbove {
                     scrollEdge.contentAbove = scrolled
                 }
                 onReport?(report)
-            }, isRead: thread ? matrix.readsThread : matrix.readsConversation, readKey: readKey, insets: insets,
+            }, onRecent: { jumps.recent = $0 }, isRead: thread ? matrix.readsThread : matrix.readsConversation,
+            readKey: readKey, insets: insets,
             barInsets: barInsets
         )
         .overlay(alignment: .bottom) {
