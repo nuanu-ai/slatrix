@@ -372,8 +372,10 @@ import Observation
         func destination(_ service: MatrixService, _ target: String, write: Bool) throws -> ChatRoom {
             let access = access(for: service)
             let allowed = service.rooms.filter { access.permission(for: $0) != .off }
-            let exact = allowed.filter { $0.id == target }
-            let matches = exact.isEmpty ? allowed.filter { [$0.name, "#" + $0.name].contains(target) } : exact
+            // What may be an ID is never a name, so a channel can't take the messages meant for one closed to the agent.
+            let matches = allowed.filter {
+                target.hasPrefix("!") ? $0.id == target : target == $0.name || target == "#" + $0.name
+            }
             if matches.count > 1 {
                 throw MatrixServiceError.request("Several channels have that name. Use an id from rooms.")
             }

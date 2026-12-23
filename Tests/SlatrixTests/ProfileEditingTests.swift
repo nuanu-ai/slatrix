@@ -140,13 +140,14 @@ struct ProfileEditingTests {
     @Test("A name and photo changed on another device show once Slatrix is back in front")
     func refreshFromAnotherDevice() async {
         let client = ProfileClient()
-        client.name = "Ana Lima"
+        // The emoji joins two with a hidden character, which in someone else's name would add their ID.
+        client.name = "Ana 👩‍💻"
         client.avatar = "mxc://example.org/new"
         let matrix = signedIn(client)
 
         await matrix.refreshOwnProfile()
 
-        #expect(matrix.user?.name == "Ana Lima")
+        #expect(matrix.user?.name == "Ana 👩‍💻")
         #expect(matrix.user?.avatarURL == "mxc://example.org/new")
     }
 

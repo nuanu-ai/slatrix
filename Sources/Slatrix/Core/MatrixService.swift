@@ -2143,7 +2143,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 }
             })
         let id = try newClient.userId()
-        user = ChatUser(id: id, name: DisplayNames.name(id, member: nil))
+        user = ChatUser(id: id, name: DisplayNames.own(id, profile: nil))
         savedMessages.attach(newClient, accountID: id)
         verificationAttachTask = Task { [weak self] in
             guard let self, self.sessionGeneration == generation else { return }
@@ -2287,7 +2287,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 self.needsInitialProfileLoad = false
                 // The SDK answers with the ID when the profile has no name.
                 if self.profileRevision == loadedProfileRevision, let id = self.user?.id {
-                    self.user?.name = DisplayNames.name(id, member: nil, global: name)
+                    self.user?.name = DisplayNames.own(id, profile: name)
                 }
                 if self.avatarRevision == loadedAvatarRevision { self.user?.avatarURL = avatar }
             } catch {
@@ -6497,7 +6497,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             sessionGeneration == generation, user?.id == id
         else { return }
         // An edit saved here meanwhile is newer than what the server just said.
-        if profileRevision == names { user?.name = DisplayNames.name(id, member: nil, global: profile.displayName) }
+        if profileRevision == names { user?.name = DisplayNames.own(id, profile: profile.displayName) }
         if avatarRevision == avatars { user?.avatarURL = profile.avatarUrl }
     }
     /// Uploads `photo` as your profile photo, or removes yours when nil.
