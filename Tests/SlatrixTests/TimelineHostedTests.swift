@@ -3630,7 +3630,17 @@ extension TimelineHostedTests {
         // Yours from another device, then someone else's.
         let new = arriving(0..<6)
         harness.service.messages = old + new.prefix(1)
-        #expect(await eventually { harness.rowCount > old.count + 2 } && buttons(harness).isEmpty)
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        #expect(
+            await eventually {
+                (0..<table.numberOfRows).suffix(3).contains { row in
+                    let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? TimelineCell
+                    guard case .message(let entry) = cell?.entry?.kind else { return false }
+                    return entry.message.eventID == "New-0"
+                }
+            })
+        await drainMainActor()
+        #expect(buttons(harness).isEmpty)
         harness.service.messages = old + new.prefix(2)
         #expect(await shows(harness, "1 new message"))
         harness.service.messages = old + new
@@ -3645,7 +3655,6 @@ extension TimelineHostedTests {
         harness.service.messages = Self.messages(0..<20, prefix: "Older") + old + left
         #expect(await shows(harness, "2 new messages"))
         // Reading down to the first of them, then back up.
-        let table = try #require(harness.scrollView?.documentView as? NSTableView)
         let row = try #require((0..<harness.rowCount).last { table.rect(ofRow: $0).maxY > 0 }) - 1
         let up = harness.clip.bounds.minY
         // The second, third, fourth, fifth and sixth message and the deleted one are the last six rows.
