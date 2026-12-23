@@ -43,16 +43,21 @@ import Testing
         return (accounts, agent)
     }
 
-    /// Opens another copy of Slatrix on the same Mac.
-    func copy(of accounts: Accounts) async throws -> Accounts {
-        try await mac(root: #require(opened.first { $0.accounts === accounts }).root)
+    private func root(of accounts: Accounts) throws -> TemporaryDirectory {
+        try #require(opened.first { $0.accounts === accounts }).root
     }
+
+    func credentials(of accounts: Accounts) throws -> SecureSessionStore {
+        try SecureSessionStore(file: root(of: accounts).path("sessions"))
+    }
+
+    /// Opens another copy of Slatrix on the same Mac.
+    func copy(of accounts: Accounts) async throws -> Accounts { try await mac(root: root(of: accounts)) }
 
     /// Quits Slatrix on a Mac, changes what it saved and opens it again.
     func reopen(_ accounts: Accounts, saving agents: ([SavedAgent]) -> [SavedAgent]) async throws -> Accounts {
-        let root = try #require(opened.first { $0.accounts === accounts }).root
         for service in accounts.services { await service.stopForChecks() }
-        let credentials = SecureSessionStore(file: root.path("sessions"))
+        let credentials = try credentials(of: accounts)
         try credentials.saveAgents(agents(credentials.agents()))
         return try await copy(of: accounts)
     }
@@ -74,10 +79,13 @@ import Testing
 
         let second = try await macs.mac()
         let owner = second.current
+        var rows = 0
+        macs.server.onNextLogin { DispatchQueue.main.sync { rows = second.settingsAccounts.count } }
         // Launching and coming to the front both ask.
         async let launch: Void = second.syncAgents()
         await second.syncAgents()
         await launch
+        #expect(rows == 1, "It shows once it's in")
         #expect(second.services.count == 2)
         let arrived = try #require(second.services.first { $0.user?.id == "@me:localhost" })
         #expect(second.current === owner)
@@ -183,6 +191,37 @@ import Testing
         await second.syncAgents()
         #expect(second.services.count == 1)
         #expect(second.settingsAccounts.count == 1)
+        await macs.stop()
+    }
+
+    @Test("An agent signed out in another running copy while it signs in here stays signed out")
+    func signedOutOnTheWay() async throws {
+        let macs = try await Macs()
+        _ = try await macs.macWithAgent()
+        let second = try await macs.mac()
+        let credentials = try macs.credentials(of: second)
+        macs.server.onNextLogin {
+            // As the other copy leaves it once the agent has been in and out there.
+            guard var agent = try? credentials.agents().first else { return }
+            agent.arriving = nil
+            try? credentials.saveAgents([agent])
+        }
+        await second.syncAgents()
+        #expect(second.services.count == 1)
+        #expect(second.pendingAgents.count == 1)
+        await macs.stop()
+    }
+
+    @Test("An agent that couldn't sign in goes away once it's forgotten on another Mac")
+    func forgottenBeforeItCame() async throws {
+        let macs = try await Macs()
+        _ = try await macs.macWithAgent()
+        let second = try await macs.mac()
+        macs.server.refuseLogins("M_FORBIDDEN")
+        await second.syncAgents()
+        try macs.cloud.forget(#require(second.pendingAgents.first).id)
+        await second.syncAgents()
+        #expect(second.pendingAgents.isEmpty)
         await macs.stop()
     }
 
