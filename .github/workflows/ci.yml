@@ -38,7 +38,7 @@ jobs:
           files=$(git diff --name-only HEAD^1 HEAD)
           # The capability ledger has a job of its own, so a ledger line alone doesn't build either app.
           if grep -vE '^(android/|spec/capabilities\.json$)' <<< "$files" | grep -q .; then mac=true; else mac=false; fi
-          android_paths='^(android/|design/|spec/|Sources/Slatrix/Core/EmojiData\.swift$|scripts/(build-sdk|settle-android-emulator)\.sh$|Support/MatrixSDK/|\.github/workflows/ci\.yml$)'
+          android_paths='^(android/|design/|spec/|Sources/Slatrix/Core/EmojiData\.swift$|scripts/(build-sdk|settle-android-emulator)\.sh$|scripts/tests/delivery/probe\.py$|Support/MatrixSDK/|\.github/workflows/ci\.yml$)'
           if grep -E "$android_paths" <<< "$files" | grep -qv '^spec/capabilities\.json$'; then android=true; else android=false; fi
           delivery_paths='^(scripts/tests/delivery/|scripts/build-sdk\.sh$|Support/MatrixSDK/|Sources/Slatrix/Core/(ConnectionRecovery|NetworkConnectivity|MatrixService)\.swift$|\.github/workflows/ci\.yml$)'
           if grep -qE "$delivery_paths" <<< "$files"; then delivery=true; else delivery=false; fi
@@ -301,6 +301,7 @@ jobs:
           script: |
             scripts/settle-android-emulator.sh
             ./android/gradlew -p android :app:connectedDebugAndroidTest --console=plain
+            pipx run --spec uv==0.10.3 uv run android/tests/reading.py --serial emulator-5554
       - name: Upload Android results
         if: always()
         uses: actions/upload-artifact@v4

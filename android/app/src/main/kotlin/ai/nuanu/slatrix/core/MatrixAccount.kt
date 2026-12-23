@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.core
 
+import ai.nuanu.slatrix.BuildConfig
 import android.util.Base64
 import java.io.File
 import java.net.URI
@@ -571,7 +572,9 @@ class MatrixAccount(
         val trimmed = input.trim()
         val value = if (trimmed.contains("://")) trimmed else "https://$trimmed"
         val uri = URI(value)
-        require(uri.scheme == "https" && !uri.host.isNullOrEmpty() && uri.rawUserInfo == null &&
+        // A debug build also signs in to a test server on its own device, which android/tests/reading.py runs against.
+        val test = BuildConfig.DEBUG && uri.scheme == "http" && uri.host == "127.0.0.1"
+        require((uri.scheme == "https" || test) && !uri.host.isNullOrEmpty() && uri.rawUserInfo == null &&
             uri.rawQuery == null && uri.rawFragment == null)
         return value.trimEnd('/')
     }

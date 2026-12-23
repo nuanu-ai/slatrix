@@ -95,11 +95,11 @@ async def matrix(http, method, path, token=None, data=None):
         return await response.json()
 
 
-async def register(http, name):
+async def register(http, name, password=None):
     data = {
         "auth": {"type": "m.login.dummy"},
         "username": name,
-        "password": secrets.token_hex(24),
+        "password": password or secrets.token_hex(24),
         "device_id": name.upper(),
     }
     return (await matrix(http, "POST", "/register", data=data))["access_token"]
