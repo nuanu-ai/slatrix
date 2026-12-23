@@ -451,6 +451,7 @@ struct TimelineView: View {
         let context = rowContext
         context.matrix = matrix
         context.isThread = thread
+        context.isEncrypted = room.isEncrypted
         context.threadRootID = threadRootID
         context.canPin = canPinMessages
         context.canAct =

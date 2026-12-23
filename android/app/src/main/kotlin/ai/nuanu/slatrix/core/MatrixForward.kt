@@ -23,8 +23,7 @@ class MatrixForward(private val client: Client) {
                 destination.use { room ->
                     if (room.membership() != Membership.JOINED) return@withContext JOIN_FIRST
                     // An encrypted message must never reach a server in plaintext, attachment keys included.
-                    val encrypted = room.latestEncryptionState() == EncryptionState.ENCRYPTED
-                    if (!encrypted &&
+                    if (room.latestEncryptionState() != EncryptionState.ENCRYPTED &&
                         client.getRoom(fromRoomId)?.use { it.latestEncryptionState() } != EncryptionState.NOT_ENCRYPTED) {
                         return@withContext "Choose an encrypted conversation for a message from an encrypted one."
                     }
@@ -34,7 +33,7 @@ class MatrixForward(private val client: Client) {
                     room.timeline().use { timeline ->
                         // Prepare both payloads up front, send the forwarded copy first, then queue the optional note
                         // once the forward is accepted so a failure never leaves an orphan note or invites duplicates.
-                        val copy = checkNotNull(timeline.createMessageContent(if (encrypted) content.withoutCardPicture() else content))
+                        val copy = checkNotNull(timeline.createMessageContent(content))
                         val trimmedNote = note.trim()
                         val noteContent = if (trimmedNote.isNotEmpty()) {
                             checkNotNull(timeline.createMessageContent(MessageType.Text(TextMessageContent(trimmedNote, null))))
@@ -62,7 +61,3 @@ class MatrixForward(private val client: Client) {
             }
         }
 }
-
-/** A link's card without its picture, which the server would see people of an encrypted conversation fetch. */
-private fun MessageType.withoutCardPicture(): MessageType = if (this !is MessageType.Text) this else
-    MessageType.Text(content.copy(urlPreviews = content.urlPreviews.map { it.copy(imageUrl = null) }))

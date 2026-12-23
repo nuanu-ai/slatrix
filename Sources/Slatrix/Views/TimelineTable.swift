@@ -71,6 +71,7 @@ struct TimelineMessageEntry: Hashable {
 @MainActor final class TimelineRowContext {
     var matrix = MatrixService?.none
     var isThread = false
+    var isEncrypted = false
     var threadRootID: String?
     /// Live pin permission, read lazily when a row's menu opens or the hover toolbar updates, never by resting rows.
     let pinPermission = PinPermissionState()
@@ -2718,7 +2719,9 @@ struct TimelineRow: View, Equatable {
                             pendingSend: own && message.sendState != "sent",
                             actions: context.rowAttachmentActions(for: message))
                     },
-                    linkCard: message.linkCard.map { LinkCardView(matrix: matrix, card: $0) },
+                    linkCard: message.linkCard.map {
+                        LinkCardView(matrix: matrix, card: context.isEncrypted ? $0.withoutImage : $0)
+                    },
                     photos: row.joined.isEmpty
                         ? nil
                         : PhotoGrid(photos: row.all, matrix: matrix, context: context),

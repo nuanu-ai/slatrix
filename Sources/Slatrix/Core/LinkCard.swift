@@ -55,6 +55,14 @@ struct LinkCard: Hashable, Sendable {
         self = card
     }
 
+    /// As an encrypted conversation shows it, whoever sent it: the picture isn't encrypted, so the server would see who
+    /// looks at which.
+    var withoutImage: LinkCard {
+        var card = self
+        card.image = nil
+        return card
+    }
+
     var preview: UrlPreview {
         UrlPreview(matchedUrl: link.absoluteString, title: title, description: detail, imageUrl: image)
     }

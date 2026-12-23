@@ -3590,16 +3590,15 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
 
     /// The card of a link, from what the homeserver reads there; nil when that is nothing to show. An encrypted room's
-    /// is made only when the sender `asked`, and without the picture, which the server would see people fetch.
+    /// is made only when the sender `asked`, and without the picture, which nobody would see there.
     func linkCard(for link: URL, roomID: String, asked: Bool) async -> LinkCard? {
         guard let client = try? requireClient(), let room = try? requireRoom(roomID) else { return nil }
         // The first asks the server when it isn't known here yet, but takes a failure for an open room.
         let open = await !room.isEncrypted() && room.encryptionState() == .notEncrypted
         guard open || asked, let found = try? await client.getUrlPreview(url: link.absoluteString, ts: nil),
-            var card = LinkCard(link: link, openGraph: found)
+            let card = LinkCard(link: link, openGraph: found)
         else { return nil }
-        if !open { card.image = nil }
-        return card
+        return open ? card : card.withoutImage
     }
 
     /// `draft` is the composer's Matrix HTML. `card` may take a moment; the message goes where it was written, even if
@@ -4380,8 +4379,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             let destinationTimeline = try await destination.timelineWithConfiguration(configuration: configuration)
             try validate()
             // An encrypted message must not reach the server in plaintext, attachment keys included.
-            let encrypted = try await destination.latestEncryptionState() == .encrypted
-            if !encrypted {
+            if try await destination.latestEncryptionState() != .encrypted {
                 try validate()
                 let source = try requireRoom(review.target.message.roomID)
                 guard try await source.latestEncryptionState() == .notEncrypted else {
@@ -4397,7 +4395,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
             let current = try await loadForwardMessage(review.target)
             guard current.value == review.value else { throw ForwardMessageReviewChanged(review: current) }
             try validate()
-            let content = try current.payload(toEncrypted: encrypted)
+            let content = try current.payload()
             let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
             let noteContent =
                 trimmedNote.isEmpty

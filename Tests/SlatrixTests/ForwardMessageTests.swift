@@ -121,28 +121,6 @@ struct ForwardMessageTests {
         #expect(failedPrimary.sent == ["send"])
     }
 
-    // capability: message.link-cards
-    @Test("A link's card goes along, without its picture into an encrypted room", arguments: [false, true])
-    func forwardsLinkCard(encrypted: Bool) async throws {
-        let link = "https://example.org/a"
-        let forwarding = Forwarding(
-            .text(
-                content: TextMessageContent(
-                    body: link, formatted: nil,
-                    urlPreviews: [
-                        UrlPreview(matchedUrl: link, title: "A page", description: nil, imageUrl: "mxc://localhost/pic")
-                    ])))
-        let content = try await forwarding.review().payload(toEncrypted: encrypted)
-        let server = try await FakeHomeserver(room: "!room:localhost", messages: [])
-        let scratch = try TemporaryDirectory()
-        let sender = try await signIn("me", to: server, in: scratch)
-        _ = try await sender.joinRoomById(roomId: server.room).timeline().send(msg: content)
-        try #require(await eventually(timeout: .seconds(15)) { !server.contents.isEmpty })
-        let card = (server.contents.first?["com.beeper.linkpreviews"] as? [[String: Any]])?.first
-        #expect(card?["og:title"] as? String == "A page")
-        #expect((card?["og:image"] == nil) == encrypted)
-    }
-
     enum Unforwardable: String, CaseIterable, CustomTestStringConvertible {
         case deleted, customType, localEcho, otherEvent, otherSender, pendingEdit, pendingDeletion
         var testDescription: String { rawValue }

@@ -129,16 +129,10 @@ struct ForwardMessageReview: Identifiable {
     let value: ForwardMessageContent
     let content: MessageContent
 
-    /// To an encrypted room a link's card goes without its picture, which the server would see people fetch.
-    func payload(toEncrypted: Bool) throws -> RoomMessageEventContentWithoutRelation {
-        var content = content
-        if toEncrypted, case .text(var text) = content.msgType {
-            for index in text.urlPreviews.indices { text.urlPreviews[index].imageUrl = nil }
-            content.msgType = .text(content: text)
-        }
+    func payload() throws -> RoomMessageEventContentWithoutRelation {
         // An explicit empty m.mentions suppresses legacy body/display-name
         // mention inference; custom keyword notification rules remain separate.
-        return try contentWithoutRelationFromMessage(message: content)
+        try contentWithoutRelationFromMessage(message: content)
             .withMentions(mentions: Mentions(userIds: [], room: false))
     }
 }

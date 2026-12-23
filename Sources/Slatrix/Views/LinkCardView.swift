@@ -31,7 +31,7 @@ struct LinkCardView: View {
                     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     if let picture = card.image {
-                        LinkCardPicture(matrix: matrix, source: picture)
+                        LinkCardPicture(matrix: matrix, source: picture).id(picture)
                             .frame(width: m(Self.picture), height: m(Self.picture))
                             .background(colors.hover).clipShape(RoundedRectangle(cornerRadius: m.radius))
                     }
