@@ -125,10 +125,10 @@ struct TimelineMessageRowLayoutTests {
                 }
             }
             guard density == .comfortable, grouped else { return }
-            host.rootView = row(hovered: true)
-            let hovered = try drawing(of: host)
-            host.rootView = row(pinned: true, saved: true, hovered: true)
-            #expect(try difference(hovered, try drawing(of: host), width: 420) == nil)
+            // Rows made hovered, past the fade.
+            let hovered = try drawing(of: NSHostingView(rootView: row(hovered: true)))
+            let marked = try drawing(of: NSHostingView(rootView: row(pinned: true, saved: true, hovered: true)))
+            #expect(try difference(hovered, marked, width: 420) == nil)
         }
     }
 

@@ -1813,24 +1813,24 @@ struct TimelineTable: NSViewRepresentable {
     /// Rows pass under a pointer that isn't pointing at any of them.
     private var movingRows: Bool { liveScrolling || isLiveResizing || gliding }
 
-    private func clearHover() {
+    private func clearHover(fading: Bool = false) {
         pointer = nil
         corridor.release()
         tooltip.hide()
-        // Rows scroll away from under the buttons, which stay where they are.
-        if movingRows { hideToolbar() }
-        hover(nil)
-        hideToolbar(fading: true)
+        hover(nil, fading: fading)
+        hideToolbar(fading: fading)
     }
 
-    private func pointerMoved(_ point: NSPoint?) {
+    /// `fading`: the buttons fade where they are, as the rows are where they were. When the rows moved instead, buttons
+    /// left behind would be over another message.
+    private func pointerMoved(_ point: NSPoint?, fading: Bool = true) {
         if movingRows {
             clearHover()
             return
         }
         // Under a modal or drawer, or over the header's/composer's glass, the pointer does not hover rows.
         let point = covered ? nil : point.flatMap { visible.contains(table.convert($0, from: nil)) ? $0 : nil }
-        guard let point, let context = configuration?.context else { return clearHover() }
+        guard let point, let context = configuration?.context else { return clearHover(fading: fading) }
         let moved = point != pointer
         pointer = point
         defer { placeTooltip() }
@@ -1850,7 +1850,11 @@ struct TimelineTable: NSViewRepresentable {
         if !toolbar.isHidden, toolbar.buttons.contains(place) { return }
         // Slack's dividers let the pointer through: over one, it hovers the message the divider introduces.
         while rows.indices.contains(row), rows[row].isDivider { row += 1 }
-        if rows.indices.contains(row), case .message = rows[row].kind { hover(rows[row].id) } else { hover(nil) }
+        if rows.indices.contains(row), case .message = rows[row].kind {
+            hover(rows[row].id, fading: fading)
+        } else {
+            hover(nil, fading: fading)
+        }
     }
 
     /// Has the row under a kept pointer say what it holds there.
@@ -1887,12 +1891,12 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     /// The row's band fades in at once; its buttons wait for the pointer to stay on it.
-    private func hover(_ id: String?) {
+    private func hover(_ id: String?, fading: Bool) {
         guard id != hoveredID else { return }
         let previous = hoveredID.flatMap { index[$0] }
         hoveredID = id
         reactionFrames = [:]
-        hideToolbar(fading: true)
+        hideToolbar(fading: fading)
         if let previous { refresh(previous) }
         guard let id, let row = index[id] else { return }
         refresh(row)
@@ -1923,7 +1927,7 @@ struct TimelineTable: NSViewRepresentable {
         let inside = scrollView.bounds.contains(scrollView.convert(point, from: nil))
         // First where the buttons went with their row, then what the pointer means there.
         placeToolbar()
-        pointerMoved(inside ? point : nil)
+        pointerMoved(inside ? point : nil, fading: false)
     }
 
     private func frame(ofRow row: Int) -> NSRect { scrollView.convert(table.rect(ofRow: row), from: table) }

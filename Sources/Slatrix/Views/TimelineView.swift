@@ -946,7 +946,7 @@ struct MessageRow: View {
                         .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
                         .help(fullTime)
                         .frame(width: m.avatar, alignment: .trailing)
-                        .contentTransition(.opacity).animation(Motion.hover(hovered), value: hovered).id(message.id)
+                        .contentTransition(.opacity)
                         .overlay(alignment: .trailing) {
                             if grouped {
                                 HStack(spacing: m.sp4) {
@@ -960,6 +960,7 @@ struct MessageRow: View {
                                 .opacity(hovered ? 0 : 1)
                             }
                         }
+                        .animation(Motion.hover(hovered), value: hovered).id(message.id)
                         .padding(.top, m.sp2)
                 } else {
                     Button {

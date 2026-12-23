@@ -2997,60 +2997,82 @@ extension TimelineHostedTests {
         #expect(report.newestInView == "$m1" && report.laidOut == "$m1")
     }
 
-    @Test("A message's band and buttons fade as the pointer leaves, and are gone at once when rows scroll away")
+    @Test(
+        "A message's band and buttons fade as the pointer leaves; when the rows move instead, the buttons go at once",
+        .enabled(if: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
     func hoverFades() async throws {
         let harness = Harness(messages: Self.actionable(0..<80), height: 560)
+        harness.window.orderFrontRegardless()
         defer { harness.close() }
-        await settle(harness) { harness.top(of: "Message 79") != nil }
+        await settle(harness) { harness.top(of: "Message 79") != nil && harness.still }
         let text = try hover(harness, "Message 79")
-        harness.point(at: nil)
-        // The band beside the text, and the whole of the buttons.
         let line = text.convert(text.bounds, to: nil)
+        // Between the text and the buttons.
         let band = NSRect(x: line.midX, y: line.midY, width: 4, height: 4)
-        await settle(harness) { harness.still }
-        let rest = drawn(harness, in: band)
-        _ = try hover(harness, "Message 79")
         let buttons = try frame(try await shownToolbar(harness))
-        let bare = drawn(harness, in: buttons)
-        var lit = (band: rest, buttons: bare)
-        await settle(harness) {
-            let now = (band: drawn(harness, in: band), buttons: drawn(harness, in: buttons))
-            defer { lit = now }
-            return now == lit && now.band != rest
+        /// How bright the band is, and how far the buttons stand out from it.
+        func look() -> [CGFloat] {
+            guard let image = composited([harness.window]) else { return [0, 0] }
+            let level = brightness(image, harness, in: band)
+            return [level, abs(brightness(image, harness, in: buttons) - level)]
         }
-        /// Whether both were seen part of the way out before they were gone.
-        func fades() async throws -> Bool {
-            _ = try hover(harness, "Message 79")
-            _ = await eventually { (drawn(harness, in: band), drawn(harness, in: buttons)) == lit }
-            harness.point(at: nil)
-            #expect(toolbar(harness) == nil, "Faded buttons take no clicks")
-            var part = (band: false, buttons: false)
-            let gone = await eventually {
-                let now = (band: drawn(harness, in: band), buttons: drawn(harness, in: buttons))
-                part.band = part.band || now.band != rest && now.band != lit.band
-                part.buttons = part.buttons || now.buttons > rest * 1.1 && now.buttons < lit.buttons * 0.95
-                return now.band == rest
+        func settled() async -> [CGFloat] {
+            var last = look()
+            var same = 0
+            _ = await eventually {
+                let now = look()
+                same = now == last ? same + 1 : 0
+                last = now
+                return same == 5
             }
-            return gone && part.band && part.buttons
+            return last
+        }
+        harness.point(at: nil)
+        _ = await eventually { look()[1] < 0.002 }
+        let rest = await settled()
+        /// Which of the two were seen part of the way out.
+        func passed(_ leave: () -> Void) async throws -> [Bool] {
+            _ = try hover(harness, "Message 79")
+            _ = try await shownToolbar(harness)
+            _ = await eventually { look()[1] > rest[1] + 0.01 }
+            let lit = await settled()
+            leave()
+            #expect(toolbar(harness) == nil, "Buttons on their way out take no clicks")
+            var part = [false, false]
+            _ = await eventually {
+                let now = look()
+                for i in part.indices {
+                    let left = (now[i] - rest[i]) / (lit[i] - rest[i])
+                    part[i] = part[i] || (0.15...0.9).contains(left)
+                }
+                return now == rest
+            }
+            return part
         }
         // A busy machine can miss every frame of one fade.
-        var seen = false
-        for _ in 0..<5 where !seen { seen = try await fades() }
-        #expect(seen)
+        var seen = [false, false]
+        for _ in 0..<5 where seen != [true, true] {
+            seen = zip(seen, try await passed { harness.point(at: nil) }).map { $0 || $1 }
+        }
+        #expect(seen == [true, true])
+
+        for _ in 0..<3 {
+            let left = try await passed {
+                NotificationCenter.default.post(
+                    name: NSScrollView.willStartLiveScrollNotification, object: harness.scrollView)
+            }
+            NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: harness.scrollView)
+            #expect(!left[1], "Buttons left over rows that scroll")
+        }
     }
 
-    /// How bright the window is in `rect`, as the window server draws it now.
-    private func drawn(_ harness: Harness, in rect: NSRect) -> CGFloat {
-        guard let image = composited([harness.window]) else { return 0 }
+    /// How bright `rect`, a frame in the window, is on average in `image` of it.
+    private func brightness(_ image: CGImage, _ harness: Harness, in rect: NSRect) -> CGFloat {
         let scale = CGFloat(image.width) / harness.window.frame.width
-        let height = harness.hosting.bounds.height
-        guard
-            let part = image.cropping(
-                to: NSRect(
-                    x: rect.minX * scale, y: (height - rect.maxY) * scale, width: rect.width * scale,
-                    height: rect.height * scale
-                ).integral)
-        else { return 0 }
+        let place = NSRect(
+            x: rect.minX * scale, y: (harness.hosting.bounds.height - rect.maxY) * scale, width: rect.width * scale,
+            height: rect.height * scale)
+        guard let part = image.cropping(to: place.integral) else { return 0 }
         let bitmap = NSBitmapImageRep(cgImage: part)
         var sum: CGFloat = 0
         for x in 0..<bitmap.pixelsWide {
