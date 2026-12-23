@@ -53,7 +53,8 @@ struct AgentCommandTests {
         #expect(!files.fileExists(atPath: bin.path))
 
         try files.createDirectory(at: bin, withIntermediateDirectories: true)
-        try files.createSymbolicLink(at: link, withDestinationURL: folder.path("Old/Slatrix"))
+        let old = folder.path("Old/Slatrix.app/Contents/MacOS/Slatrix")
+        try files.createSymbolicLink(at: link, withDestinationURL: old)
         AgentCommand.link(app, in: bin)
         #expect(link.resolvingSymlinksInPath() == app.resolvingSymlinksInPath())
 
@@ -62,8 +63,8 @@ struct AgentCommandTests {
         AgentCommand.link(app, in: bin)
         #expect(try String(contentsOf: link, encoding: .utf8) == "mine")
         try files.removeItem(at: link)
-        try files.createSymbolicLink(at: link, withDestinationURL: folder.path("gone/other-tool"))
+        try files.createSymbolicLink(at: link, withDestinationURL: folder.path("unmounted/Slatrix"))
         AgentCommand.link(app, in: bin)
-        #expect(try files.destinationOfSymbolicLink(atPath: link.path).hasSuffix("other-tool"))
+        #expect(try files.destinationOfSymbolicLink(atPath: link.path).hasSuffix("unmounted/Slatrix"))
     }
 }

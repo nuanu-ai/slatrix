@@ -44,7 +44,7 @@ enum AgentCommand: Equatable {
         let link = folder.appendingPathComponent("slatrix")
         guard !files.fileExists(atPath: link.path) else { return }
         if let target = try? files.destinationOfSymbolicLink(atPath: link.path) {
-            guard target.hasSuffix("/Slatrix") else { return }
+            guard target.hasSuffix(".app/Contents/MacOS/Slatrix") else { return }
             try? files.removeItem(at: link)
         }
         try? files.createSymbolicLink(at: link, withDestinationURL: executable)

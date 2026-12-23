@@ -70,7 +70,8 @@ struct AgentMarkdown {
                     markup = Self.link(MatrixID.permalink(id), markup)
                 } else if let url = MessageBodyRenderer.safeLink(link.absoluteString)?.absoluteString {
                     markup = Self.link(url, markup)
-                    formatted = formatted || url != words
+                    // A bare address is a link as it is.
+                    formatted = formatted || url != words || source.contains("](")
                 } else {
                     // Such as a file's path and line, which no one else can open but everyone should see.
                     markup += " (\(ComposerFormat.escape(link.absoluteString)))"
@@ -94,9 +95,8 @@ struct AgentMarkdown {
         mentions = people.sorted()
     }
 
-    /// Only punctuation may come between the space before an ID and the ID, so none is found inside an address like
-    /// `git@host:path`.
-    private static let people = try? NSRegularExpression(pattern: #"(?<=(?:^|\s)\p{P}{0,8})"# + MatrixID.userPattern)
+    /// IDs where the app shows a mention, so none inside an address like `git@host:path`.
+    private static let people = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_])" + MatrixID.userPattern)
 
     /// Escapes `text` and links the people it names by their full ID.
     private static func mentioning(_ text: String, _ mentioned: inout Set<String>) -> String {

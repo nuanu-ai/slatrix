@@ -99,10 +99,10 @@ struct AgentRoomTests {
                 """, ["@nikita:localhost"]
             ),
             (
-                "“@carol:localhost” and **@alice:localhost**, not @bob, @room, git@localhost:repo or "
+                "“@carol:localhost”,**@alice:localhost**, not @bob, @room, git@localhost:repo or "
                     + "https://localhost/?users=me,@bob:localhost",
                 """
-                <p>“<a href="https://matrix.to/#/@carol:localhost">@carol:localhost</a>” and \
+                <p>“<a href="https://matrix.to/#/@carol:localhost">@carol:localhost</a>”,\
                 <strong><a href="https://matrix.to/#/@alice:localhost">@alice:localhost</a></strong>, not @bob, @room, \
                 git@localhost:repo or \
                 <a href="https://localhost/?users=me,@bob:localhost">https://localhost/?users=me,@bob:localhost</a></p>
@@ -127,6 +127,18 @@ struct AgentRoomTests {
             (
                 "| a | b | c |\n|---|---|---|\n| 1 |  | 3 |",
                 "<table><tr><th>a</th><th>b</th><th>c</th></tr><tr><td>1</td><td></td><td>3</td></tr></table>", []
+            ),
+            (
+                "@alice:localhost,@carol:localhost [https://localhost](https://localhost)",
+                """
+                <p><a href="https://matrix.to/#/@alice:localhost">@alice:localhost</a>,\
+                <a href="https://matrix.to/#/@carol:localhost">@carol:localhost</a> \
+                <a href="https://localhost">https://localhost</a></p>
+                """, ["@alice:localhost", "@carol:localhost"]
+            ),
+            (
+                "[https://localhost](https://localhost)",
+                #"<p><a href="https://localhost">https://localhost</a></p>"#, []
             ),
             // HTML typed in the text is text, and a link that isn't one for the web says where it led.
             (

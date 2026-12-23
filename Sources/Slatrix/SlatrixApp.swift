@@ -10,7 +10,7 @@ import SwiftUI
             return
         }
         if args.first.map({ URL(fileURLWithPath: $0).lastPathComponent }) == "slatrix" {
-            runCLI(Array(args.dropFirst()), as: "slatrix")
+            runCLI(Array(args.dropFirst()), as: args[0])
             return
         }
         registerDefaults(.standard)

@@ -111,8 +111,9 @@ struct AccountTests {
         _ = try await client.joinRoomById(roomId: server.room)
         let bot = try accounts.signIn(
             "@bot:example.org", client: client, in: root,
-            access: AgentAccess(enabled: true, permissions: [server.room: .write]))
+            access: AgentAccess(enabled: true, permissions: [server.room: .write, "!second:localhost": .read]))
         bot.rooms = [ChatRoom(id: server.room, name: "Lab · агенты")]
+        bot.rooms.append(ChatRoom(id: "!second:localhost", name: "!urgent"))
         bot.rooms.append(ChatRoom(id: "!hidden:localhost", name: "hidden"))
         for name in ["Lab · агенты", "#Lab · агенты", server.room] {
             _ = try await accounts.execute(["send", "--as", "bot", name, name])
@@ -122,6 +123,8 @@ struct AccountTests {
         func refusal(_ args: [String]) async -> String {
             do { return try await accounts.execute(args) } catch { return error.localizedDescription }
         }
+        // A name may look like an ID.
+        #expect(await refusal(["send", "--as", "bot", "!urgent", "x"]).contains("only read"))
         let channel = await refusal(["read", "--as", "bot", "Lab"])
         #expect(channel.contains("“Lab”") && channel.contains("Lab · агенты") && !channel.contains("hidden"))
         let account = await refusal(["read", "--as", "nobody", "Lab · агенты"])

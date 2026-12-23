@@ -207,9 +207,7 @@ import Observation
             agent.userID = user.id
             try updateAgent(agent)
         }
-        if user.name != agent.form.displayName {
-            try await service.setProfile(name: agent.form.displayName)
-        }
+        try await service.setProfile(name: agent.form.displayName)
         guard service.agentStoreID == storeID else { throw MatrixServiceError.signedOut }
         if grants[storeID] == nil {
             try save(AgentAccess(enabled: true), for: service)
@@ -374,9 +372,8 @@ import Observation
         func destination(_ service: MatrixService, _ target: String, write: Bool) throws -> ChatRoom {
             let access = access(for: service)
             let allowed = service.rooms.filter { access.permission(for: $0) != .off }
-            let matches = allowed.filter {
-                target.hasPrefix("!") ? $0.id == target : target == $0.name || target == "#" + $0.name
-            }
+            let exact = allowed.filter { $0.id == target }
+            let matches = exact.isEmpty ? allowed.filter { [$0.name, "#" + $0.name].contains(target) } : exact
             if matches.count > 1 {
                 throw MatrixServiceError.request("Several channels have that name. Use an id from rooms.")
             }
@@ -421,8 +418,8 @@ import Observation
             let session = service.notificationSessionID
             let id = try destination(service, target, write: true).id
             let event = try await AgentRoom.send(body, thread: thread, to: service.agentRoom(id)) {
-                guard service.notificationSessionID == session else { throw changed }
-                _ = try destination(service, id, write: true)
+                guard service.notificationSessionID == session, try destination(service, id, write: true).id == id
+                else { throw changed }
             }
             return try json(["eventID": event])
         }
