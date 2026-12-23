@@ -200,6 +200,64 @@ struct AgentRoomTests {
         await #expect(throws: (any Error).self) { try await AgentRoom.read(room, after: "$elsewhere", limit: 3) }
     }
 
+    // capability: agents.wait
+    @Test("Waiting for mentions brings what is addressed to the account, and for a thread what others say in it")
+    func waitFilters() async throws {
+        let me = "@me:localhost"
+        func message(_ id: String, by sender: String = "@alice:localhost", _ content: [String: Any] = [:]) -> [String:
+            Any]
+        {
+            [
+                "type": "m.room.message", "event_id": "$" + id, "sender": sender, "origin_server_ts": 1_000,
+                "content": ["msgtype": "m.text", "body": id].merging(content) { $1 },
+            ]
+        }
+        func thread(_ root: String) -> [String: Any] {
+            ["m.relates_to": ["rel_type": "m.thread", "event_id": "$" + root]]
+        }
+        let messages = [
+            message("start"), message("mine", by: me), message("theirs"),
+            message("mention", ["m.mentions": ["user_ids": [me]]]), message("in mine", thread("mine")),
+            message("my answer", by: me, thread("theirs")), message("follow-up", thread("theirs")),
+            message("elsewhere", thread("mention")),
+            message("quote", ["m.relates_to": ["m.in_reply_to": ["event_id": "$mine"]]]),
+        ]
+        let server = try await FakeHomeserver(room: "!agent:localhost", messages: messages.reversed())
+        let scratch = try TemporaryDirectory()
+        let client = try await signIn("me", to: server, in: scratch)
+        let room = try await client.joinRoomById(roomId: server.room)
+        func heard(thread: String? = nil, mentionsOnly: Bool = false) async throws -> [String]? {
+            try await AgentRoom.wait(
+                in: [room], thread: thread, mentionsOnly: mentionsOnly, user: me, timeout: .seconds(30),
+                place: { _ in "$start" }, move: { _, _ in })?.messages.map(\.body)
+        }
+        #expect(
+            try await heard() == ["theirs", "mention", "in mine", "follow-up", "elsewhere", "quote"])
+        #expect(try await heard(mentionsOnly: true) == ["mention", "in mine", "follow-up", "quote"])
+        #expect(try await heard(thread: "$theirs") == ["follow-up"])
+    }
+
+    // capability: agents.wait
+    @Test("A message whose key is still on its way is heard once it can be read")
+    func waitForKey() async throws {
+        let now = UInt64(Date.now.timeIntervalSince1970 * 1000)
+        let old = FakeTimelineItem(textEvent("$old", body: "old"))
+        let room = FakeOpenRoom(
+            "!dev:example.org",
+            cached: [old, FakeTimelineItem(textEvent("$new", body: "", locked: true, timestamp: now))])
+        let waiting = Task {
+            try await AgentRoom.wait(
+                in: [room], thread: nil, mentionsOnly: false, user: "@bot:example.org", timeout: .seconds(30),
+                place: { _ in "$old" }, move: { _, _ in })?.messages.map(\.body)
+        }
+        // One timeline listens and another reads.
+        #expect(await eventually { room.timelines.all.count > 1 })
+        let read = FakeTimelineItem(textEvent("$new", body: "secret", timestamp: now))
+        room.cached = [old, read]
+        room.timelines.all[0].emit([.set(index: 1, value: read)])
+        #expect(try await waiting.value == ["secret"])
+    }
+
     // capability: agents.cli
     @Test("send posts a plain text m.room.message through the real SDK and returns its server event ID")
     func sendPlainTextLoopback() async throws {

@@ -19,7 +19,10 @@ final class AgentSocket {
     init(url: URL) { self.url = url }
     deinit { stop() }
 
-    func start(handler: @escaping @Sendable ([String]) async throws -> String) throws {
+    /// `handler` gets the arguments and a way to ask whether whoever sent them is still there.
+    func start(
+        handler: @escaping @Sendable ([String], @escaping @Sendable () -> Bool) async throws -> String
+    ) throws {
         guard source == nil else { return }
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(
@@ -48,7 +51,8 @@ final class AgentSocket {
         }
         let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: DispatchQueue(label: "Slatrix.CLI"))
         let workers = DispatchQueue(label: "Slatrix.CLI.requests", attributes: .concurrent)
-        let capacity = DispatchSemaphore(value: 16)
+        // An agent that waits for messages keeps its connection for up to an hour.
+        let capacity = DispatchSemaphore(value: 64)
         source.setEventHandler {
             let fd = accept(listener, nil, nil)
             guard fd >= 0 else { return }
@@ -67,10 +71,22 @@ final class AgentSocket {
                     return
                 }
                 Task {
+                    // JSON may start with spaces, so each one only tells the client to wait on.
+                    let isConnected: @Sendable () -> Bool = { Darwin.write(stream.fileDescriptor, " ", 1) == 1 }
+                    let work = Task { try await handler(args, isConnected) }
+                    // Anything else should fail after the client's 20 seconds of silence.
+                    let pulse =
+                        args.first == "wait"
+                        ? Task {
+                            while (try? await Task.sleep(for: .seconds(5))) != nil, isConnected() {}
+                            work.cancel()
+                        } : nil
                     let reply: Reply
-                    do { reply = .result(try await handler(args)) } catch {
+                    do { reply = .result(try await work.value) } catch {
                         reply = .failure(await MatrixService.safeError(error))
                     }
+                    pulse?.cancel()
+                    await pulse?.value
                     workers.async {
                         defer {
                             try? stream.close()

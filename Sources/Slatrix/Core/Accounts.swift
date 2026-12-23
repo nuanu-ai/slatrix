@@ -347,7 +347,34 @@ import Observation
         grants[id] = access
     }
 
-    func execute(_ arguments: [String]) async throws -> String {
+    /// The event each agent has heard its channels up to, by its account's store and what it waits for. It is saved
+    /// beside the agent's access, so signing out removes it.
+    // shortcut: a place stays for every thread ever waited on, about 150 bytes each; prune when the files grow
+    @ObservationIgnored private var places: [String: [String: String]] = [:]
+
+    private nonisolated static func placesURL(_ id: String, root: URL) -> URL {
+        root.appendingPathComponent("Sessions/\(id)/agent-places.json")
+    }
+
+    private func places(in store: String) -> [String: String] {
+        if let saved = places[store] { return saved }
+        let data = try? Data(contentsOf: Self.placesURL(store, root: roots[0]))
+        let saved = data.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        places[store] = saved
+        return saved
+    }
+
+    private func move(_ key: String, to event: String, in store: String) throws {
+        var saved = places(in: store)
+        saved[key] = event
+        try JSONEncoder().encode(saved).write(to: Self.placesURL(store, root: roots[0]), options: .atomic)
+        places[store] = saved
+    }
+
+    /// `isConnected` says whether whoever ran the command still waits for its answer.
+    func execute(
+        _ arguments: [String], isConnected: @Sendable () -> Bool = { true }
+    ) async throws -> String {
         let command = try AgentCommand(arguments)
         func json(_ value: some Encodable) throws -> String {
             let encoder = JSONEncoder()
@@ -355,6 +382,8 @@ import Observation
             return String(decoding: try encoder.encode(value), as: UTF8.self)
         }
         let changed = MatrixServiceError.request("This account’s access changed. Try again.")
+        let noChannels = MatrixServiceError.request(
+            "This account has no channels yet. Add them in Slatrix, in Accounts & Agents.")
         func list(_ names: [String]) -> String { names.map { "“\($0)”" }.joined(separator: ", ") }
         func account(_ name: String) throws -> MatrixService {
             let matches = agents(named: name)
@@ -380,10 +409,9 @@ import Observation
                 throw MatrixServiceError.request("Several channels have that name. Use an id from rooms.")
             }
             guard let room = matches.first else {
+                guard !allowed.isEmpty else { throw noChannels }
                 throw MatrixServiceError.request(
-                    allowed.isEmpty
-                        ? "This account has no channels yet. Add them in Slatrix, in Accounts & Agents."
-                        : "This account has no channel “\(target)”. It has \(list(allowed.map(\.name))).")
+                    "This account has no channel “\(target)”. It has \(list(allowed.map(\.name))).")
             }
             if write && access.permission(for: room) != .write {
                 throw MatrixServiceError.request("This account can only read this channel.")
@@ -415,6 +443,44 @@ import Observation
             guard service.notificationSessionID == session, try destination(service, id, write: false).id == id
             else { throw changed }
             return try json(messages)
+        case .wait(let name, let targets, let thread, let after, let mentionsOnly, let seconds):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            guard let store = service.agentStoreID, let user = service.user?.id else {
+                throw MatrixServiceError.signedOut
+            }
+            let access = access(for: service)
+            let channels =
+                targets.isEmpty
+                ? service.rooms.filter { access.permission(for: $0) != .off }
+                : try targets.map { try destination(service, $0, write: false) }
+            guard !channels.isEmpty else { throw noChannels }
+            // Hearing a message in one wait doesn't hide it from another that listens for something else.
+            func key(_ room: String) -> String {
+                ([room] + [thread, mentionsOnly ? "mentions" : nil].compactMap(\.self)).joined(separator: " ")
+            }
+            if let after, let room = channels.first { try move(key(room.id), to: after, in: store) }
+            // A napping app would answer late, and its client gives up on one that is silent.
+            let activity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep, reason: "An agent waits for messages")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            guard
+                let news = try await AgentRoom.wait(
+                    in: channels.map({ try service.agentRoom($0.id) }), thread: thread, mentionsOnly: mentionsOnly,
+                    user: user, timeout: .seconds(seconds), place: { self.places(in: store)[key($0)] },
+                    move: { try self.move(key($0), to: $1, in: store) })
+            else { return "[]" }
+            guard service.notificationSessionID == session else { throw changed }
+            let room = try destination(service, news.roomID, write: false)
+            // What nobody was there to hear comes again.
+            guard isConnected() else { throw CancellationError() }
+            try move(key(room.id), to: news.place, in: store)
+            return try json(
+                news.messages.map { message in
+                    var message = message
+                    (message.channel, message.channelName) = (room.id, room.name)
+                    return message
+                })
         case .send(let name, let target, let thread, let body):
             let service = try account(name)
             let session = service.notificationSessionID

@@ -40,6 +40,26 @@ struct AgentCommandTests {
         }
     }
 
+    // capability: agents.wait
+    @Test("Waiting takes any number of channels, and a message to go on from only in one")
+    func wait() throws {
+        let wait = ["wait", "--as", "bot"]
+        #expect(
+            try AgentCommand(wait) == .wait("bot", [], thread: nil, after: nil, mentionsOnly: false, seconds: 300))
+        #expect(
+            try AgentCommand(wait + ["#dev", "ops", "--mentions", "--timeout", "900"])
+                == .wait("bot", ["#dev", "ops"], thread: nil, after: nil, mentionsOnly: true, seconds: 900))
+        #expect(
+            try AgentCommand(wait + ["#dev", "--after", "$sent", "--thread", "$root"])
+                == .wait("bot", ["#dev"], thread: "$root", after: "$sent", mentionsOnly: false, seconds: 300))
+        for bad in [
+            ["--after", "$sent"], ["#dev", "ops", "--thread", "$root"], ["#dev", "--timeout", "0"],
+            ["#dev", "--timeout"], ["#dev", "--limit", "3"],
+        ] {
+            #expect(throws: (any Error).self) { try AgentCommand(wait + bad) }
+        }
+    }
+
     @Test("slatrix appears among the person's commands, and only a broken link of its own is ever replaced")
     func link() throws {
         let folder = try TemporaryDirectory()

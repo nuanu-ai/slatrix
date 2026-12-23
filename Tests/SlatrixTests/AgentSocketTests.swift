@@ -33,7 +33,7 @@ struct AgentSocketTests {
         let socketURL = dir.socket()
         let received = Recorder<[String]>()
         let server = AgentSocket(url: socketURL)
-        try server.start { arguments in
+        try server.start { arguments, _ in
             received.append(arguments)
             return #"{"ok":true,"count":\#(arguments.count)}"#
         }
@@ -48,5 +48,38 @@ struct AgentSocketTests {
 
         server.stop()
         #expect(!FileManager.default.fileExists(atPath: socketURL.path))
+    }
+
+    // capability: agents.wait
+    @Test("A command that takes its time knows whether the one who ran it is still there")
+    @MainActor func goneClient() async throws {
+        let dir = try PrivateSocketDir()
+        let socketURL = dir.socket()
+        let (leaving, answers) = (Gate(), Recorder<Bool>())
+        leaving.arm()
+        let server = AgentSocket(url: socketURL)
+        try server.start { arguments, isConnected in
+            if arguments == ["leave"] { await leaving.wait() }
+            answers.append(isConnected())
+            return "done"
+        }
+        defer { server.stop() }
+        #expect(try await Task.detached { try AgentSocket.request(["stay"], url: socketURL) }.value == "done")
+
+        let client = Process()
+        client.executableURL = URL(filePath: "/usr/bin/nc")
+        client.arguments = ["-U", socketURL.path]
+        let input = Pipe()
+        client.standardInput = input
+        client.standardOutput = Pipe()
+        try client.run()
+        try input.fileHandleForWriting.write(contentsOf: Data(#"["leave"]"#.utf8))
+        try input.fileHandleForWriting.close()
+        #expect(await eventually { leaving.isWaiting })
+        client.terminate()
+        client.waitUntilExit()
+        leaving.release()
+        #expect(await eventually { answers.all.count == 2 })
+        #expect(answers.all == [true, false])
     }
 }

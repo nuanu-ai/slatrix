@@ -131,6 +131,49 @@ struct AccountTests {
         #expect(account.contains("“nobody”") && account.contains("@bot:example.org") && !account.contains("Lab"))
     }
 
+    // capability: agents.wait
+    @Test("An agent hears each message from others once, and one that came after its command was gone the next time")
+    func wait() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let room = FakeOpenRoom("!dev:example.org", cached: [FakeTimelineItem(textEvent("$old", body: "old"))])
+        let access = AgentAccess(enabled: true, permissions: [room.id(): .read])
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: FakeClient(rooms: [room]), in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: room.id(), name: "dev")]
+        func say(_ body: String, by sender: String = "@alice:example.org") {
+            let item = FakeTimelineItem(textEvent("$" + body, body: body, sender: sender))
+            room.cached.append(item)
+            for timeline in room.timelines.all { timeline.emit([.pushBack(value: item)]) }
+        }
+        func heard(_ accounts: Accounts, _ options: String...) async throws -> [AgentMessage] {
+            let reply = try await accounts.execute(["wait", "--as", "bot", "dev"] + options)
+            return try JSONDecoder().decode([AgentMessage].self, from: Data(reply.utf8))
+        }
+
+        let gone = Task {
+            try await accounts.execute(["wait", "--as", "bot", "dev", "--after", "$old"], isConnected: { false })
+        }
+        #expect(await eventually { !room.timelines.all.isEmpty })
+        say("mine", by: "@bot:example.org")
+        say("hi")
+        _ = try? await gone.value
+        let messages = try await heard(accounts)
+        #expect(messages.map(\.body) == ["hi"])
+        #expect(messages.first?.channel == room.id() && messages.first?.channelName == "dev")
+        #expect(try await heard(accounts, "--timeout", "1").isEmpty)
+
+        // It goes on from there after the app restarts.
+        say("later")
+        let restarted = agents(in: scratch)
+        restarted.current.configureRoomOpenForChecks(
+            client: FakeClient(rooms: [room]), roomList: FakeRoomListService(),
+            user: ChatUser(id: "@bot:example.org", name: "Bot"), storeID: try #require(bot.agentStoreID))
+        restarted.current.rooms = bot.rooms
+        try restarted.save(access, for: restarted.current)
+        #expect(try await heard(restarted).map(\.body) == ["later"])
+    }
+
     // capability: accounts.switch
     @Test("Cancelling Add Account returns to the previous account and discards only the unfinished sign-in")
     func cancel() throws {

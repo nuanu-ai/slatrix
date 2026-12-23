@@ -11,6 +11,9 @@ struct AgentMessage: Codable, Sendable {
     let body: String
     /// The message that started the thread this one is in.
     var thread: String?
+    /// Where the message is, when more than one channel was asked about.
+    var channel: String?
+    var channelName: String?
 
     init(_ message: ChatMessage) {
         id = message.id
@@ -30,30 +33,57 @@ enum AgentRoom {
     ) async throws -> [AgentMessage] {
         guard limit > 0 else { return [] }
         let root = if let thread { try await threadRoot(thread, in: room) } else { String?.none }
-        func open() async throws -> Timeline {
-            try await room.timelineWithConfiguration(
-                configuration: TimelineConfiguration(
-                    focus: root.map { .thread(rootEventId: $0) } ?? .live(hideThreadedEvents: false), filter: .all,
-                    internalIdPrefix: nil, dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false))
+        if let after {
+            return messages(try await events(after: after, in: room, root: root), in: room).prefix(limit)
+                .map(AgentMessage.init)
         }
-        func messages(in timeline: Timeline) async -> [ChatMessage] {
+        let (found, reachedStart) = try await load(room, root: root, pageSize: UInt16(min(max(limit, 20), 100))) {
+            messages($0, in: room).count >= limit
+        }
+        let shown = messages(found, in: room)
+        guard reachedStart || shown.count >= limit else {
+            throw MatrixServiceError.request("History incomplete. Try a smaller limit.")
+        }
+        return shown.suffix(limit).map(AgentMessage.init)
+    }
+
+    private static func messages(_ events: some Sequence<EventTimelineItem>, in room: Room) -> [ChatMessage] {
+        events.compactMap { MatrixMapping.message($0, roomID: room.id(), ownUserID: nil) }.filter { !$0.isRedacted }
+    }
+
+    /// Everything that came after an event, which may be deleted by now or no message at all.
+    private static func events(
+        after id: String, in room: Room, root: String? = nil
+    ) async throws -> ArraySlice<EventTimelineItem> {
+        let (found, reachedStart) = try await load(room, root: root, pageSize: 100) { $0.contains { $0.id == id } }
+        guard let seen = found.firstIndex(where: { $0.id == id }) else {
+            throw MatrixServiceError.request(
+                reachedStart
+                    ? "Couldn’t find the message to read after in this channel."
+                    : "The message to read after is too far back. Read without --after.")
+        }
+        return found[(seen + 1)...]
+    }
+
+    private static func open(_ room: Room, root: String? = nil) async throws -> Timeline {
+        try await room.timelineWithConfiguration(
+            configuration: TimelineConfiguration(
+                focus: root.map { .thread(rootEventId: $0) } ?? .live(hideThreadedEvents: false), filter: .all,
+                internalIdPrefix: nil, dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false))
+    }
+
+    /// The newest events of the channel or of a thread, going back until there are enough or it starts.
+    private static func load(
+        _ room: Room, root: String?, pageSize: UInt16, until enough: ([EventTimelineItem]) -> Bool
+    ) async throws -> (events: [EventTimelineItem], reachedStart: Bool) {
+        func events(in timeline: Timeline) async -> [EventTimelineItem] {
             let collector = TimelineCollector()
             let handle = await timeline.addListener(listener: collector)
             defer { handle.cancel() }
-            return collector.snapshot.compactMap { item in
-                guard let event = item.asEvent(), event.isRemote else { return nil }
-                return MatrixMapping.message(event, roomID: room.id(), ownUserID: nil)
-            }
+            return collector.snapshot.compactMap { $0.asEvent() }.filter(\.isRemote)
         }
-        // A deleted message isn't listed, but reading can still go on from it.
-        func enough(_ found: [ChatMessage]) -> Bool {
-            if let after { return found.contains { $0.id == after } }
-            return found.count { !$0.isRedacted } >= limit
-        }
-
-        let pageSize = UInt16(after == nil ? min(max(limit, 20), 100) : 100)
-        var timeline = try await open()
-        var found = await messages(in: timeline)
+        var timeline = try await open(room, root: root)
+        var found = await events(in: timeline)
         // Bound work when a busy channel contains mostly membership changes.
         var reachedStart = false
         for _ in 0..<20 {
@@ -63,25 +93,97 @@ enum AgentRoom {
             if reachedStart {
                 // The last page reaches this timeline a moment later. A new one has all of it, once asked for more
                 // than the newest items it starts with.
-                timeline = try await open()
+                timeline = try await open(room, root: root)
                 reachedStart = try await timeline.paginateBackwards(numEvents: .max)
             }
-            found = await messages(in: timeline)
+            found = await events(in: timeline)
         }
         try Task.checkCancellation()
-        if let after {
-            guard let seen = found.firstIndex(where: { $0.id == after }) else {
-                throw MatrixServiceError.request(
-                    reachedStart
-                        ? "Couldn’t find the message to read after in this channel."
-                        : "The message to read after is too far back. Read without --after.")
+        return (found, reachedStart)
+    }
+
+    /// The first messages from others to come to any of the channels, and the event to go on from once they are heard;
+    /// nil when the time runs out. `place` says where each channel was heard up to, and `move` changes that when what
+    /// came is for no one here.
+    static func wait(
+        in rooms: [Room], thread: String?, mentionsOnly: Bool, user: String, timeout: Duration,
+        place: @MainActor @Sendable (String) throws -> String?,
+        move: @MainActor @Sendable (String, String) throws -> Void
+    ) async throws -> (roomID: String, messages: [AgentMessage], place: String)? {
+        var root: String?
+        if let thread, let room = rooms.first { root = try await threadRoot(thread, in: room) }
+        let (changes, changed) = AsyncStream.makeStream(of: Int.self)
+        let end = Task {
+            try await Task.sleep(for: timeout)
+            changed.finish()
+        }
+        defer { end.cancel() }
+        var listening: [(timeline: Timeline, handle: TaskHandle)] = []
+        defer { for (_, handle) in listening { handle.cancel() } }
+        for (index, room) in rooms.enumerated() {
+            let timeline = try await open(room)
+            // What the timeline holds already comes as the first change.
+            listening.append((timeline, await timeline.addListener(listener: ChangeListener { changed.yield(index) })))
+        }
+        for await index in changes {
+            let room = rooms[index]
+            guard let heard = try await place(room.id()) else {
+                let newest = try await load(room, root: nil, pageSize: 20) { !$0.isEmpty }.events.last
+                if let newest { try await move(room.id(), newest.id) }
+                continue
             }
-            return found[(seen + 1)...].filter { !$0.isRedacted }.prefix(limit).map(AgentMessage.init)
+            let events: ArraySlice<EventTimelineItem>
+            do { events = try await self.events(after: heard, in: room) } catch let error as MatrixServiceError {
+                // Too much has come since, so the next wait starts from now.
+                if let newest = try? await load(room, root: nil, pageSize: 20, until: { !$0.isEmpty }).events.last {
+                    try await move(room.id(), newest.id)
+                }
+                throw error
+            }
+            guard let last = events.last else { continue }
+            var news: [ChatMessage] = []
+            for event in events where event.sender != user && news.count < 100 {
+                guard let message = messages([event], in: room).first, root == nil || message.threadRootID == root
+                else { continue }
+                if mentionsOnly, !(await isAddressed(event, to: user, in: room)) { continue }
+                news.append(message)
+            }
+            // A key often comes just after its message.
+            if news.contains(where: { $0.isLocked && abs($0.timestamp.timeIntervalSinceNow) < 10 }) {
+                Task {
+                    try await Task.sleep(for: .seconds(10))
+                    changed.yield(index)
+                }
+                continue
+            }
+            guard let final = news.last else {
+                try await move(room.id(), last.id)
+                continue
+            }
+            return (room.id(), news.map(AgentMessage.init), news.count < 100 ? last.id : final.id)
         }
-        guard reachedStart || enough(found) else {
-            throw MatrixServiceError.request("History incomplete. Try a smaller limit.")
+        try Task.checkCancellation()
+        return nil
+    }
+
+    /// Whether a message mentions the account, quotes it or continues a thread it wrote in, as Slack notifies people.
+    /// One it can't tell about counts, since nobody would hear of it otherwise.
+    private static func isAddressed(_ event: EventTimelineItem, to user: String, in room: Room) async -> Bool {
+        guard case .msgLike(let content) = event.content else { return false }
+        if case .unableToDecrypt = content.kind { return true }
+        if case .message(let message) = content.kind, let mentions = message.mentions,
+            mentions.room || mentions.userIds.contains(user)
+        {
+            return true
         }
-        return found.filter { !$0.isRedacted }.suffix(limit).map(AgentMessage.init)
+        if let quoted = content.inReplyTo?.eventId() {
+            guard let sender = try? await room.loadOrFetchEvent(eventId: quoted).senderId() else { return true }
+            if sender == user { return true }
+        }
+        guard let root = content.threadRoot else { return false }
+        let wrote = { (events: [EventTimelineItem]) in events.contains { $0.sender == user } }
+        guard let replies = try? await load(room, root: root, pageSize: 100, until: wrote).events else { return true }
+        return wrote(replies)
     }
 
     /// The thread a message is in or can start. Matrix ignores a reply to another channel's message and shows it on
@@ -163,6 +265,20 @@ enum AgentRoom {
             relation = thread.map { Relation(root: $0, reply: Reply(id: reply ?? $0)) }
         }
     }
+}
+
+extension EventTimelineItem {
+    fileprivate var id: String { MatrixMapping.identifier(eventOrTransactionId) }
+}
+
+extension ChatMessage {
+    fileprivate var isLocked: Bool { kind == "m.room.encrypted" && isUnlockable }
+}
+
+private final class ChangeListener: TimelineListener, @unchecked Sendable {
+    private let changed: @Sendable () -> Void
+    init(_ changed: @escaping @Sendable () -> Void) { self.changed = changed }
+    func onUpdate(diff: [TimelineDiff]) { changed() }
 }
 
 private final class TimelineCollector: TimelineListener, @unchecked Sendable {

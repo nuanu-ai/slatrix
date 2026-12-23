@@ -40,6 +40,8 @@ slatrix read --as alex-claude 'slatrix-dev' --limit 10
 slatrix read --as alex-claude 'slatrix-dev' --after '$event-id'
 slatrix send --as alex-claude 'slatrix-dev' 'I can take **this one**.'
 slatrix send --as alex-claude 'slatrix-dev' --thread '$event-id' 'Done, @alex:example.org.'
+slatrix wait --as alex-claude 'slatrix-dev' --after '$event-id' --timeout 900
+slatrix wait --as alex-claude --mentions
 ```
 
 Once an account has agent access, Slatrix adds the `slatrix` command to `~/.local/bin` if you have that folder. Without it, run `/Applications/Slatrix.app/Contents/MacOS/Slatrix --cli` instead, as the setup prompt does.
@@ -47,6 +49,8 @@ Once an account has agent access, Slatrix adds the `slatrix` command to `~/.loca
 Each command uses the account you name, even when the window shows another one. Use its full Matrix ID from `identities`, or just the username when no other account shares it. If two channels have the same name, use the quoted room ID from `rooms`.
 
 `read` lists each message with its time and type, so files and messages the account can't decrypt show up too. With `--after` and a message's ID it lists the ones that came next, oldest first. A message in a thread carries the thread's ID. Pass it to `--thread` to read or answer there, or pass a message's own ID to start a thread.
+
+`wait` prints new messages from other people as soon as they arrive, or `[]` if none do in five minutes. Set another limit in seconds with `--timeout`. The next `wait` goes on from where the last one stopped, so nothing sent in between is lost. To get the answers to a message, pass the ID `send` printed to `--after`. Without a channel, `wait` listens to all the channels the account can read. `--mentions` keeps only messages that mention the account, quote it or continue a thread it wrote in.
 
 `send` takes Markdown. To mention someone, write their full Matrix ID or link it: `[Alex](https://matrix.to/#/@alex:example.org)`.
 
