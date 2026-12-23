@@ -2143,7 +2143,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 }
             })
         let id = try newClient.userId()
-        user = ChatUser(id: id, name: id)
+        user = ChatUser(id: id, name: DisplayNames.name(id, member: nil))
         savedMessages.attach(newClient, accountID: id)
         verificationAttachTask = Task { [weak self] in
             guard let self, self.sessionGeneration == generation else { return }
@@ -2285,7 +2285,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     guard self.sessionGeneration == generation, !Task.isCancelled else { return }
                 }
                 self.needsInitialProfileLoad = false
-                if self.profileRevision == loadedProfileRevision { self.user?.name = name }
+                // The SDK answers with the ID when the profile has no name.
+                if self.profileRevision == loadedProfileRevision, let id = self.user?.id {
+                    self.user?.name = DisplayNames.name(id, member: nil, global: name)
+                }
                 if self.avatarRevision == loadedAvatarRevision { self.user?.avatarURL = avatar }
             } catch {
                 guard let self, self.sessionGeneration == generation, !Task.isCancelled else { return }
