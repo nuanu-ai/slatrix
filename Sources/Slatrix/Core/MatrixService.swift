@@ -656,7 +656,7 @@ enum MatrixMapping {
                 message.formattedBody = htmlBody(file.formattedCaption)
                 message.attachment = MessageAttachment(
                     name: file.filename, url: file.source.url(), mimeType: file.info?.mimetype, size: file.info?.size,
-                    width: file.info?.width, height: file.info?.height,
+                    width: file.info?.width, height: file.info?.height, blurhash: file.info?.blurhash,
                     animated: file.info?.isAnimated ?? (file.info?.mimetype == "image/gif"))
             case .file(let file):
                 message.kind = "m.file"
@@ -670,7 +670,8 @@ enum MatrixMapping {
                 message.formattedBody = htmlBody(file.formattedCaption)
                 message.attachment = MessageAttachment(
                     name: file.filename, url: file.source.url(), mimeType: file.info?.mimetype, size: file.info?.size,
-                    width: file.info?.width, height: file.info?.height, duration: file.info?.duration)
+                    width: file.info?.width, height: file.info?.height, blurhash: file.info?.blurhash,
+                    duration: file.info?.duration)
             case .audio(let file):
                 message.kind = "m.audio"
                 message.mediaCaption = file.caption
@@ -4568,9 +4569,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 needsThumb
                 ? await Task.detached(priority: .userInitiated) { MediaImageDecoder.imageThumbnail(of: url) }.value
                 : nil
+            let blurhash = await Task.detached(priority: .userInitiated) { BlurHash.of(url) }.value
             let info = ImageInfo(
                 height: shape?.height, width: shape?.width, mimetype: mime, size: fileBytes, thumbnailInfo: thumb?.info,
-                thumbnailSource: nil, blurhash: nil, isAnimated: animated ? true : nil)
+                thumbnailSource: nil, blurhash: blurhash, isAnimated: animated ? true : nil)
             return (
                 .image(imageInfo: info, thumbnailSource: thumb.map { .file(filename: $0.url.path) }), thumb?.url
             )

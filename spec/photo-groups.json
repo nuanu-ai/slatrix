@@ -1,5 +1,5 @@
 {
-  "about": "Which messages show together as one grid of pictures: pictures without a caption or a quote, sent one after another by the same person, each less than five minutes before or after the one above, as in message-grouping.json. Anything the conversation shows between two of them parts them. What arrives later on a picture, such as a reaction, a reader or a thread reply, never does, so a grid doesn't come apart while someone looks at it. Each message gives its sender and the seconds since the first message. kind is picture when left out, or text, video, file, sticker or deleted; state is sent, or sending or failed; above is what shows over the message: day for a day divider, unread for the New line, notice for a membership change; caption, reply, reactions, readers and replies say what it carries. grids lists each grid's messages by their place in the list.",
+  "about": "Which messages show together as one grid of pictures: pictures without a caption or a quote, sent one after another by the same person, each less than five minutes before or after the one above, as in message-grouping.json. Anything the conversation shows between two of them parts them. What arrives later on a picture, such as a reaction, a reader or a thread reply, never does, so a grid doesn't come apart while someone looks at it. Each message gives its sender and the seconds since the first message. kind is picture when left out, or text, gif, video, file, sticker or deleted; state is sent, or sending or failed; above is what shows over the message: day for a day divider, unread for the New line, notice for a membership change; caption, reply, reactions, readers and replies say what it carries. grids lists each grid's messages by their place in the list.",
   "cases": [
     {
       "name": "Pictures sent one after another show as one grid",
@@ -49,6 +49,15 @@
         { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5 },
         { "sender": "@alice", "second": 9, "kind": "text" }, { "sender": "@alice", "second": 12 },
         { "sender": "@alice", "second": 15 }
+      ],
+      "grids": [[0, 1], [3, 4]]
+    },
+    {
+      "name": "A GIF stands apart, where it plays",
+      "messages": [
+        { "sender": "@alice", "second": 0 }, { "sender": "@alice", "second": 5 },
+        { "sender": "@alice", "second": 9, "kind": "gif" },
+        { "sender": "@alice", "second": 12 }, { "sender": "@alice", "second": 15 }
       ],
       "grids": [[0, 1], [3, 4]]
     },

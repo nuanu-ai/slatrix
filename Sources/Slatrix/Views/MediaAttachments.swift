@@ -188,7 +188,7 @@ extension MatrixService {
         return image
     }
 
-    fileprivate func mediaImageKey(_ message: ChatMessage) -> NSString? {
+    func mediaImageKey(_ message: ChatMessage) -> NSString? {
         // While it sends, `eventID` is its transaction ID. The send queue swaps its local copy for the uploaded one
         // midway, but the picture is the same.
         if message.sendState != "sent" { return "\(message.eventID)|sending" as NSString }
@@ -242,16 +242,9 @@ private struct InlineMedia: View {
     var body: some View {
         VStack(alignment: .leading, spacing: m.sp4) {
             if !isSticker {
-                Button {
+                MediaDisclosure(name: attachment.name, collapsed: collapsed) {
                     matrix.collapsedMedia.formSymmetricDifference([message.eventID])
-                } label: {
-                    HStack(spacing: m.sp4) {
-                        FileNameText(attachment.name, role: .subheadline)
-                        Image(systemName: collapsed ? "chevron.right" : "chevron.down").font(
-                            m.font(.subheadline, .semibold))
-                    }.font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
-                }.buttonStyle(.row).help(collapsed ? "Show" : "Hide")
-                    .accessibilityLabel("\(collapsed ? "Show" : "Hide") \(attachment.name)")
+                }
             }
             if isSticker || !collapsed { media }
         }
@@ -276,6 +269,11 @@ private struct InlineMedia: View {
             } else {
                 Button(action: click) {
                     shape.fill(isSticker ? .clear : colors.sunken)
+                        .overlay {
+                            if animation == nil, shown == nil, isVideo || !loadFailed {
+                                PictureBlur(hash: attachment.blurhash)
+                            }
+                        }
                         .overlay {
                             if let animation {
                                 MediaImage(animation: animation)
@@ -339,18 +337,12 @@ private struct InlineMedia: View {
 
     @ViewBuilder private var badge: some View {
         if isVideo, let duration = attachment.duration {
-            chip(
+            MediaChip(
                 Duration.seconds(duration).formatted(
                     .time(pattern: duration >= 3_600 ? .hourMinuteSecond : .minuteSecond)))
         } else if attachment.animated && !animates {
-            chip("GIF")
+            MediaChip("GIF")
         }
-    }
-
-    private func chip(_ text: String) -> some View {
-        Text(text).font(m.font(.subheadline, .semibold)).monospacedDigit().foregroundStyle(colors.onMedia)
-            .padding(.horizontal, m.sp4 + m.sp2).padding(.vertical, m.sp2)
-            .background(colors.mediaControl, in: Capsule())
     }
 
     /// Over a video's poster: the play button, then the wait for its file, then the video itself.
@@ -399,8 +391,47 @@ private struct InlineMedia: View {
     }
 }
 
+/// The muted "name ▾" line over what it hides.
+struct MediaDisclosure: View {
+    @Environment(\.metrics) private var m
+    @EnvironmentObject private var appearance: AppearanceStore
+    let name: String
+    let collapsed: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: m.sp4) {
+                FileNameText(name, role: .subheadline)
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down").font(m.font(.subheadline, .semibold))
+            }.font(m.font(.subheadline)).foregroundStyle(appearance.colors.textSecondary)
+        }.buttonStyle(.row).help(collapsed ? "Show" : "Hide")
+            .accessibilityLabel("\(collapsed ? "Show" : "Hide") \(name)")
+    }
+}
+
+/// A few words over a picture.
+struct MediaChip: View {
+    @Environment(\.metrics) private var m
+    @EnvironmentObject private var appearance: AppearanceStore
+    let text: Text
+    /// Yours, or new to you.
+    var marked = false
+
+    init(_ text: String) { self.text = Text(text) }
+    init(_ text: Text, marked: Bool) { (self.text, self.marked) = (text, marked) }
+
+    var body: some View {
+        let colors = appearance.colors
+        text.font(m.font(.subheadline, .semibold)).monospacedDigit().foregroundStyle(colors.onMedia).lineLimit(1)
+            .padding(.horizontal, m.sp4 + m.sp2).padding(.vertical, m.sp2)
+            .background(colors.mediaControl, in: Capsule())
+            .overlay { if marked { Capsule().strokeBorder(colors.accent) } }
+    }
+}
+
 /// The hover toolbar over an inline image or a file card: download, forward and more.
-private struct MediaActionsToolbar: View {
+struct MediaActionsToolbar: View {
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
     let matrix: MatrixService
@@ -788,7 +819,7 @@ struct AudioCard: View {
 }
 
 /// Observes upload progress strictly in a leaf overlay so progress ticks never invalidate `MessageRow` or the timeline.
-private struct PendingUploadProgressOverlay: View {
+struct PendingUploadProgressOverlay: View {
     let store: UploadProgressStore
     let roomID: String
     let messageID: String
@@ -929,6 +960,27 @@ final class InlinePlayerView: AVPlayerView {
 
 /// A still or a GIF that fills the box it is given at its own aspect. A GIF plays only while it is in a window, so a
 /// row scrolled away or reused stops it.
+/// A picture's blurred colors, filling its box until the picture has faded in over them.
+struct PictureBlur: View {
+    private static let decoded = NSCache<NSString, CGImage>()
+    let hash: String?
+
+    var body: some View {
+        if let image {
+            Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(Motion.uncovered)))
+        }
+    }
+
+    private var image: CGImage? {
+        guard let hash else { return nil }
+        if let image = Self.decoded.object(forKey: hash as NSString) { return image }
+        guard let image = BlurHash.image(hash) else { return nil }
+        Self.decoded.setObject(image, forKey: hash as NSString)
+        return image
+    }
+}
+
 struct MediaImage: NSViewRepresentable {
     var still: CGImage?
     var animation: NSImage?

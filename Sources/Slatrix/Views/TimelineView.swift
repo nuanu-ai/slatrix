@@ -383,6 +383,9 @@ struct TimelineView: View {
         let seen = matrix.user.map { SeenPolicy.headers(rows, me: $0.id) } ?? [:]
         var sawFailureInPane = false
         var previousHadAttachment = false
+        let joining = TimelineLayout.photosJoining(rows) {
+            failures[SendQueueMessageKey(roomID: $0.roomID, messageID: $0.eventID)] != nil
+        }
         for row in rows {
             switch row.kind {
             case .day(let label):
@@ -413,24 +416,28 @@ struct TimelineView: View {
                     waitingToReconnect: waitingToReconnect,
                     blockedByEarlierFailure: sawFailureInPane || externalFailure)
                 if failure != nil { sawFailureInPane = true }
-                entries.append(
-                    TimelineEntry(
-                        id: row.id,
-                        kind: .message(
-                            TimelineMessageEntry(
-                                message: message, grouped: grouped, followsAttachment: followsAttachment, time: time,
-                                saved: !savedIDs.isEmpty
-                                    && savedIDs.contains(
-                                        SavedMessageReference(roomID: message.roomID, eventID: message.eventID).id),
-                                pinned: pinned.contains(message.eventID),
-                                highlighted: highlighted == message.eventID,
-                                sendFailure: failure,
-                                sendWaitStatus: waitStatus,
-                                sendBusy: !pending.isEmpty && pending.contains(key) || sendActions.contains(message.id),
-                                seenBy: seen[row.id],
-                                mediaCollapsed: !collapsed.isEmpty && collapsed.contains(message.eventID),
-                                unreadReplies: !unreadThreads.isEmpty && unreadThreads.contains(message.eventID),
-                                repliesDay: message.lastReply == nil ? nil : Calendar.current.startOfDay(for: now)))))
+                let entry = TimelineMessageEntry(
+                    message: message, grouped: grouped, followsAttachment: followsAttachment, time: time,
+                    saved: !savedIDs.isEmpty
+                        && savedIDs.contains(
+                            SavedMessageReference(roomID: message.roomID, eventID: message.eventID).id),
+                    pinned: pinned.contains(message.eventID),
+                    highlighted: highlighted == message.eventID,
+                    sendFailure: failure,
+                    sendWaitStatus: waitStatus,
+                    sendBusy: !pending.isEmpty && pending.contains(key) || sendActions.contains(message.id),
+                    seenBy: seen[row.id],
+                    mediaCollapsed: !collapsed.isEmpty && collapsed.contains(message.eventID),
+                    unreadReplies: !unreadThreads.isEmpty && unreadThreads.contains(message.eventID),
+                    repliesDay: message.lastReply == nil ? nil : Calendar.current.startOfDay(for: now))
+                if joining.contains(row.id), case .message(var first)? = entries.last?.kind {
+                    // Held only here while it grows, or every picture would copy the ones before it.
+                    entries[entries.count - 1].kind = .end
+                    first.joined.append(entry)
+                    entries[entries.count - 1].kind = .message(first)
+                } else {
+                    entries.append(TimelineEntry(id: row.id, kind: .message(entry)))
+                }
             }
         }
         if showOlder {
@@ -791,6 +798,8 @@ struct MessageRow: View {
     var hasUnreadReplies = false
     var sendFailure: MessageSendFailure? = nil
     var sendWaitStatus: SendWaitStatus? = nil
+    /// When the picture of a grid that `sendWaitStatus` is about was sent.
+    var waitingSince: Date? = nil
     var sendBusy = false
     /// The timeline tracks the pointer for all rows, so hover never resets when a row's values change.
     var hovered = false
@@ -805,6 +814,8 @@ struct MessageRow: View {
     var replierAvatar: AvatarView? = nil
     var replyPreview: ReplyPreviewView? = nil
     var attachment: AttachmentView? = nil
+    /// In place of `attachment`, with what each picture carries on the picture.
+    var photos: PhotoGrid? = nil
     var actions = MessageRowActions()
     /// Where each reaction sits while the row is hovered, for the timeline's tooltip naming who reacted.
     var reactionFrame: ((String, CGRect) -> Void)? = nil
@@ -910,7 +921,7 @@ struct MessageRow: View {
                         .overlay(alignment: .leading) {
                             HStack(spacing: m.sp2) {
                                 if let status = effectiveWaitStatus {
-                                    SendingClock(sentAt: message.timestamp, status: status)
+                                    SendingClock(sentAt: waitingSince ?? message.timestamp, status: status)
                                 }
                                 marks
                             }
@@ -951,7 +962,7 @@ struct MessageRow: View {
                             if grouped {
                                 HStack(spacing: m.sp4) {
                                     if let status = effectiveWaitStatus {
-                                        SendingClock(sentAt: message.timestamp, status: status)
+                                        SendingClock(sentAt: waitingSince ?? message.timestamp, status: status)
                                     }
                                     marks
                                 }
@@ -989,7 +1000,8 @@ struct MessageRow: View {
                             }
                             marks
                             if let status = effectiveWaitStatus {
-                                SendingClock(sentAt: message.timestamp, status: status, showsBlockedLabel: true)
+                                SendingClock(
+                                    sentAt: waitingSince ?? message.timestamp, status: status, showsBlockedLabel: true)
                             }
                         }.rowPart().padding(.bottom, m.sp2)
                     }
@@ -1041,7 +1053,17 @@ struct MessageRow: View {
     }
     @ViewBuilder private var messageExtras: some View {
         // A reused cell shows another message: a download or preview in flight must not carry over.
-        if let attachment { attachment.rowPart().padding(.top, m(6)).id(message.id) }
+        if let photos {
+            photos.rowPart().padding(.top, m(6)).id(message.id)
+        } else {
+            if let attachment { attachment.rowPart().padding(.top, m(6)).id(message.id) }
+            answers
+        }
+        if pendingSend, let failure = sendFailure {
+            undelivered(failure)
+        }
+    }
+    @ViewBuilder private var answers: some View {
         if !message.reactions.isEmpty { reactions.padding(.top, m(3)) }
         if !isThread, let count = message.replyCount, count > 0 {
             ThreadRepliesBar(
@@ -1049,26 +1071,26 @@ struct MessageRow: View {
                 prepare: actions.prepareThread, action: actions.openReplies
             ).rowPart().padding(.top, m.sp4)
         }
-        if pendingSend, let failure = sendFailure {
-            VStack(alignment: .leading, spacing: m.sp4) {
-                HStack(alignment: .firstTextBaseline, spacing: m.sp12) {
-                    Label("Not delivered", systemImage: "exclamationmark.circle.fill")
-                        .foregroundStyle(colors.destructive)
-                    if failure.canRetry {
-                        Button("Retry", action: actions.retrySend).buttonStyle(.textLink)
-                    }
-                    Button("Delete", role: .destructive, action: actions.cancelSend).buttonStyle(.textLink)
-                }.disabled(sendBusy).overlay(alignment: .trailing) {
-                    if sendBusy {
-                        DelayedProgress().padding(.leading, m.sp8).frame(width: 0, alignment: .leading)
-                    }
+    }
+    private func undelivered(_ failure: MessageSendFailure) -> some View {
+        VStack(alignment: .leading, spacing: m.sp4) {
+            HStack(alignment: .firstTextBaseline, spacing: m.sp12) {
+                Label("Not delivered", systemImage: "exclamationmark.circle.fill")
+                    .foregroundStyle(colors.destructive)
+                if failure.canRetry {
+                    Button("Retry", action: actions.retrySend).buttonStyle(.textLink)
                 }
-                // A network failure needs only Retry; the others say what to do first.
-                if failure.kind != .recoverable {
-                    Text(failure.message).foregroundStyle(colors.textSecondary)
+                Button("Delete", role: .destructive, action: actions.cancelSend).buttonStyle(.textLink)
+            }.disabled(sendBusy).overlay(alignment: .trailing) {
+                if sendBusy {
+                    DelayedProgress().padding(.leading, m.sp8).frame(width: 0, alignment: .leading)
                 }
-            }.font(m.font(.subheadline)).rowPart().padding(.top, m.sp2)
-        }
+            }
+            // A network failure needs only Retry; the others say what to do first.
+            if failure.kind != .recoverable {
+                Text(failure.message).foregroundStyle(colors.textSecondary)
+            }
+        }.font(m.font(.subheadline)).rowPart().padding(.top, m.sp2)
     }
 
     private var reactions: some View {
@@ -1351,7 +1373,7 @@ private struct RollingCount: View, Animatable {
 }
 
 /// Its views in lines as wide as the column, as Slack wraps reactions, so none is ever squeezed.
-private struct WrappingRow: Layout {
+struct WrappingRow: Layout {
     let spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -1698,8 +1720,7 @@ extension TimelineRowContext {
     }
 
     /// What VoiceOver offers on a message besides its menu.
-    func accessibilityCommands(for row: TimelineMessageEntry, target: MessageActionTarget?) -> [MessageMenuCommand] {
-        let actions = actions(for: row, target: target)
+    func accessibilityCommands(for row: TimelineMessageEntry, actions: MessageRowActions) -> [MessageMenuCommand] {
         if row.message.senderID == matrix?.user?.id && row.message.sendState != "sent" {
             return [MessageMenuCommand(id: "cancel-send", title: "Cancel sending…", perform: actions.cancelSend)]
         }
