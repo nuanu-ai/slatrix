@@ -65,6 +65,20 @@ struct ReadOnOpenHostedTests {
         harness.room.forwardGate.release()
     }
     // capability: conversation.read
+    @Test("Going to an older message from a notification leaves the channel unread")
+    func jump() async throws {
+        let harness = try open(Self.messages(0..<100), readTo: "$m90")
+        defer { harness.close() }
+        #expect(await eventually { harness.matrix.notificationHandler != nil })
+        PlatformIntegration.shared.open(
+            try #require(
+                MatrixNotificationTarget(accountID: "@me:example.org", roomID: harness.room.id(), eventID: "$m10")))
+        #expect(await eventually { harness.shows("$m10") })
+        await longEnoughToRead()
+        #expect(receipts(harness).isEmpty)
+    }
+
+    // capability: conversation.read
     @Test("Opening a channel whose newest message can't be decrypted reads it; a new one on screen leaves it unread")
     func undecryptableNewest() async throws {
         let harness = try open(Self.messages(0..<5) + [Self.undecryptable("$locked")], readTo: "$m3")

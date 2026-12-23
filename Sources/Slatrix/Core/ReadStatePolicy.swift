@@ -9,8 +9,6 @@ struct ReadStateContext: Equatable {
     var latestVisibleEventID: String?
     /// It can't be decrypted yet.
     var isLatestEncrypted = false
-    /// This visit has yet to read the conversation, which opening it does.
-    var isOpening = false
     var isPreview = false
     var isJoined = false
     var isMainTimeline = false
@@ -52,8 +50,12 @@ private struct ReadStateVisit: Equatable {
 
 /// Arm before requesting Mark unread, so an already-visible bottom cannot immediately clear it.
 struct ReadStateHold: Equatable {
+    /// The conversation this visit has yet to read. Opening one reads it, unless it is marked unread first.
+    var opening: String?
     private var heldVisit: ReadStateVisit?
     private var heldToken: UUID?
+
+    init(opening: String? = nil) { self.opening = opening }
 
     @discardableResult
     mutating func markUnread(_ context: ReadStateContext) -> UUID? {
@@ -61,6 +63,7 @@ struct ReadStateHold: Equatable {
             let visit = ReadStateVisit(context)
         else { return nil }
         let token = UUID()
+        opening = nil
         heldVisit = visit
         heldToken = token
         return token
@@ -172,7 +175,7 @@ enum ReadStatePolicy {
     {
         guard !context.isPreview, isShown(context),
             reads(
-                opening: context.isOpening, seen: context.isLiveTimeline && context.isAtBottom,
+                opening: hold.opening == context.roomID, seen: context.isLiveTimeline && context.isAtBottom,
                 encrypted: context.isLatestEncrypted, markedUnread: hold.blocks(context)),
             let account = context.accountID, valid(account, prefix: "@"), account.contains(":"),
             valid(context.roomID, prefix: "!"), let eventID = context.latestVisibleEventID, valid(eventID, prefix: "$"),

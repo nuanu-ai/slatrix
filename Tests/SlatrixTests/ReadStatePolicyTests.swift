@@ -194,6 +194,21 @@ struct ReadStatePolicyTests {
         #expect(!ReadStatePolicy.isCurrent(target, in: Self.visible, hold: hold))
     }
 
+    // capability: conversation.mark-unread
+    @Test("Marked unread before opening it has read it, a conversation stays unread after the hold ends too")
+    func markUnreadEndsOpening() {
+        let below = Self.changed { $0.isAtBottom = false }
+        var hold = ReadStateHold(opening: below.roomID)
+        #expect(ReadStatePolicy.automaticTarget(below, hold: hold) != nil)
+        hold.markUnread(below)
+        let reloaded = Self.changed {
+            $0.isAtBottom = false
+            $0.timelineGeneration = UUID()
+        }
+        hold.observe(reloaded)
+        #expect(ReadStatePolicy.automaticTarget(reloaded, hold: hold) == nil)
+    }
+
     @Test("Hiding and showing the window keeps a room marked unread")
     func holdSurvivesHiding() {
         var hold = ReadStateHold()
