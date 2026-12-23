@@ -55,7 +55,8 @@ enum SharedContentMapping {
         let text = MessageBodyRenderer.boundedLiteral(rendered.plainText)
         if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
             for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-                if let url = match.url { add(url.absoluteString) }
+                let typed = (text as NSString).substring(with: match.range)
+                if let address = MessageBodyRenderer.address(of: match, typed: typed) { add(address) }
             }
         }
         return urls

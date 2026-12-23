@@ -1496,6 +1496,67 @@ struct Snapshots {
         try write(await settledImage(hosting), "everyday-\(theme.rawValue)")
     }
 
+    @Test("Links with their cards, in messages and over the composer", arguments: Theme.allCases, [360, 900])
+    func linkCards(theme: Theme, width: CGFloat) async throws {
+        let matrix = MatrixService.scratch()
+        let context = try #require(
+            CGContext(
+                data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        for band in 0..<8 {
+            context.setFillColor(
+                NSColor(hue: 0.55, saturation: 0.5, brightness: 0.4 + CGFloat(band) * 0.07, alpha: 1).cgColor)
+            context.fill(CGRect(x: 0, y: band * 32, width: 256, height: 32))
+        }
+        matrix.avatarImages.store(try #require(context.makeImage()), for: "mxc://harbor.example/pic#card")
+        func card(_ path: String, _ title: String, _ detail: String?, image: String? = nil) throws -> LinkCard {
+            let link = try #require(URL(string: "https://www.harbor.example/" + path))
+            return try #require(LinkCard(link: link, title: title, detail: detail, image: image))
+        }
+        let full = try card(
+            "rollouts", "Rollouts without surprises",
+            "How to split traffic, what to watch in the first ten minutes, and when to roll back before anyone complains.",
+            image: "mxc://harbor.example/pic")
+        func row(_ who: String, _ body: String, _ card: LinkCard, likes: Int = 0) -> MessageRow {
+            var message = ChatMessage(
+                id: "$" + body, roomID: "!r", senderID: "@\(who.lowercased()):harbor.example", senderName: who,
+                body: body, timestamp: Date(timeIntervalSince1970: 1_800_000_000))
+            if likes > 0 { message.reactions = [.init(key: "👍", count: likes, mine: true)] }
+            return MessageRow(message: message, linkCard: LinkCardView(matrix: matrix, card: card))
+        }
+        let links = LinkCardDraft(asks: false) { _, _ in full }
+        let offer = LinkCardDraft(asks: true) { _, _ in nil }
+        links.follow("https://harbor.example/rollouts")
+        offer.follow("https://harbor.example/rollouts")
+        #expect(await eventually { links.card != nil })
+        func composer(_ links: LinkCardDraft) -> some View {
+            MessageComposer(
+                text: .constant("Before the call: https://harbor.example/rollouts"), placeholder: "Message #design",
+                members: [], onTyping: { _ in }, linkCards: { links }, matrix: matrix
+            ).padding(.horizontal, 16)
+        }
+        let short = try card("a", "Tide tables", nil)
+        let long = try card(
+            "b",
+            "A title that goes on for much longer than anyone would like a title to, over two lines and then some more words",
+            "Short words.")
+        let (window, hosting) = try themedWindow(
+            VStack(alignment: .leading, spacing: 0) {
+                row("Robin", "Read this before the call https://harbor.example/rollouts", full, likes: 3)
+                row("Julia", "https://harbor.example/a", short)
+                row(
+                    "Sam", "https://harbor.example/b",
+                    long)
+                Spacer(minLength: 160)
+                composer(links)
+                Spacer(minLength: 60)
+                composer(offer)
+            }.padding(.vertical, 16).frame(width: width, height: 860),
+            theme: theme)
+        defer { window.close() }
+        try write(await settledImage(hosting), "link-cards-\(Int(width))-\(theme.rawValue)")
+    }
+
     @Test("Pictures sent one after another, one hovered", arguments: Theme.allCases, [360, 900])
     func photoGrid(theme: Theme, width: CGFloat) async throws {
         let matrix = MatrixService.scratch()

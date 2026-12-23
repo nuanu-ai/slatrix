@@ -541,6 +541,12 @@ struct SharedContentMappingTests {
         #expect(SharedContentMapping.links(in: rendered) == [URL(string: "https://example.org")!])
     }
 
+    @Test("A domain typed without a scheme is one shared link, at the address the message gives it")
+    func typedDomain() {
+        let rendered = MessageBodyRenderer.shared.render(body: "Docs at www.example.org", formattedBody: nil)
+        #expect(SharedContentMapping.links(in: rendered).map(\.absoluteString) == ["http://www.example.org"])
+    }
+
     @Test(
         "Saved filenames drop paths, traversal and control characters",
         arguments: [("..", "attachment"), ("/private/path/name\n.txt", "name.txt"), ("../report.txt", "report.txt")])

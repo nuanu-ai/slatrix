@@ -30,6 +30,12 @@ final class FakeHomeserver: @unchecked Sendable {
     var contents: [[String: Any]] {
         queue.sync { messages.reversed().compactMap { $0["content"] as? [String: Any] } }
     }
+    private let encrypted: Bool
+    /// What the server reads at a web address, as OpenGraph values.
+    private let pages: [String: [String: String]]
+    private var readPages: [String] = []
+    /// The addresses clients asked about.
+    var pagesRead: [String] { queue.sync { readPages } }
     private var fetchedEvents = 0
     /// How many single events clients asked for.
     var eventFetches: Int { queue.sync { fetchedEvents } }
@@ -51,8 +57,11 @@ final class FakeHomeserver: @unchecked Sendable {
     init(
         room: String, messages: [[String: Any]], dropFirstSendResponse: Bool = false, refusesDeletions: Bool = false,
         holdsDeletions: Bool = false, refusesEdits: Bool = false, rejectsTokenOnDeletions: Bool = false,
-        rejectsToken: Bool = false, highlightsRead: Bool? = nil, syncs: Bool = false
+        rejectsToken: Bool = false, highlightsRead: Bool? = nil, syncs: Bool = false, encrypted: Bool = false,
+        pages: [String: [String: String]] = [:]
     ) async throws {
+        self.encrypted = encrypted
+        self.pages = pages
         self.highlightsRead = highlightsRead
         self.syncs = syncs
         self.rejectsTokenOnDeletions = rejectsTokenOnDeletions
@@ -223,6 +232,16 @@ final class FakeHomeserver: @unchecked Sendable {
         if method == "GET", segments.count >= 5, segments[3] == "profile" {
             let nameless = segments[4] == "@nameless:localhost"
             return (200, nameless ? ["avatar_url": "mxc://localhost/photo"] : ["displayname": "Me"])
+        }
+        // GET /_matrix/client/v1/media/preview_url?url=…
+        if method == "GET", segments.last == "preview_url" {
+            let page = URLComponents(string: target)?.queryItems?.first { $0.name == "url" }?.value ?? ""
+            readPages.append(page)
+            if let found = pages[page] { return (200, found) }
+        }
+        // GET /_matrix/client/v3/rooms/{room}/state/m.room.encryption
+        if method == "GET", encrypted, segments.count >= 7, segments[4] == room, segments[6] == "m.room.encryption" {
+            return (200, ["algorithm": "m.megolm.v1.aes-sha2"])
         }
         // POST /_matrix/client/v3/rooms/{room}/join
         if method == "POST", segments.count == 6, segments[4] == room, segments[5] == "join" {

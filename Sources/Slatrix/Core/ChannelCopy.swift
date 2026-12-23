@@ -12,7 +12,7 @@ enum ChannelCopy {
 
     /// The copy's event content as JSON. Its m.mentions is empty, so whoever the reply mentions hears once, from the
     /// thread.
-    static func content(_ message: ComposerFormat.Message, replyTo eventID: String) throws -> String {
+    static func content(_ message: ComposerFormat.Message, card: LinkCard?, replyTo eventID: String) throws -> String {
         var content: [String: Any] = [
             "msgtype": "m.text", "body": message.body, "m.mentions": [String: Any](),
             "m.relates_to": ["m.in_reply_to": ["event_id": eventID]],
@@ -20,6 +20,15 @@ enum ChannelCopy {
         if let html = message.html {
             content["format"] = "org.matrix.custom.html"
             content["formatted_body"] = html
+        }
+        if let card {
+            // As the SDK writes `card.preview` in a message it sends itself.
+            content["com.beeper.linkpreviews"] = [
+                [
+                    "matched_url": card.link.absoluteString, "og:title": card.title, "og:description": card.detail,
+                    "og:image": card.image,
+                ].compactMapValues { $0 }
+            ]
         }
         return String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
     }

@@ -37,6 +37,22 @@ struct MessageRowTests {
         return TimelineRow(entry: entry, hovered: hovered, context: context)
     }
 
+    // capability: message.link-cards
+    @Test(
+        "In an encrypted conversation a card shows without its picture, whoever put one in", arguments: [false, true])
+    func cardPictureStaysOut(encrypted: Bool) throws {
+        let link = try #require(URL(string: "https://example.org/a"))
+        func height(image: String?) -> CGFloat {
+            let context = TimelineRowContext()
+            context.isEncrypted = encrypted
+            var message = message([])
+            message.linkCard = LinkCard(link: link, title: "A page", detail: nil, image: image)
+            return NSHostingView(rootView: row(message, context: context).frame(width: 600)).fittingSize.height
+        }
+        // A picture is taller than a title.
+        #expect((height(image: "mxc://example.org/pic") > height(image: nil)) == !encrypted)
+    }
+
     // capability: message.reactions.show
     @Test("Reactions that don't fit the column wrap onto more lines, and the row grows to hold them")
     func reactionsWrap() {
