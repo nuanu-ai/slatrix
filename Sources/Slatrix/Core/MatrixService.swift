@@ -2266,15 +2266,17 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
 
     private func loadInitialProfile() {
-        guard needsInitialProfileLoad, profileLoadTask == nil, let activeClient = client else { return }
+        guard needsInitialProfileLoad, profileLoadTask == nil, let activeClient = client, let id = user?.id
+        else { return }
         let generation = sessionGeneration
         let loadedProfileRevision = profileRevision
         let loadedAvatarRevision = avatarRevision
         profileLoadTask = Task { [weak self] in
             defer { if let self, self.sessionGeneration == generation { self.profileLoadTask = nil } }
             do {
-                let name = try await activeClient.displayName()
-                let avatar = try await activeClient.avatarUrl()
+                // The SDK's displayName() fails for a profile without a name.
+                let profile = try await activeClient.getProfile(userId: id)
+                let avatar = profile.avatarUrl
                 guard let self, self.sessionGeneration == generation, !Task.isCancelled else { return }
                 if let avatar {
                     // Warm the own avatar before publishing `user.avatarURL` so the sidebar footer Menu label draws
@@ -2285,9 +2287,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                     guard self.sessionGeneration == generation, !Task.isCancelled else { return }
                 }
                 self.needsInitialProfileLoad = false
-                // The SDK answers with the ID when the profile has no name.
-                if self.profileRevision == loadedProfileRevision, let id = self.user?.id {
-                    self.user?.name = DisplayNames.own(id, profile: name)
+                if self.profileRevision == loadedProfileRevision {
+                    self.user?.name = DisplayNames.own(id, profile: profile.displayName)
                 }
                 if self.avatarRevision == loadedAvatarRevision { self.user?.avatarURL = avatar }
             } catch {

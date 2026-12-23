@@ -213,8 +213,8 @@ final class FakeHomeserver: @unchecked Sendable {
         }
         // GET /_matrix/client/v3/profile/{user}[/{field}], which the app reads once signed in.
         if method == "GET", segments.count >= 5, segments[3] == "profile" {
-            guard segments[4] == "@nameless:localhost" else { return (200, ["displayname": "Me"]) }
-            return (200, segments.last == "displayname" ? [:] : ["avatar_url": "mxc://localhost/photo"])
+            let nameless = segments[4] == "@nameless:localhost"
+            return (200, nameless ? ["avatar_url": "mxc://localhost/photo"] : ["displayname": "Me"])
         }
         // POST /_matrix/client/v3/rooms/{room}/join
         if method == "POST", segments.count == 6, segments[4] == room, segments[5] == "join" {
