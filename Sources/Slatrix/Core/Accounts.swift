@@ -503,12 +503,13 @@ import Observation
             let matches = agents(named: name)
             guard matches.count == 1, let service = matches.first, access(for: service).enabled else {
                 let allowed = services.filter { access(for: $0).enabled }.compactMap(\.user?.id)
-                let reason =
-                    matches.count > 1 ? "Several accounts are called “\(name)”" : "“\(name)” has no agent access"
                 throw MatrixServiceError.request(
                     allowed.isEmpty
                         ? "No account has agent access. Turn it on in Slatrix, in Accounts & Agents."
-                        : "\(reason). Use \(list(allowed)).")
+                        : matches.count > 1
+                            ? "Several accounts are called “\(name)”. Use \(list(allowed))."
+                            : "“\(name)” has no agent access. Turn it on in Slatrix, in Accounts & Agents. "
+                                + "Accounts that have it: \(list(allowed)).")
             }
             return service
         }
@@ -525,10 +526,15 @@ import Observation
             guard let room = matches.first else {
                 guard !allowed.isEmpty else { throw noChannels }
                 throw MatrixServiceError.request(
-                    "This account has no channel “\(target)”. It has \(list(allowed.map(\.name))).")
+                    "This account has no channel “\(target)”. It has \(list(allowed.map(\.name))). "
+                        + "Others can be opened to it in Slatrix, in Accounts & Agents.")
             }
             if write && access.permission(for: room) != .write {
-                throw MatrixServiceError.request("This account can only read this channel.")
+                throw MatrixServiceError.request(
+                    access.permissions[room.id] == .write
+                        ? "This account can only read this channel. Its admins decide who posts there."
+                        : "This account can only read this channel. "
+                            + "To change that, choose Read & send for it in Slatrix, in Accounts & Agents.")
             }
             return room
         }
@@ -636,7 +642,9 @@ import Observation
                 ? service.rooms.filter { access.permission(for: $0) != .off }
                 : try targets.map { try destination(service, $0, write: false) }
             guard !channels.isEmpty else { throw noChannels }
-            let rooms = try channels.map { try service.agentRoom($0.id) }
+            // One channel by its name and its ID is still one.
+            var named = Set<String>()
+            let rooms = try channels.filter { named.insert($0.id).inserted }.map { try service.agentRoom($0.id) }
             var root: String?
             if let thread { root = try await AgentRoom.threadRoot(thread, in: rooms[0]) }
             // Hearing a message in one wait doesn't hide it from another that listens for something else.
@@ -647,21 +655,21 @@ import Observation
             let activity = ProcessInfo.processInfo.beginActivity(
                 options: .userInitiatedAllowingIdleSystemSleep, reason: "An agent waits for messages")
             defer { ProcessInfo.processInfo.endActivity(activity) }
-            guard
-                let news = try await AgentRoom.wait(
-                    in: rooms, root: root, after: after, mentionsOnly: mentionsOnly, user: user, until: deadline,
-                    place: { try self.places(in: store)[key($0)] }, move: { try self.move(key($0), to: $1, in: store) })
-            else { return "[]" }
-            guard service.notificationSessionID == session,
-                let room = try? destination(service, news.roomID, write: false)
-            else { throw changed }
-            delivery.confirm = { try self.move(key(room.id), to: news.place, in: store) }
-            return try json(
-                news.messages.map { message in
+            let news = try await AgentRoom.wait(
+                in: rooms, root: root, after: after, mentionsOnly: mentionsOnly, user: user, until: deadline,
+                place: { try self.places(in: store)[key($0)] }, move: { try self.move(key($0), to: $1, in: store) })
+            let messages = try news.flatMap { part in
+                guard service.notificationSessionID == session,
+                    let room = try? destination(service, part.roomID, write: false)
+                else { throw changed }
+                return part.messages.map { message in
                     var message = message
                     (message.channel, message.channelName) = (room.id, room.name)
                     return message
-                })
+                }
+            }
+            delivery.confirm = { for part in news { try self.move(key(part.roomID), to: part.place, in: store) } }
+            return try json(messages)
         case .send(let name, let target, let thread, let notice, let body):
             let service = try account(name)
             let session = service.notificationSessionID

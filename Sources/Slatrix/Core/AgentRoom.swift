@@ -27,6 +27,9 @@ struct AgentMessage: Codable, Sendable {
         thread = message.threadRootID
     }
 
+    /// What it takes up in an answer of 500 KB, so that one holds up to 100 messages and never more than the socket takes.
+    var share: Int { max(5_000, (try? JSONEncoder().encode(self).count) ?? 0) }
+
     struct File: Codable, Equatable, Sendable {
         let name: String
         let type: String?
@@ -117,44 +120,47 @@ enum AgentRoom {
         in rooms: [Room], root: String?, after: String?, mentionsOnly: Bool, user: String,
         until deadline: ContinuousClock.Instant, place: @MainActor @Sendable (String) throws -> String?,
         move: @MainActor @Sendable (String, String) throws -> Void
-    ) async throws -> (roomID: String, messages: [AgentMessage], place: String)? {
+    ) async throws -> [(roomID: String, messages: [AgentMessage], place: String)] {
         func newest(in room: Room) async throws -> String? {
             try await load(room, root: nil, pageSize: 20) { !$0.isEmpty }.events.last?.id
         }
-        let (changes, changed) = AsyncStream.makeStream(of: Int.self)
+        // Changes that pile up during a look are one reason for the next.
+        let (changes, changed) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         var listening: [(timeline: Timeline, handle: TaskHandle)] = []
         defer { for (_, handle) in listening { handle.cancel() } }
-        for (index, room) in rooms.enumerated() {
+        // One channel's trouble hides nothing of the others: it is told once there is nothing else to tell.
+        var failed: (room: Room, error: Error)?
+        func listen(to room: Room) async throws {
             let timeline = try await open(room)
-            // What the timeline holds already comes as the first change.
-            let collector = TimelineCollector { _ in changed.yield(index) }
+            let collector = TimelineCollector { _ in changed.yield() }
             listening.append((timeline, await timeline.addListener(listener: collector)))
             // Each channel gets its place before any answers, so what comes to it meanwhile is news the next time.
-            guard after == nil, try await place(room.id()) == nil else { continue }
+            guard after == nil, try await place(room.id()) == nil else { return }
             var last = collector.events.last?.id
             if last == nil { last = try await newest(in: room) }
             if let last { try await move(room.id(), last) }
         }
-        // Only now, so that what is there already is looked at however long getting here took.
+        for room in rooms {
+            do { try await listen(to: room) } catch {
+                // With no place to go on from, what comes to it before the next wait would never be told.
+                guard try await place(room.id()) != nil else { throw error }
+                failed = failed ?? (room, error)
+            }
+        }
         let end = Task {
             try await Task.sleep(until: deadline)
             changed.finish()
         }
         defer { end.cancel() }
         var after = after
-        for await index in changes {
-            let room = rooms[index]
+        /// What is new in a channel, and the place after it.
+        func look(in room: Room) async throws -> (news: [AgentMessage], heard: String)? {
             var start = after
             if start == nil { start = try await place(room.id()) }
-            guard let start else { continue }
-            let events: ArraySlice<EventTimelineItem>
-            do { events = try await self.events(after: start, in: room) } catch let error as MatrixServiceError {
-                // Too much has come since the last wait, so the next one starts from now. A wrong ID changes nothing.
-                if after == nil, let last = try? await newest(in: room) { try await move(room.id(), last) }
-                throw error
-            }
+            guard let start else { return nil }
+            let events = try await self.events(after: start, in: room)
             after = nil
-            var (news, heard) = ([ChatMessage](), start)
+            var (news, heard) = ([AgentMessage](), start)
             for event in events {
                 if event.sender != user, let message = messages([event], in: room).first {
                     // A key often comes just after its message.
@@ -162,7 +168,7 @@ enum AgentRoom {
                     if message.isLocked, patience > 0, patience < 20 {
                         Task {
                             try? await Task.sleep(for: .seconds(patience))
-                            changed.yield(index)
+                            changed.yield()
                         }
                         break
                     }
@@ -170,17 +176,49 @@ enum AgentRoom {
                     // The timeline doesn't tell the thread of a message it can't read, but the event itself does.
                     if !isNews, message.isLocked { isNews = (try? await threadRoot(event.id, in: room)) == root }
                     if isNews, mentionsOnly { isNews = await isAddressed(event, to: user, in: room) }
-                    if isNews { news.append(message) }
+                    if isNews { news.append(AgentMessage(message)) }
                 }
                 heard = event.id
                 if news.count == 100 { break }
             }
             // The place before the news stands until they are delivered.
             try await move(room.id(), news.isEmpty ? heard : start)
-            if !news.isEmpty { return (room.id(), news.map(AgentMessage.init), heard) }
+            return news.isEmpty ? nil : (news, heard)
         }
+        var next = changes.makeAsyncIterator()
+        // What is there already is looked at however long getting here took.
+        repeat {
+            var found: [(roomID: String, news: [AgentMessage], shares: [Int], heard: String)] = []
+            for room in rooms {
+                do {
+                    if let (news, heard) = try await look(in: room) {
+                        found.append((room.id(), news, news.map(\.share), heard))
+                    }
+                } catch { failed = failed ?? (room, error) }
+            }
+            try Task.checkCancellation()
+            // The quietest channels come first, so a busy one can't crowd them out of what one answer holds.
+            var left = 500_000
+            let answer = found.sorted { $0.shares.reduce(0, +) < $1.shares.reduce(0, +) }.compactMap { part in
+                let fits = zip(part.news, part.shares).prefix { _, share in
+                    defer { left -= share }
+                    return left > 0
+                }.map(\.0)
+                return fits.last.map { last in
+                    (part.roomID, fits, fits.count == part.news.count ? part.heard : last.id)
+                }
+            }
+            if !answer.isEmpty { return answer }
+            if let failed {
+                // Too much has come since the last wait, so the next one starts from now. A wrong ID changes nothing.
+                if after == nil, failed.error is MatrixServiceError, let last = try? await newest(in: failed.room) {
+                    try await move(failed.room.id(), last)
+                }
+                throw failed.error
+            }
+        } while await next.next() != nil
         try Task.checkCancellation()
-        return nil
+        return []
     }
 
     /// Whether a message mentions the account, quotes it or continues a thread it wrote in, as Slack notifies people.
