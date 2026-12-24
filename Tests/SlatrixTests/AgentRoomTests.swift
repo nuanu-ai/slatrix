@@ -302,7 +302,7 @@ struct AgentRoomTests {
         let news = try await AgentRoom.wait(
             in: [room], root: thread, after: after, mentionsOnly: mentionsOnly, user: user, until: .now + time,
             place: { _ in places.all.last }, move: { places.append($1) })
-        return (news?.messages.map(\.body) ?? [], news?.place)
+        return (news.flatMap(\.messages).map(\.body), news.first?.place)
     }
 
     // capability: agents.wait

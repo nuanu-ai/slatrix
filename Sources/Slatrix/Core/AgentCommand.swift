@@ -23,7 +23,7 @@ enum AgentCommand: Equatable {
         \(command) identities
         \(command) rooms --as NAME
         \(command) read --as NAME CHANNEL [--thread ID] [--after ID] [--limit 1…100]
-        \(command) wait --as NAME [CHANNEL…] [--thread ID] [--after ID] [--mentions] [--timeout 1…3600]
+        \(command) wait --as NAME [CHANNEL…] [--thread ID] [--after ID] [--mentions] [--timeout 0…3600]
         \(command) send --as NAME CHANNEL [--thread ID] [--notice] TEXT
         \(command) upload --as NAME CHANNEL FILE [--thread ID] [--caption TEXT]
         \(command) download --as NAME CHANNEL ID NEWFILE
@@ -35,10 +35,10 @@ enum AgentCommand: Equatable {
         shell takes the $ of a message’s id for its own.
         read prints the last 20 messages, oldest first, or with --after the ones that came after that message.
         wait prints new messages from others as soon as there are any, or [] after the timeout, 300 seconds by default.
-        The first starts from now, and each one goes on from where the last stopped. With --after it starts from that
-        message: to get the answers to yours, pass the eventID send printed.
-        Without CHANNEL it listens to all of yours. --mentions is for messages that mention you, quote you or
-        continue a thread you wrote in.
+        --timeout 0 only looks. Name one CHANNEL or several, or none to listen to all of yours: one answer has what is
+        new in all of them, up to 100 messages. The first wait starts from now, and each one goes on from where the last
+        stopped. With --after it starts from that message: to get the answers to yours, pass the eventID send printed.
+        --mentions is for messages that mention you, quote you or continue a thread you wrote in.
         TEXT is one argument of Markdown, or - to read it from standard input. To mention someone, write @user:server or
         [Name](https://matrix.to/#/@user:server), with the id members shows. --notice is for a status that notifies nobody.
         To reply in a thread, pass --thread with the message’s thread, or with the message’s id if it has no thread.
@@ -171,7 +171,7 @@ enum AgentCommand: Equatable {
             var rest = Array(args[(3 + channels.count)...])
             let mentionsOnly = rest.firstIndex(of: "--mentions").map { rest.remove(at: $0) } != nil
             guard let options = Self.options(rest[...], taking: ["--thread", "--after", "--timeout"]),
-                let seconds = Int(options["--timeout"] ?? "300"), (1...3600).contains(seconds),
+                let seconds = Int(options["--timeout"] ?? "300"), (0...3600).contains(seconds),
                 // A message is in one channel.
                 channels.count == 1 || options["--thread"] == nil && options["--after"] == nil
             else { throw invalid }

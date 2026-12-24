@@ -262,11 +262,11 @@ struct AccountTests {
 
     /// Runs a wait as its client does, hearing the answer unless it is gone by then.
     private func hear(
-        _ accounts: Accounts, _ args: [String], isGone: Bool = false
+        _ accounts: Accounts, _ args: [String], timeout: String = "60", isGone: Bool = false
     ) async throws -> [AgentMessage] {
         let delivery = AgentDelivery()
         let reply = try await accounts.execute(
-            ["wait", "--as", "bot"] + args + ["--timeout", "60"], delivery: delivery)
+            ["wait", "--as", "bot"] + args + ["--timeout", timeout], delivery: delivery)
         if !isGone { try delivery.confirm?() }
         return try JSONDecoder().decode([AgentMessage].self, from: Data(reply.utf8))
     }
@@ -320,6 +320,68 @@ struct AccountTests {
         // Starting over would skip what came meanwhile without a word.
         try Data("{".utf8).write(to: scratch.path("data/Sessions/\(store)/agent-places.json"))
         await #expect(throws: (any Error).self) { try await hear(restarted(), ["dev"]) }
+    }
+
+    // capability: agents.wait
+    @Test("One look brings what is new in every channel, and neither a broken nor a busy one hides the others")
+    func lookEverywhere() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let old = { (id: String) in FakeOpenRoom(id, cached: [FakeTimelineItem(textEvent("$old", body: "old"))]) }
+        let (dev, ops) = (old("!dev:example.org"), old("!ops:example.org"))
+        let access = AgentAccess(enabled: true, permissions: [dev.id(): .read, ops.id(): .read])
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: FakeClient(rooms: [dev, ops]), in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: dev.id(), name: "dev"), ChatRoom(id: ops.id(), name: "ops")]
+
+        // What comes to a channel that has no place to go on from would never be told, so its failure is, at once.
+        #expect(try await hear(accounts, ["dev"], timeout: "0").isEmpty)
+        dev.say("zero")
+        ops.buildError = URLError(.notConnectedToInternet)
+        await #expect(throws: (any Error).self) { try await hear(accounts, [], timeout: "0") }
+        ops.buildError = nil
+        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == ["zero"])
+
+        // All of it comes again if the command was gone.
+        dev.say("three")
+        ops.say("four")
+        #expect(try await hear(accounts, [], timeout: "0", isGone: true).map(\.body) == ["three", "four"])
+        let both = try await hear(accounts, [], timeout: "0")
+        #expect(both.map(\.body) == ["three", "four"] && both.map(\.channelName) == ["dev", "ops"])
+        #expect(try await hear(accounts, [], timeout: "0").isEmpty)
+
+        ops.say("once")
+        #expect(try await hear(accounts, ["ops", ops.id()], timeout: "0").map(\.body) == ["once"])
+
+        // A channel that can't tell what is new hides nothing of the others, and says so once they are quiet.
+        dev.cached = [FakeTimelineItem(textEvent("$far", body: "far"))]
+        ops.say("five")
+        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == ["five"])
+        await #expect(throws: (any Error).self) { try await hear(accounts, [], timeout: "0") }
+        #expect(try await hear(accounts, [], timeout: "0").isEmpty)
+
+        // The same goes for a channel that doesn't open any more.
+        ops.buildError = URLError(.notConnectedToInternet)
+        dev.say("six")
+        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == ["six"])
+        await #expect(throws: (any Error).self) { try await hear(accounts, [], timeout: "0") }
+        ops.buildError = nil
+
+        // A long absence comes in parts, and a busy channel leaves room for a quiet one.
+        for number in 0..<120 { dev.say("d\(number)") }
+        ops.say("quiet")
+        let part = try await hear(accounts, [], timeout: "0").map(\.body)
+        #expect(part.count == 100 && part.contains("quiet"))
+        let rest = try await hear(accounts, [], timeout: "0").map(\.body)
+        #expect((part + rest).filter { $0 != "quiet" } == (0..<120).map { "d\($0)" })
+
+        // Long messages make an answer shorter, or it would be more than the app can send.
+        let long = String(repeating: "\\", count: 245_000)
+        let lines = (0..<4).map { "line \($0)" }
+        for body in [long, "short"] { dev.say(body) }
+        for body in lines { ops.say(body) }
+        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == lines + [long])
+        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == ["short"])
     }
 
     // capability: agents.wait
