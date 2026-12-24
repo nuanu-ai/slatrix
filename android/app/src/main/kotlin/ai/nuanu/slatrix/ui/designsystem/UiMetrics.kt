@@ -165,6 +165,9 @@ object UiMetrics {
     const val HeadingGapBelow = 0.2f
     const val BlockGap = 0.4f
     const val ItemGap = 0.15f
+    /** What any phone's bubble has for a line of text, and a letter's width to its size: words that must share a line fit in it. */
+    val NarrowLine = 192.dp
+    const val LetterWidth = 0.6f
     /** Emoji alone in a message: 32 sp against its text's 16. */
     const val LargeEmojiScale = 2f
     const val TableTextScale = 0.875f

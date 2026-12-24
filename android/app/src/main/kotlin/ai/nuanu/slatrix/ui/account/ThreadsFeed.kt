@@ -6,6 +6,7 @@ import ai.nuanu.slatrix.core.ThreadFeedState
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.message
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
+import ai.nuanu.slatrix.ui.designsystem.time
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -104,7 +105,7 @@ private fun ThreadMessage(message: ThreadFeedMessage, avatar: Dp, lines: Int) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall)) {
                 Text(message.senderName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(latestTime(message.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
+                Text(latestTime(message.timestamp), style = MaterialTheme.typography.time, color = colors.textSecondary, maxLines = 1)
             }
             Text(message.body, style = MaterialTheme.typography.message, color = colors.textBody, maxLines = lines,
                 overflow = TextOverflow.Ellipsis)

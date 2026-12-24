@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix.ui.account
 
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 import androidx.compose.ui.text.TextLayoutResult
@@ -14,6 +15,7 @@ import ai.nuanu.slatrix.core.MessageBodyRenderer
 import ai.nuanu.slatrix.core.MessageKind
 import ai.nuanu.slatrix.core.MessageRun
 import ai.nuanu.slatrix.core.MessageTextStyle
+import ai.nuanu.slatrix.core.withTiedWords
 import ai.nuanu.slatrix.ui.designsystem.AppColors
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
@@ -45,11 +47,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -65,6 +71,7 @@ import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
@@ -88,6 +95,28 @@ private sealed interface Piece {
     }
     data class Item(val depth: Int, val marker: String, override val lines: List<Line>, override val paragraph: Boolean = false) : Piece
 }
+
+/** What each run shows, with the words that share a line tied across runs of different styles; code keeps its text. */
+private fun Line.tied(longest: Int): List<String> {
+    if (block?.code == true) return runs.map { it.text }
+    var end = 0
+    val tied = runs.joinToString("") { it.unbroken() }.withTiedWords(longest)
+    return runs.map { run ->
+        val start = end
+        end += run.text.length
+        if (MessageTextStyle.Code in run.styles) run.text else tied.substring(start, end)
+    }
+}
+
+private fun headingScale(level: Int?) = when (level) {
+    1 -> UiMetrics.Heading1Scale
+    2 -> UiMetrics.Heading2Scale
+    else -> 1f
+}
+
+/** A mention keeps to one line, name and all, unless it is long. */
+private fun MessageRun.unbroken() =
+    if (mention != null && text.length <= MentionUnbroken) text.replace(' ', '\u00A0').replace('-', '\u2011') else text
 
 /** The room between two neighbours in a message, in multiples of its text size. A quote, code block or table is null. */
 private fun room(above: Piece?, below: Piece?): Float = when {
@@ -194,6 +223,7 @@ private fun buildStyledText(
     edited: Boolean,
     editedFontSize: TextUnit,
     me: String?,
+    longest: Int,
     onMention: ((String) -> Unit)?,
 ): StyledMessageText {
     val pills = mutableListOf<TextPill>()
@@ -209,8 +239,7 @@ private fun buildStyledText(
         )
         val size = when {
             code -> codeSize
-            heading == 1 -> baseSize * UiMetrics.Heading1Scale
-            heading == 2 -> baseSize * UiMetrics.Heading2Scale
+            heading in 1..2 -> baseSize * headingScale(heading)
             else -> TextUnit.Unspecified
         }
         return SpanStyle(
@@ -231,6 +260,7 @@ private fun buildStyledText(
     fun AnnotatedString.Builder.appendLines() {
         lines.forEachIndexed { lineIndex, line ->
             if (lineIndex > 0) append('\n')
+            val tied = line.tied(longest)
             var runIndex = 0
             var previousWasPill = false
             while (runIndex < line.runs.size) {
@@ -239,8 +269,9 @@ private fun buildStyledText(
                 if (identity == null) {
                     val style = spanStyleFor(first, yours = false)
                     val link = first.link
-                    if (link != null) withLink(LinkAnnotation.Url(link, TextLinkStyles(style))) { append(first.text) }
-                    else withStyle(style) { append(first.text) }
+                    val shown = tied[runIndex]
+                    if (link != null) withLink(LinkAnnotation.Url(link, TextLinkStyles(style))) { append(shown) }
+                    else withStyle(style) { append(shown) }
                     previousWasPill = false
                     runIndex++
                     continue
@@ -491,11 +522,30 @@ internal fun Modifier.endsLastLine(text: () -> TextLayoutResult?) = layout { mea
     layout(placeable.width, placeable.height, mapOf(LastLineEnd to end)) { placeable.place(0, 0) }
 }
 
+/**
+ * As wide as the laid out [text]'s widest line, where text that wraps would take all the width it is given. A wrapped
+ * link answers a tap to the end of that width, so it is cut off where the bubble ends.
+ */
+private fun Modifier.hugsLines(text: () -> TextLayoutResult?) = clip(WithinBubble).layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val lines = text()?.takeIf { it.lineCount > 1 } ?: return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    val left = (0 until lines.lineCount).minOf(lines::getLineLeft).toInt().coerceAtLeast(0)
+    val right = ceil((0 until lines.lineCount).maxOf(lines::getLineRight)).toInt().coerceAtMost(placeable.width)
+    layout(right - left, placeable.height) { placeable.place(-left, 0) }
+}
+
 /** Starts [indent] in, or halfway if that is less, so a deep list's text always has room. */
 private fun Modifier.indented(indent: Dp) = layout { measurable, constraints ->
     val start = minOf(indent.roundToPx(), constraints.maxWidth / 2)
     val placeable = measurable.measure(constraints.offset(horizontal = -start))
     layout(placeable.width + start, placeable.height) { placeable.placeRelative(start, 0) }
+}
+
+/** A line of text and the bubble's padding beside it, for letters and pills that reach past their line. */
+private object WithinBubble : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density) = with(density) {
+        Outline.Rectangle(Rect(0f, 0f, size.width, size.height).inflate(UiMetrics.GapSmall.toPx()))
+    }
 }
 
 private fun Modifier.upToHalf() = layout { measurable, constraints ->
@@ -508,8 +558,8 @@ private fun MessagePieces(pieces: List<Piece>, colors: AppColors, color: Color, 
     emote: Boolean, edited: Boolean, onMention: ((String) -> Unit)?, endsMessage: Boolean, modifier: Modifier) {
     val caption = MaterialTheme.typography.bodySmall
     val codeSize = style.fontSize * UiMetrics.CodeTextScale
-    // Kept without state: read only while laying out, just after the text it holds was measured.
-    val laidOut = remember { arrayOfNulls<TextLayoutResult>(1) }
+    // Kept without state: read only while laying out, just after the text they hold was measured.
+    val laidOut = remember(pieces) { arrayOfNulls<TextLayoutResult>(pieces.size) }
     // A list's marker fills its indent, as wide as its longest number needs, so every item's lines start under one another;
     // a number past a few digits takes the room from its own item.
     val indents = remember(pieces) {
@@ -523,15 +573,18 @@ private fun MessagePieces(pieces: List<Piece>, colors: AppColors, color: Color, 
         pieces.forEachIndexed { index, piece ->
             val last = index == pieces.lastIndex
             val top = if (index == 0) Modifier else Modifier.padding(top = em * room(pieces[index - 1], piece))
-            val ends = if (last && endsMessage) Modifier.endsLastLine { laidOut[0] } else Modifier
-            val styled = remember(piece.lines, colors, style.fontSize, codeSize, emote, edited, last, caption.fontSize, me, onMention) {
-                buildStyledText(piece.lines, colors, style.fontSize, codeSize, emote, edited && last, caption.fontSize, me, onMention)
+            val ends = if (last && endsMessage) Modifier.endsLastLine { laidOut[index] } else Modifier
+            val indent = em * indents.take((piece as? Piece.Item)?.depth ?: 0).sum()
+            val letter = em * headingScale(piece.lines.first().block?.heading) * UiMetrics.LetterWidth
+            val longest = ((UiMetrics.NarrowLine - indent) / letter).toInt()
+            val styled = remember(piece.lines, colors, style.fontSize, codeSize, emote, edited, last, caption.fontSize, me, longest, onMention) {
+                buildStyledText(piece.lines, colors, style.fontSize, codeSize, emote, edited && last, caption.fontSize, me, longest, onMention)
             }
             when (piece) {
-                is Piece.Text -> PillText(styled, top.then(ends), style, color) { if (last) laidOut[0] = it }
+                is Piece.Text -> PillText(styled, top.hugsLines { laidOut[index] }.then(ends), style, color) { laidOut[index] = it }
                 is Piece.Item -> Row(top.indented(em * indents.take(piece.depth - 1).sum())) {
                     Text(piece.marker, Modifier.upToHalf().widthIn(min = em * indents[piece.depth - 1]), style = style, color = color)
-                    PillText(styled, ends, style, color) { if (last) laidOut[0] = it }
+                    PillText(styled, Modifier.hugsLines { laidOut[index] }.then(ends), style, color) { laidOut[index] = it }
                 }
             }
         }
@@ -544,7 +597,7 @@ internal fun styledCell(runs: List<MessageRun>, style: TextStyle, me: String?, o
     val colors = SlatrixTheme.colors
     return remember(runs, colors, style.fontSize, me, onMention) {
         buildStyledText(lines(runs), colors, style.fontSize, style.fontSize * UiMetrics.CodeTextScale, emote = false, edited = false,
-            style.fontSize, me, onMention)
+            style.fontSize, me, longest = 0, onMention)
     }
 }
 

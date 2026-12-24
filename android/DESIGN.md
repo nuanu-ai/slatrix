@@ -17,7 +17,7 @@ colors:
   light-bubble-in: "#ffffff"
   light-bubble-edge: "#000000/0"
   light-glass: "#ffffff/0.6"
-  light-glass-header: "#ffffff/0.72"
+  light-glass-header: "#ffffff/0.92"
   dark-canvas: "#0f1012"
   dark-raised: "#1c1d21"
   dark-sunken: "#0a0b0d"
@@ -33,7 +33,7 @@ colors:
   dark-bubble-in: "#2a2c33"
   dark-bubble-edge: "#000000/0"
   dark-glass: "#28292e/0.55"
-  dark-glass-header: "#16171a/0.62"
+  dark-glass-header: "#16171a/0.92"
   accent-fill: "#1a64d6"
   on-accent: "#ffffff"
   mention-you-light-text: "#8a5a00"
@@ -86,15 +86,17 @@ Shared file colors (`design/tokens.json`) tint attachment badges calmly. On neut
 
 `SlatrixType.kt` bundles Roboto as a single variable font covering Normal, Medium, SemiBold, Bold, and Black weights with italics so metrics stay consistent across OEMs. The theme maps Roboto across the full Material 3 type scale with `0.sp` tracking so small captions and timestamps stay tight on narrow phones.
 
-Every size uses `sp` and scales with the Android system font size. Message bodies use `MaterialTheme.typography.message`, which applies `LocalMessageScale` on top of the system font scale with tighter `22.sp` base leading so multi-line bubbles read as cohesive blocks. Across every theme in normal contrast, `textBody` sits softly below `textPrimary` so headings and sender names separate optically from running prose while Increase Contrast lifts both to pure black or white. Inline code pills sit at `0.89x` (`CodeTextScale`) with a hairline inset edge (`inlineCodeEdge`), blockquotes pair a `2.5dp` bar (`QuoteBar`) with calmer `quoteText`, and top-level fenced code blocks render as structured `CodeBlockCard` cards (`shapes.medium`) with a language header, linear-time syntax tinting (`syntaxKeyword`, `syntaxType`, `syntaxString`, `syntaxNumber`, `syntaxComment` on neutral bubbles; monochrome contrast on outgoing accent bubbles), and a width-stable Copy button.
+Every size uses `sp` and scales with the Android system font size. Message bodies use `MaterialTheme.typography.message`, which applies `LocalMessageScale` on top of the system font scale with `21.sp` base leading so multi-line bubbles read as cohesive blocks. Across every theme in normal contrast, `textBody` sits softly below `textPrimary` so headings and sender names separate optically from running prose while Increase Contrast lifts both to pure black or white. Inline code pills sit at `0.89x` (`CodeTextScale`) with a hairline inset edge (`inlineCodeEdge`), blockquotes pair a `2.5dp` bar (`QuoteBar`) with calmer `quoteText`, and top-level fenced code blocks render as structured `CodeBlockCard` cards (`shapes.medium`) with a language header, linear-time syntax tinting (`syntaxKeyword`, `syntaxType`, `syntaxString`, `syntaxNumber`, `syntaxComment` on neutral bubbles; monochrome contrast on outgoing accent bubbles), and a width-stable Copy button.
 
-Screen titles use `titleLarge` or `titleMedium`, section labels use `ListHeading` (`titleSmall` in `textSecondary`), primary row titles use `bodyLarge` (bold for unread rows, medium for filenames and secondary cards), supporting previews use `bodyMedium`, and timestamps use `labelSmall` in `textSecondary`. Tab labels use `Typography.tabFit` auto-sizing so large system fonts shrink gracefully instead of clipping.
+A line of a message breaks where the sense allows (`LineBreaks.kt`, cases in `../spec/line-breaks.json`): a Russian word of one or two letters stays with the next word, and a dash with the one before it.
+
+Screen titles use `titleLarge` or `titleMedium`, section labels use `ListHeading` (`titleSmall` in `textSecondary`), primary row titles use `bodyLarge` (bold for unread rows, medium for filenames and secondary cards), supporting previews use `bodyMedium`, and timestamps use `Typography.time` (`labelSmall` in regular weight) in `textSecondary`. Tab labels use `Typography.tabFit` auto-sizing so large system fonts shrink gracefully instead of clipping.
 
 ## Shapes, Avatars, and Layout Rhythm
 
 Corner radii come from `MaterialTheme.shapes` and `DesignTokens.radii`: `extraSmall` (4dp), `small` (8dp), `medium` (12dp), `large` (16dp), `bubble` (20dp), and `extraLarge` (28dp).
 
-People avatars are always circles (`CircleShape`), including uploaded profile photo previews and message facepiles. Each initials avatar shades from its shared avatar color down to 16% darker at the bottom (`AvatarStyle.fill`) with auto-sized bold initials, and swaps in the loaded Matrix picture inside the same fixed box so rows never shift. Workspace icons remain rounded squares so workspaces read apart from people.
+People avatars are always circles (`CircleShape`), including uploaded profile photo previews and message facepiles. Initials sit on a light tint of the person's shared avatar color, or a deep one in dark mode (`AppColors.avatarFill`), in semibold letters of the same hue (`avatarInk`) that shrink to fit, and swaps in the loaded Matrix picture inside the same fixed box so rows never shift. Workspace icons remain rounded squares so workspaces read apart from people.
 
 Chat bubbles use `bubbleShape(own, grouped, last)`: `20dp` outer corners, `8dp` where adjacent bubbles from the same sender meet, and a `4dp` tail on the last bubble of a run. Vertical spacing between bubbles follows three explicit steps in `UiMetrics`:
 - `BubbleGroupedGap` (`3dp`) between grouped text bubbles from the same sender.
@@ -105,7 +107,7 @@ Outgoing bubbles leave a `12%` far-side gutter (`BubbleGutter`), and incoming bu
 
 One layout places what a bubble holds, `BubbleParts` in `MessageRow.kt`:
 - The time stays in the bottom corner of the message, on the baseline of its last line. When it doesn't fit there the bubble grows, and only at its widest does the time take a line of its own. After a quote or a code block it always does. On a picture it lies on the picture, or beside or under one too small to hold it.
-- The bubble is as wide as its widest part. A quote, a file and the replies bar never stretch it; the bar runs its full width, under the time.
+- The bubble is as wide as its widest part, and wrapped text is as wide as its longest line. A quote, a file and the replies bar never stretch it; the bar runs its full width, under the time.
 - Reactions lie outside, over the bubble's bottom edge by `4dp`, so adding one moves nothing inside.
 - Nothing that comes later changes a bubble's size or moves its text, except an edit and the replies bar. Your time keeps room for the ticks and for "Not sent", and audio for its longest time and an error. A quote still loading takes two thirds of the widest text and keeps that.
 - A chip's touch target grows down and sideways, never into the bubble.
@@ -117,7 +119,7 @@ Consistent rhythm across screens comes from `UiMetrics`:
 - Bottom sheets clip their top corners to `SlatrixTheme.topPanelShape` (`28dp` top, `0dp` bottom) over `colors.overlay`, open with a `32x4dp` grab handle, and render actions through the shared `MenuItem` row.
 - Dividers (`1dp` in `colors.border`) sit only between items, never trailing after the last row.
 
-On compact screens (below 600dp), Home, DMs, Activity, and You sit in a floating frosted glass capsule (`TabBar = 64dp`, `TabInset = 4dp`, `GlassBlur = 24dp`, `GlassLift = 12dp`) above a swipeable `HorizontalPager`. At 600dp and above, navigation moves to a vertical rail. Inside conversations, headers (`HeaderRow = 64dp`) and the composer sit on full-width `glassBar` surfaces blurring the wallpapered `glassSource` timeline scrolling behind them.
+On compact screens (below 600dp), Home, DMs, Activity, and You sit in a floating frosted glass capsule (`TabBar = 64dp`, `TabInset = 4dp`, `GlassBlur = 14dp`, `GlassLift = 12dp`) above a swipeable `HorizontalPager`. At 600dp and above, navigation moves to a vertical rail. Inside conversations, headers (`HeaderRow = 64dp`) and the composer sit on full-width `glassBar` surfaces blurring the wallpapered `glassSource` timeline scrolling behind them.
 
 ## Motion System
 

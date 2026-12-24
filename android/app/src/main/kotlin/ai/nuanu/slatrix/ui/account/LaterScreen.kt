@@ -14,6 +14,7 @@ import ai.nuanu.slatrix.ui.designsystem.SlackIcons
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
 import ai.nuanu.slatrix.ui.designsystem.isMotionReduced
+import ai.nuanu.slatrix.ui.designsystem.time
 import android.text.format.DateUtils
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -398,7 +399,7 @@ private fun SavedCard(saved: SavedMessage, room: RoomSummary?, previews: Mutable
                     Text(shown?.senderName ?: "", style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (shown != null) Text(laterTimestamp(shown.timestamp, now),
-                        style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        style = MaterialTheme.typography.time, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall), verticalAlignment = Alignment.CenterVertically) {
@@ -407,7 +408,7 @@ private fun SavedCard(saved: SavedMessage, room: RoomSummary?, previews: Mutable
                     Text(shown?.senderName ?: "", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (shown != null) Text(laterTimestamp(shown.timestamp, now),
-                        style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, softWrap = false)
+                        style = MaterialTheme.typography.time, color = colors.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
             Text(when {

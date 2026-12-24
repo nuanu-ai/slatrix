@@ -46,6 +46,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.percentOffset
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
 import org.junit.Assert.assertEquals
@@ -150,6 +153,20 @@ class MessageRowTouchTest {
             opened.clear()
             felt.clear()
         }
+    }
+
+    @Test fun aTapBesideABubbleOpensNoLinkFromIt() {
+        message = message.copy(body = "", formattedBody = "<a href=\"https://example.org/report\">" + "Documentation ".repeat(5).trim() + "</a>")
+        show()
+        val layouts = mutableListOf<TextLayoutResult>()
+        text("Documentation").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+        val lines = layouts.single()
+        assertTrue("It wraps", lines.lineCount > 1)
+        val y = lines.getLineBottom(0) / 2
+        text("Documentation").performTouchInput { click(Offset(lines.getLineRight(0) + 24.dp.toPx(), y)) }
+        compose.runOnIdle { assertEquals("Past the bubble", emptyList<String>(), opened) }
+        text("Documentation").performTouchInput { click(Offset(lines.getLineRight(0) - 24.dp.toPx(), y)) }
+        compose.runOnIdle { assertEquals("On the link", listOf("https://example.org/report"), opened) }
     }
 
     @Test fun aLongPressOnAnAttachmentOpensTheMenuOnce() {

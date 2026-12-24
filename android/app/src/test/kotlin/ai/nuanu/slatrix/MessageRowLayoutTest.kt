@@ -80,7 +80,9 @@ class MessageRowLayoutTest {
         val clock: Locale = Locale.US, val who: String = "named", val quote: String = "none", val replies: Int = 0, val marked: Boolean = false,
         val state: MessageSendState = MessageSendState.Sent, val seen: Boolean = false, val reactions: Int = 0,
         /** The quote that took the place of one still loading, or one that seemed gone. */
-        val arrived: String? = null)
+        val arrived: String? = null,
+        /** The message text size chosen in the app. */
+        val text: Float = 1f)
 
     private val source = TestMediaSource("mxc://example.org/file")
     /** 9:01 where the phone is: the shortest time there is in some languages. */
@@ -108,11 +110,16 @@ class MessageRowLayoutTest {
         "long words" to "Высокопревосходительствующий электрофотополупроводниковый прибор",
         "url" to "https://example.org/rollouts/2026/very-long-path-that-wraps-over-several-lines",
         "arabic" to "سأرسل التقرير قبل نهاية اليوم إن شاء الله، شكرا لكم", "hebrew" to "בסדר גמור, נדבר מחר",
+        "prepositions" to "Отчёт готов — посмотрите в канале и до обеда напишите на почту, если что не так",
+        "long word after a preposition" to "Отдали на проектирование",
         "two lines" to "First line\nand more", "tall photo with a caption" to "The view from the window", "short file with a caption" to "Notes",
     )
     private val html = mapOf(
         "code" to "Run <pre><code class=\"language-sh\">./deploy --all --wait\n</code></pre>",
         "quote last" to "Yes<blockquote>Shall we ship?</blockquote>",
+        "bold after a preposition" to "Отчёт готов <b>—</b> посмотрите в <b>канале</b> и до <i>обеда</i> напишите на <a href=\"https://example.org\">почту</a>, если что не так",
+        "long word in a heading" to "<h1>ОТДАЛИ НА ОБСУЖДЕНИЕ</h1>",
+        "deep list" to "<ul><li>one<ul><li>two<ul><li>Отдали на выходных</li></ul></li></ul></li></ul>",
         "list" to "<p>The plan:</p><ul><li>check staging</li><li>turn on the flag for one percent</li></ul>",
     )
     private val contents = (texts.keys + html.keys + attachments.keys + listOf("edited", "edited code", "deleted", "encrypted")).toList()
@@ -149,7 +156,7 @@ class MessageRowLayoutTest {
         val shown = case
         CompositionLocalProvider(LocalDensity provides Density(2f, shown.scale),
             LocalLayoutDirection provides if (shown.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
-            SlatrixTheme(dark = false) {
+            SlatrixTheme(messageScale = shown.text, dark = false) {
                 videos = rememberVideoPlayback { media }
                 // The states and reactions of one message change in place, as they do in a conversation.
                 key(shown.copy(state = MessageSendState.Sent, seen = false, reactions = 0, arrived = null)) {
@@ -241,7 +248,10 @@ class MessageRowLayoutTest {
         if (mark != null) seen.texts.flatMap { it.lines }.filter { it.overlaps(mark) }.forEach { add("a text $it lies on the play mark") }
         val row = Rect(seen.row.bounds.left, 0f, seen.row.bounds.right, Float.MAX_VALUE)
         if (!row.holds(seen.bubble)) add("the bubble ${seen.bubble} leaves the screen $row")
-        seen.inside.forEach { if (!seen.bubble.holds(it.bounds)) add("“${it.text}” ${it.bounds} leaves the bubble ${seen.bubble}") }
+        // Wrapped text holds its lines; the empty rest of the width it was given may lie outside the bubble that hugs them.
+        val links = seen.inside.filter { it.node.parent?.config?.contains(SemanticsActions.GetTextLayoutResult) == true }
+        for (part in seen.inside - links.toSet()) for (area in if (part.lines.size > 1) part.lines else listOf(part.bounds))
+            if (!seen.bubble.holds(area)) add("“${part.text}” $area leaves the bubble ${seen.bubble}")
         seen.chips.forEach { if (!row.holds(it.bounds)) add("a chip ${it.bounds} leaves the screen") }
         val bar = seen.inside.takeIf { case.replies > 0 }?.lastOrNull { it.node.config.getOrNull(SemanticsActions.OnClick)?.label == "View thread" }?.bounds
         val controls = seen.inside.filter { SemanticsActions.OnClick in it.node.config && it !== media && it.node.config.getOrNull(SemanticsActions.OnClick)?.label != "Open file" &&
@@ -352,6 +362,44 @@ class MessageRowLayoutTest {
         assertTrue("Its time no longer fits beside it", text.width + 16f + one.stamp.width > 280 * 2 - 16 - 80 - 48 - 40)
         assertTrue("so it stands under the text", one.stamp.top >= text.bottom - 1)
         assertEquals("on a line of its own height alone", text.height + one.time.bounds.height + 24f, one.bubble.height, 1f)
+    }
+
+    @Test fun aBubbleIsAsWideAsItsWidestLineOrTheLastOneWithTheTime() {
+        show()
+        for (case in listOf(Case("wrapping", who = "grouped"), Case("arabic", who = "grouped", width = 280, rtl = true), Case("list", who = "grouped", width = 280))) {
+            val shown = measure(case)
+            val lines = shown.texts.flatMap { it.lines }
+            assertTrue("$case wraps", shown.texts.any { it.lines.size > 1 })
+            fun reach(line: Rect) = if (case.rtl) lines.maxOf { it.right } - line.left else line.right - lines.minOf { it.left }
+            val widest = maxOf(lines.maxOf(::reach), reach(lines.maxBy { it.bottom }) + 16f + shown.stamp.width)
+            assertEquals("$case", widest + 40f, shown.bubble.width, 2f)
+        }
+    }
+
+    // capability: message.rich-text
+    @Test fun aLineNeverEndsInAPrepositionOrStartsWithADash() {
+        show()
+        for (content in listOf("prepositions", "bold after a preposition")) for (width in 220..420 step 10) {
+            val text = measure(Case(content, width = width)).texts.maxBy { it.lines.size }
+            val lines = List(text.lines.size) { text.text.substring(text.layout!!.getLineStart(it), text.layout.getLineEnd(it)).trim(' ', '\u00A0') }
+            for (line in lines.dropLast(1)) assertTrue("$width dp: $lines", line.split(' ', '\u00A0').last() !in setOf("в", "и", "до", "на"))
+            for (line in lines) assertTrue("$width dp: $lines", !line.startsWith("—"))
+        }
+    }
+
+    // A word that fits a line on its own is never torn to keep a preposition with it.
+    @Test fun aPrepositionNeverTearsTheWordAfterIt() {
+        show()
+        val cases = listOf(1f, 1.3f, 1.6f, 2f).map { Case("long word after a preposition", scale = it) } +
+            listOf(1f, 1.3f, 1.6f).map { Case("deep list", scale = it) } +
+            listOf(1f, 1.3f, 1.5f).map { Case("long word in a heading", text = it) }
+        for (case in cases) for (width in 320..420 step 10) {
+            val text = measure(case.copy(width = width)).texts.single { it.text.startsWith("Отдали", ignoreCase = true) }
+            for (line in 1 until text.lines.size) {
+                val start = text.layout!!.getLineStart(line)
+                assertTrue("$width dp at ${case.scale}, text ${case.text}: ${text.text.substring(0, start)}|${text.text.substring(start)}", text.text[start - 1] in " \u00A0")
+            }
+        }
     }
 
     // capability: message.reactions.toggle

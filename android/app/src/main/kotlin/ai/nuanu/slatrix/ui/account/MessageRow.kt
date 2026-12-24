@@ -13,6 +13,7 @@ import ai.nuanu.slatrix.ui.designsystem.ReadTicks
 import ai.nuanu.slatrix.ui.designsystem.OnAccentFill
 import ai.nuanu.slatrix.ui.designsystem.bubble
 import ai.nuanu.slatrix.ui.designsystem.bubbleShape
+import ai.nuanu.slatrix.ui.designsystem.time
 import ai.nuanu.slatrix.ui.designsystem.lift
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
@@ -432,7 +433,7 @@ private fun Modifier.highlighted(shape: Shape, tint: Color, rim: Color, strength
 /** When a message was sent and, on yours, how far it got or that it didn't; yours keeps room for either, so no state moves the bubble. [modifier] is for the one that shows. */
 @Composable
 private fun MessageTime(message: ConversationMessage, pinned: Boolean, saved: Boolean, modifier: Modifier, ink: () -> Color) = Box(contentAlignment = Alignment.CenterEnd) {
-    val style = MaterialTheme.typography.labelSmall
+    val style = MaterialTheme.typography.time
     val failed = message.sendState == MessageSendState.Failed
     val mark = Modifier.padding(end = UiMetrics.TicksGap).size(UiMetrics.TimeMark * LocalDensity.current.fontScale)
     Row(if (failed) Modifier.unseen() else modifier, verticalAlignment = Alignment.CenterVertically) {
