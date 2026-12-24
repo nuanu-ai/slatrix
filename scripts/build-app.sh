@@ -48,9 +48,8 @@ sign --preserve-metadata=entitlements "$sparkle/XPCServices/Downloader.xpc"
 sign "$sparkle/Autoupdate"
 sign "$sparkle/Updater.app"
 sign "$app/Contents/Frameworks/Sparkle.framework"
-provisioning=Config/Slatrix.provisionprofile
-if [[ $identity != - && -f $provisioning ]]; then
-    cp -X "$provisioning" "$app/Contents/embedded.provisionprofile"
+if [[ $identity != - ]]; then
+    cp -X Config/Slatrix.provisionprofile "$app/Contents/embedded.provisionprofile"
     sign --entitlements Config/Slatrix.entitlements "$app"
 else
     sign "$app"
