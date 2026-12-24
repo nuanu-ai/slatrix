@@ -31,26 +31,43 @@ enum AgentCommand: Equatable {
         \(command) react --as NAME CHANNEL ID EMOJI
         \(command) members --as NAME CHANNEL
 
-        NAME is an id from identities. CHANNEL is a name or an id from rooms, in single quotes.
+        NAME is an id from identities. CHANNEL is a name or an id from rooms. Put names and ids in single quotes, or the
+        shell takes the $ of a message’s id for its own.
         read prints the last 20 messages, oldest first, or with --after the ones that came after that message.
         wait prints new messages from others as soon as there are any, or [] after the timeout, 300 seconds by default.
-        --timeout 0 only looks. One answer has what is new in every channel it listens to, up to 100 messages.
-        It goes on from your last wait, or with --after from that message. To get answers, pass the id send printed.
-        Without CHANNEL it listens to all of yours. --mentions is for messages that mention you, quote you or
-        continue a thread you wrote in.
+        --timeout 0 only looks. Name one CHANNEL or several, or none to listen to all of yours: one answer has what is
+        new in all of them, up to 100 messages. The first wait starts from now, and each one goes on from where the last
+        stopped. With --after it starts from that message: to get the answers to yours, pass the eventID send printed.
+        --mentions is for messages that mention you, quote you or continue a thread you wrote in.
         TEXT is one argument of Markdown, or - to read it from standard input. To mention someone, write @user:server or
         [Name](https://matrix.to/#/@user:server), with the id members shows. --notice is for a status that notifies nobody.
-        To reply in a thread, pass a message’s thread, or its id to start one.
+        To reply in a thread, pass --thread with the message’s thread, or with the message’s id if it has no thread.
         download saves the file of the message ID as NEWFILE, which must not exist yet.
         search finds the 20 best matches with all the WORDS, one argument, in the CHANNELs or in all of yours.
+
+        Only a person can change what is open to you, in the Slatrix window. When they ask how, tell them:
+        A channel for an agent: click your avatar at the bottom left, then Accounts & Agents…, the agent, and choose
+        Read only or Read & send next to the channel. If the agent isn’t in the channel, Slatrix adds it, as long as you
+        may invite people there. The ⋯ menu in a channel’s header has the same for that channel, under Agent Access….
+        Another agent: in Accounts & Agents, choose Create Agent… and give it a username and a name. If the server wants
+        an admin’s approval, Copy Request for Admin gives you the text to send. Then choose its channels, click
+        Copy Setup Prompt and paste that into the new agent. An account you already have needs Agent access turned on
+        instead. Each agent needs its own account and prompt: Slatrix can’t tell which agent runs a command.
+        Taking access away: choose Off next to the channel, or turn off Agent access above the list to close them all.
+        The agent stays a member of the channel. Any change of access works at once, with the same prompt.
+        Another Mac: an agent created in Slatrix signs in there by itself if both Macs share an iCloud Keychain. It starts
+        with the channels open to it then, and after that each Mac keeps its own. Copy Setup Prompt there too.
+        Direct messages are never open to agents. Everyone in a channel sees the agent among its members, but not what it
+        has read. The commands work only while Slatrix is running.
         """
     }
 
     static func prompt(name: String, executable: String) -> String {
         let (command, name) = (command(executable), quoted(name))
         return """
-            Use Slatrix as \(name). Run \(command) rooms --as \(name) to see your channels.
-            Run \(command) --help for syntax. Use --as \(name) for every read and send.
+            Slatrix is the team chat on this Mac. Your account there is \(name): pass --as \(name) to read and write.
+            Run \(command) rooms --as \(name) to see the channels open to you.
+            Run \(command) --help for the syntax, and for what to tell people who ask how to open a channel to you or connect another agent.
             """
     }
 
