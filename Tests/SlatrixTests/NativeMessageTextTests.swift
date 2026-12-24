@@ -211,16 +211,26 @@ struct NativeMessageTextTests {
         #expect(sizes[3] == sizes[2] && sizes[4] == sizes[2])
     }
 
-    @Test("A paragraph is a small gap however it was written; a list, a heading and a code block keep more room")
+    @Test("A paragraph is a small gap however it was written; a list holds together, and a heading stays with its text")
     func paragraphGap() {
-        /// How far the line starting `second` sits below the one starting `first`.
+        /// How far the baseline of the line starting `second` is below that of the one starting `first`.
         func gap(_ html: String, _ first: String, _ second: String) -> CGFloat {
             let text = NativeSelectableMessageText.attributed(
                 MessageBodyRenderer().render(body: html, formattedBody: html.contains("<") ? html : nil).runs,
                 fontSize: 14, textColor: .labelColor, linkColor: .systemBlue)
-            let at = positions(text, width: 400)
             let string = text.string as NSString
-            return at(string.range(of: second).location).y - at(string.range(of: first).location).y
+            let storage = NSTextStorage(attributedString: text)
+            let layout = PillLayoutManager()
+            let container = NSTextContainer(size: NSSize(width: 400, height: 10_000))
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+            layout.ensureLayout(for: container)
+            let baselines = [first, second].map { word in
+                let glyph = layout.glyphIndexForCharacter(at: string.range(of: word).location)
+                return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+                    + layout.location(forGlyphAt: glyph).y
+            }
+            return baselines[1] - baselines[0]
         }
         let line = gap("One\nTwo", "One", "Two")
         let paragraph = gap("One\n\nTwo", "One", "Two")
@@ -228,13 +238,10 @@ struct NativeMessageTextTests {
         #expect(gap("One<br>Two", "One", "Two") == line)
         #expect(abs(gap("<p>One</p><p>Two</p>", "One", "Two") - paragraph) < 0.5)
         let list = "Intro<ul><li>One</li><li>Two</li></ul>Outro"
-        #expect(gap(list, "One", "Two") > line + 1.5)
         let item = gap(list, "One", "Two")
-        for other in [
-            gap(list, "Intro", "One"), gap(list, "Two", "Outro"), gap("<p>Intro</p><h3>One</h3>", "Intro", "One"),
-        ] {
-            #expect(abs(other - item) < 0.5)
-        }
+        #expect(gap(list, "Intro", "One") > item + 3 && gap(list, "Two", "Outro") > item + 3)
+        let headed = "<p>Intro</p><h3>One</h3><p>Two</p>"
+        #expect(gap(headed, "Intro", "One") > gap(headed, "One", "Two") + 3)
         #expect(gap("<pre>One\n\nTwo</pre>", "One", "Two") > gap("<pre>One\nTwo</pre>", "One", "Two") + 14)
     }
 
@@ -449,6 +456,42 @@ struct NativeMessageTextTests {
         #expect(glyphs(storage, mentionRange).minX < 1)
     }
 
+    @Test(
+        "A line ends where the sense allows: not in a short word of the next one, before a dash or over one last word",
+        arguments: [
+            ("Возражения пишите в тред", "пишите в"), ("Отчёт готов — смотрите", "Отчёт готов"),
+            ("Moved the retro so Lisbon can join us", "Moved the retro so Lisbon can join"),
+            ("Вики: https://wiki.example/page", "Вики: https://wiki."),
+        ])
+    func linesBreakBySense(text: String, fits: String) throws {
+        // Just wide enough for `fits`, where the line would end by width alone.
+        let whole = laidOut([MessageBodyRun(text: text)], width: 2_000)
+        let end = (text as NSString).range(of: fits)
+        let width = glyphs(whole, NSRange(location: 0, length: NSMaxRange(end))).width + 1
+        let storage = laidOut([MessageBodyRun(text: text)], width: width)
+        let layout = try #require(storage.layoutManagers.first)
+        var lines: [String] = []
+        layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs)) {
+            _, _, _, range, _ in
+            let characters = layout.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+            lines.append((text as NSString).substring(with: characters).trimmingCharacters(in: .whitespaces))
+        }
+        for line in lines.dropLast() {
+            #expect(![" в", "://"].contains { line.hasSuffix($0) }, "\(lines)")
+        }
+        for line in lines.dropFirst() { #expect(!line.hasPrefix("—"), "\(lines)") }
+        #expect(lines.last != "us", "\(lines)")
+    }
+
+    @Test("Words that belong on one line still break where they can't fit it")
+    func tiedWordsBreakWhenTooWide() throws {
+        let storage = laidOut([MessageBodyRun(text: "и достопримечательность")], width: 120)
+        let layout = try #require(storage.layoutManagers.first)
+        var first = NSRange()
+        layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: &first)
+        #expect(first.length == 2, "The long word starts a line of its own instead of being torn")
+    }
+
     /// `storage`'s glyphs as drawn into a bitmap `size` points large, one pixel a point.
     private func drawn(_ storage: NSTextStorage, _ size: NSSize) throws -> NSBitmapImageRep {
         let layout = try #require(storage.layoutManagers.first)
@@ -648,7 +691,7 @@ struct NativeMessageTextTests {
         #expect(ceil(layout.usedRect(for: container).height) <= text.frame.height + 0.5)
     }
 
-    @Test("Optical typography gives headings tight tracking, quotes calmer ink, and inline code compact mono sizing")
+    @Test("Quotes have calmer ink and inline code compact mono sizing, and headings the system font's own tracking")
     func opticalTypography() throws {
         let text = NativeSelectableMessageText.attributed(
             [
@@ -665,9 +708,7 @@ struct NativeMessageTextTests {
         let bodyLoc = string.range(of: "Body").location
         let codeLoc = string.range(of: "code").location
 
-        let headingKern = try #require(text.attribute(.kern, at: headingLoc, effectiveRange: nil) as? Double)
-        #expect(headingKern < 0)
-        #expect(text.attribute(.kern, at: bodyLoc, effectiveRange: nil) == nil)
+        #expect(text.attribute(.kern, at: headingLoc, effectiveRange: nil) == nil)
 
         let quoteColor = try #require(text.attribute(.foregroundColor, at: quoteLoc, effectiveRange: nil) as? NSColor)
         let bodyColor = try #require(text.attribute(.foregroundColor, at: bodyLoc, effectiveRange: nil) as? NSColor)

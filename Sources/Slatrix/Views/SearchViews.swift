@@ -76,7 +76,7 @@ struct SearchBarField: View {
         }
         .padding(.horizontal, m.sp12).frame(height: m.control)
         .foregroundStyle(colors.textPrimary)
-        .glass(colors.control, in: Capsule(), cornerRadius: m.control / 2)
+        .background(colors.sunken, in: Capsule())
         .overlay { if isFocused { Capsule().strokeBorder(colors.accentFill, lineWidth: 1) } }
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .named(SearchBar.space))

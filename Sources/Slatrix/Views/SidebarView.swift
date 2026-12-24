@@ -77,8 +77,7 @@ struct SidebarView: View {
                     list
                 }
             }
-            .padding(.horizontal, m.sp8)
-            Divider().overlay(colors.border)
+            .padding(.horizontal, m.sp8).fadeOut(bottom: m.sp16)
             footer
         }
         .background { SidebarBackground(colors: colors, cornerRadius: m.radiusPanel, inDrawer: inDrawer) }
@@ -204,13 +203,12 @@ struct SidebarView: View {
             route = item
         } label: {
             HStack(spacing: m.sp8) {
-                // In the accent, as Mail's mailboxes are.
                 Image(systemName: item.symbol).font(m.font(.body)).frame(width: m.sp16)
-                    .foregroundStyle(colors.accent)
+                    .foregroundStyle(colors.textSecondary)
                 Text(label).font(m.font(.body, unread ? .semibold : .regular))
                 Spacer(minLength: 0)
                 if badge > 0 {
-                    CountBadge(text: UnreadBadge.label(badge))
+                    CountBadge(text: UnreadBadge.label(badge), small: true)
                 } else if count > 0 {
                     Text("\(count)").font(m.font(.subheadline)).monospacedDigit().foregroundStyle(colors.textSecondary)
                         .padding(.trailing, m.sp2)
@@ -386,7 +384,7 @@ private struct SidebarRoomRow: View, Equatable {
                 Button {
                     Task { await jump(room.id) }
                 } label: {
-                    CountBadge(text: count).padding(.trailing, m.sp8).frame(height: m.row)
+                    CountBadge(text: count, small: true).padding(.trailing, m.sp8).frame(height: m.row)
                 }
                 .buttonStyle(.row)
                 .help("Go to mention")
@@ -409,9 +407,10 @@ private struct SidebarRoomRow: View, Equatable {
                         name: room.name, size: m.avatarSmall,
                         presence: room.partnerID.flatMap { matrix.presence.dots[$0] },
                         matrix: matrix, source: room.avatarURL
-                    ).opacity(room.muted && !selected ? 0.5 : 1)
+                    ).opacity(room.muted && !selected ? 0.5 : 1).frame(width: m.sp16)
                 } else {
                     Image(systemName: room.channelSymbol).font(m.font(.body)).frame(width: m.sp16)
+                        .foregroundStyle(selected ? colors.textSecondary : colors.textTertiary)
                 }
                 Text(room.name).font(m.font(.body, badge != .none ? .semibold : .regular)).lineLimit(1)
                     .truncationMode(.tail)
@@ -421,11 +420,11 @@ private struct SidebarRoomRow: View, Equatable {
                         .foregroundStyle(colors.destructive).help("Message not delivered").accessibilityHidden(true)
                 }
                 if hasDraft { Image(systemName: "pencil").font(m.font(.subheadline)) }
-                if includesCount, case .count(let count) = badge { CountBadge(text: count) }
+                if includesCount, case .count(let count) = badge { CountBadge(text: count, small: true) }
             }
             // As in Slack, a read or muted conversation recedes, so an unread one stands out by more than its weight.
             .foregroundStyle(selected || (badge != .none && !room.muted) ? colors.textPrimary : colors.textSecondary)
-            .padding(.leading, room.isDirect ? m.sp4 : m.sp8).padding(.trailing, m.sp8).frame(height: m.row)
+            .padding(.horizontal, m.sp8).frame(height: m.row)
         }.buttonStyle(.row).help(room.name)
             .accessibilityAddTraits(selected ? .isSelected : [])
             // Bold, dimming and the lock don't reach VoiceOver.

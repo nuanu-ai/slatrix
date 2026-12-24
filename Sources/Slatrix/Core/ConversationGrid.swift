@@ -1,8 +1,11 @@
 import Foundation
 
-/// The conversation's horizontal layout, in points at 100% zoom: messages, composer and jump pill span the pane
-/// between its edge insets, matching Slack desktop.
+/// The conversation's one column, in points at 100% zoom: the title, the messages, the composer and the jump pill all
+/// start on the avatars' edge and end where the longest line of text does.
 enum ConversationGrid {
+    /// Rows stop at this width, centered in a wider pane. It leaves the text lines of about 85 characters: past that
+    /// the eye loses the start of the next one.
+    static let rowWidth: CGFloat = 720
     /// Collection feeds (Activity, Threads, Later, Drafts, Search) cap prose and cards here on ultrawide displays.
     static let collectionWidth: CGFloat = 920
     /// From a row's edge to the avatar, and from the end of the text to the row's other edge.
@@ -13,7 +16,7 @@ enum ConversationGrid {
     /// The column's edges in a pane `width` wide. Where the window buttons and the sidebar's button lead the toolbar,
     /// up to `chrome`, the title starts after them instead.
     static func column(width: CGFloat, thread: Bool, chrome: CGFloat = 0) -> (leading: CGFloat, trailing: CGFloat) {
-        let margin = inset(thread: thread)
+        let margin = max(0, width - rowWidth) / 2 + inset(thread: thread)
         return (max(margin, chrome), width - margin)
     }
 }

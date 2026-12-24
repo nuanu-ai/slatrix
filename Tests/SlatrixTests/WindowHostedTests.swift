@@ -742,7 +742,7 @@ struct WindowHostedTests {
         defer { for (key, value) in saved { UserDefaults.standard.set(value, forKey: key) } }
         let harness = Harness()
         defer { harness.close() }
-        // Keep a single short message so the trailing side of the wide timeline is pure open canvas.
+        // Beside the column the wide timeline is open canvas.
         harness.matrix.messages = [harness.messages.last!]
         harness.appearance.mode = .dark
         harness.appearance.systemIsDark = true
@@ -752,7 +752,7 @@ struct WindowHostedTests {
         #expect(await harness.settle())
 
         let timeline = try harness.timeline()
-        let patch = CGRect(x: timeline.maxX - 300, y: 260, width: 240, height: 240)
+        let patch = CGRect(x: timeline.maxX - 190, y: 260, width: 170, height: 240)
 
         // Compare against a sampled baseline color inside the same composited frame to stay independent of display ICC
         // color profiles. Pure canvas is completely uniform; doodle strokes create pixels slightly brighter than base.
@@ -789,6 +789,106 @@ struct WindowHostedTests {
 
         harness.appearance.chatWallpaper = false
         #expect(await eventually { doodlePixelCount() == 0 }, "\(theme): toggling wallpaper off should clear doodles")
+    }
+
+    // capability: app.themes
+    @Test("The wallpaper fills what messages leave empty and never runs under them, once the reader has scrolled too")
+    func wallpaperMakesWay() async throws {
+        let saved = ["appearance.chatWallpaper", "appearance.mode"].map {
+            ($0, UserDefaults.standard.object(forKey: $0))
+        }
+        defer { for (key, value) in saved { UserDefaults.standard.set(value, forKey: key) } }
+        let harness = Harness()
+        defer { harness.close() }
+        harness.appearance.chatWallpaper = true
+        harness.appearance.mode = .dark
+        harness.window.appearance = NSAppearance(named: .darkAqua)
+        var messages = Array(harness.messages.suffix(100))
+        // All but the newest, by which the window tells it has settled.
+        for index in messages.indices.dropLast() {
+            let long = String(repeating: "Words that wrap. ", count: 14)
+            messages[index].body = index.isMultiple(of: 2) ? "Got it" : long
+            messages[index].formattedBody = nil
+        }
+        harness.matrix.messages = messages
+        #expect(await harness.settle())
+        let scroll = try #require(try harness.newest().enclosingScrollView)
+
+        /// The window as shown, four bytes a pixel.
+        func screen() -> (bytes: [UInt8], width: Int, height: Int)? {
+            harness.hosting.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+            guard let image = harness.compositedBitmap()?.cgImage,
+                let context = CGContext(
+                    data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                    bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return nil }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return context.data.map {
+                let bytes = Array(UnsafeRawBufferPointer(start: $0, count: image.width * image.height * 4))
+                return (bytes, image.width, image.height)
+            }
+        }
+        /// How many pixels the wallpaper changes, under text and past its end, as the window stands.
+        func doodles() -> (under: Int, past: Int) {
+            defer { harness.appearance.chatWallpaper = true }
+            let pane = scroll.convert(scroll.contentView.frame, to: nil).insetBy(dx: 0, dy: 120)
+            let texts = harness.shown().compactMap { view -> CGRect? in
+                guard let text = view as? MessageTextView else { return nil }
+                // As wide as its words and as tall as its view.
+                let words = text.usedFrame
+                let frame = text.convert(
+                    NSRect(x: words.minX, y: 0, width: words.width, height: text.bounds.height), to: nil)
+                return pane.contains(frame) ? frame : nil
+            }
+            // Past the end of the shorter messages the column is empty.
+            let empty = texts.filter { $0.width < 350 }.map {
+                CGRect(x: $0.maxX + 60, y: $0.midY - 8, width: 200, height: 16)
+            }
+            guard texts.count > 2, !empty.isEmpty, let with = screen() else { return (-1, -1) }
+            harness.appearance.chatWallpaper = false
+            guard let without = screen(), without.width == with.width, without.height == with.height else {
+                return (-1, -1)
+            }
+            let scale = CGFloat(with.width) / harness.hosting.bounds.width
+            func changed(_ rect: CGRect) -> Int {
+                // Bitmap rows run down from the top; window frames up from the bottom.
+                let top = with.height - Int(rect.maxY * scale)
+                var count = 0
+                let columns = Int(rect.minX * scale)..<Int(rect.maxX * scale)
+                for y in top..<top + Int(rect.height * scale) {
+                    let line = (y * with.width + columns.lowerBound) * 4..<(y * with.width + columns.upperBound) * 4
+                    guard with.bytes[line] != without.bytes[line] else { continue }
+                    for at in stride(from: line.lowerBound, to: line.upperBound, by: 4)
+                    where abs(Int(with.bytes[at]) - Int(without.bytes[at])) > 4 { count += 1 }
+                }
+                return count
+            }
+            return (
+                texts.map { changed($0.insetBy(dx: -8, dy: -2)) }.reduce(0, +), empty.map(changed).reduce(0, +)
+            )
+        }
+        // Each look takes a tenth of a second or more, so few of them make a long wait.
+        func makesWay() -> Bool {
+            let doodles = doodles()
+            return doodles.under == 0 && doodles.past > 100
+        }
+
+        #expect(await eventually(timeout: .milliseconds(100)) { makesWay() }, "\(doodles())")
+        for _ in 0..<12 {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY - 300))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            harness.hosting.layoutSubtreeIfNeeded()
+            await drainMainActor()
+        }
+        // One look each: turning the wallpaper off and on for the last one clears the ground anew.
+        #expect(makesWay())
+        _ = screen()
+        harness.appearance.mode = .light
+        harness.window.appearance = NSAppearance(named: .aqua)
+        await drainMainActor()
+        #expect(makesWay())
     }
 
     // capability: app.themes
@@ -988,7 +1088,7 @@ struct WindowHostedTests {
         #expect(abs(newest.convert(newest.bounds, to: nil).minY - before.minY) < 1)
     }
 
-    @Test("The composer spans the conversation pane between its edge insets and grows with the pane")
+    @Test("The composer stands in the conversation's column, and stays there as wide when the pane grows")
     func composerInColumn() async throws {
         let harness = Harness()
         defer { harness.close() }
@@ -999,15 +1099,15 @@ struct WindowHostedTests {
             return (timeline.convert(timeline.bounds, to: nil), editor.convert(editor.bounds, to: nil))
         }
         let (pane, field) = try measured()
-        // The composer spans the pane between its 20 pt edge insets; its text field sits inside, between its buttons.
-        #expect(field.minX > pane.minX + 20 && field.maxX < pane.maxX - 20, "\(field) in \(pane)")
-        // Widening the pane widens the composer by the same amount, keeping its leading edge fixed to the pane's inset.
+        // Its text field sits inside it, between its buttons.
+        let column = ConversationGrid.rowWidth / 2 - 20
+        #expect(field.minX > pane.midX - column && field.maxX < pane.midX + column, "\(field) in \(pane)")
         harness.window.setContentSize(NSSize(width: harness.window.frame.width + 300, height: 800))
         #expect(await harness.settle())
         let (widerPane, widerField) = try measured()
         #expect(widerPane.width > pane.width)
-        #expect(abs((widerField.minX - widerPane.minX) - (field.minX - pane.minX)) < 1)
-        #expect(abs((widerField.width - field.width) - (widerPane.width - pane.width)) < 1)
+        #expect(abs((widerField.minX - widerPane.midX) - (field.minX - pane.midX)) < 1)
+        #expect(abs(widerField.width - field.width) < 1)
     }
 
     @Test("The composer sits 12 pt above the window's edge, with air between it and the newest message")
@@ -1154,7 +1254,8 @@ struct WindowHostedTests {
             }
             let row = cell.convert(cell.bounds, to: nil)
             let point = NSPoint(
-                x: row.minX + m.conversationInset(thread: false) + m.conversationText(thread: false) + 40,
+                x: row.midX - m(ConversationGrid.rowWidth) / 2 + m.conversationInset(thread: false)
+                    + m.conversationText(thread: false) + 40,
                 y: row.midY)
             var view = frame.hitTest(point)
             while let shown = view, !(shown is TimelineCell) { view = shown.superview }

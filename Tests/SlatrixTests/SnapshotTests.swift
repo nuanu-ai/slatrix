@@ -913,6 +913,51 @@ struct Snapshots {
             size: NSSize(width: 1_280, height: 800), hovering: "Привет!")
     }
 
+    @Test("A channel of short messages and quotes, and one that has hardly begun", arguments: Theme.allCases)
+    func quietChannels(theme: Theme) async throws {
+        try await hardWindow(theme: theme, zoom: 1.1) { matrix, window, hosting in
+            let room = try #require(matrix.selectedRoomID)
+            let (me, anna, tom, olga, sergey) = (
+                Self.hardMe, "@anna:harbor.example", "@tom:harbor.example", "@olga:harbor.example",
+                "@sergey:harbor.example"
+            )
+            var n = 0
+            @MainActor func say(
+                _ who: String, _ body: String, _ time: Date, heart: Bool = false, quoting: ChatMessage? = nil
+            ) -> ChatMessage {
+                n += 1
+                var message = Self.hardMessage("quiet.\(n)", who, body, time, room: room)
+                if heart { message.reactions = [.init(key: "❤️", count: 1, mine: false)] }
+                if let quoting {
+                    message.replyPreview = ChatReplyPreview(
+                        state: .ready, eventID: quoting.id, senderID: quoting.senderID,
+                        senderName: quoting.senderName, body: quoting.body)
+                }
+                return message
+            }
+            let few = [
+                say(anna, "всем привет, канал для сборки", Self.ago(50)), say(tom, "ок", Self.ago(41)),
+                say(me, "выложу к вечеру", Self.ago(12)),
+            ]
+            let ask = say(
+                olga, "Всем привет! В декабре закрываем отчёты раньше, поэтому пришлите всё до пятницы, спасибо!",
+                Self.daysAgo(4, at: 15.4))
+            let chat = [
+                say(tom, "С новосельем!", Self.daysAgo(5, at: 10.3), heart: true),
+                say(me, "С новосельем!!", Self.daysAgo(5, at: 10.5), heart: true),
+                say(sergey, "Поздравляю!", Self.daysAgo(5, at: 10.8), heart: true),
+                say(anna, "Спасибо большое ❤️", Self.daysAgo(5, at: 13.6)), ask,
+                say(anna, "Привет! В таблицу, как раньше, или сюда?", Self.daysAgo(3, at: 9.4), quoting: ask),
+                say(sergey, "тот же вопрос, куда отправлять?", Self.daysAgo(3, at: 10.3), quoting: ask),
+                say(olga, "в таблицу", Self.daysAgo(3, at: 11.8)),
+            ]
+            for (name, messages) in [("few", few), ("chat", chat)] {
+                matrix.messages = messages
+                try await hardCapture(matrix, hosting, "quiet-\(name)-\(theme.rawValue)")
+            }
+        }
+    }
+
     @Test("Hard cases: real names, replies, mentions, rich text, reactions and a thread", arguments: Theme.allCases)
     func hardCases(theme: Theme) async throws {
         try await hardWindow(theme: theme, zoom: 1.1) { matrix, window, hosting in

@@ -120,7 +120,7 @@ enum DocumentPreviewRenderer {
                 }
                 let headingText = renderSpans(
                     spans, baseSize: size, baseWeight: weight, baseColor: headingColor, colors: colors,
-                    paragraphStyle: style, kern: -size * 0.02, quoteBar: quoteBar)
+                    paragraphStyle: style, quoteBar: quoteBar)
                 if listMarker != nil {
                     let continuation = headingParagraphStyle(
                         level: level, isFirst: isFirst, quoteDepth: cappedQuote, listDepth: cappedList,

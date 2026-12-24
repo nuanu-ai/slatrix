@@ -219,7 +219,7 @@ struct TimelineView: View {
                         }
                     }
                 )
-                .padding(.horizontal, m.conversationInset(thread: thread))
+                .conversationColumn(m, isThread: thread)
                 .padding(.bottom, m.sp16 + insets.bottom + accessoryHeight)
                 .animation(Motion.overlay, value: accessoryHeight)
             }
@@ -851,7 +851,7 @@ struct MessageRow: View {
         let gapAbove = Self.gapAbove(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
         let band = RoundedRectangle(cornerRadius: m.radius)
         layout
-            .conversationRow(m, isThread: isThread)
+            .frame(maxWidth: m(ConversationGrid.rowWidth))
             .background {
                 // A cell shows another message after a scroll; that one's highlight starts afresh, never fading in.
                 band.fill(colors.jumpHighlight).opacity(highlighted ? 1 : 0)
@@ -863,6 +863,7 @@ struct MessageRow: View {
                 Color.clear.hoverFill(hovered, colors.rowHoverTint, in: band).id(message.id)
                     .padding(.horizontal, m.sp8).padding(.top, gapAbove)
             }
+            .conversationRow(m, isThread: isThread)
             .contentShape(Rectangle())
     }
     private var compactGutter: CGFloat { m(42) }
@@ -873,7 +874,7 @@ struct MessageRow: View {
         return content(gutter: gutter)
             .padding(.horizontal, m.conversationInset(thread: isThread))
             .padding(.top, topInset)
-            .padding(.bottom, Self.bottomInset(m))
+            .padding(.bottom, Self.bottomInset(m, compact: compact))
     }
     /// Pinned and saved, after the time on a header and in the gutter of a row without one, where they come and go
     /// without moving anything.
@@ -898,12 +899,12 @@ struct MessageRow: View {
     /// The space above a row's first line. With `bottomInset`, more than a blank line leaves between two paragraphs of
     /// one message, and more again above a new sender.
     static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
-        if compact { return m(5) }
-        return grouped && !followsAttachment ? m.sp8 : m.sp16
+        if compact { return m(7) }
+        return grouped && !followsAttachment ? m.sp8 : m.sp20
     }
     /// The same under every row: grouping can change as history arrives, and the text keeps its distance from the
     /// next row.
-    static func bottomInset(_ m: Metrics) -> CGFloat { m(5) }
+    static func bottomInset(_ m: Metrics, compact: Bool) -> CGFloat { m(compact ? 7 : 8) }
     /// The gap above a row that its hover and jump bands leave out, so they sit evenly around what they mark.
     static func gapAbove(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
         topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
@@ -919,7 +920,7 @@ struct MessageRow: View {
                     Text(gutterTime)
                         .font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
                         .foregroundStyle(colors.textTertiary)
-                        .help(fullTime)
+                        .help(fullTime).rowPart()
                         .overlay(alignment: .leading) {
                             HStack(spacing: m.sp2) {
                                 if let status = effectiveWaitStatus {
@@ -927,7 +928,7 @@ struct MessageRow: View {
                                 }
                                 marks
                             }
-                            .fixedSize()
+                            .fixedSize().rowPart()
                             .frame(width: 0, alignment: .trailing)
                             .offset(x: -m.sp4)
                         }
@@ -941,7 +942,7 @@ struct MessageRow: View {
                 .overlay(alignment: .topTrailing) {
                     if let seen, !pendingSend {
                         ReadTicks(read: seen.read).help(seen.tooltip ?? "")
-                            .fixedSize()
+                            .fixedSize().rowPart()
                             .frame(width: 0, alignment: .leading)
                             .offset(x: isThread ? -m(2) : m(2), y: m.sp2)
                     }
@@ -958,7 +959,8 @@ struct MessageRow: View {
                         .fixedSize()
                         .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
                         .help(fullTime)
-                        .frame(width: m.avatar, alignment: .trailing)
+                        // With or without the time in it, so the wallpaper doesn't come and go under the pointer.
+                        .frame(width: m.avatar, alignment: .trailing).rowPart()
                         .contentTransition(.opacity)
                         .overlay(alignment: .trailing) {
                             if grouped {
@@ -982,7 +984,7 @@ struct MessageRow: View {
                         avatar ?? AvatarView(name: message.senderName, size: m.avatar)
                     }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help(
                         "View \(message.senderName)’s profile"
-                    ).padding(.top, m.sp2)
+                    ).rowPart().padding(.top, m.sp2)
                 }
                 VStack(alignment: .leading, spacing: m.sp2) {
                     if !grouped {
@@ -990,7 +992,7 @@ struct MessageRow: View {
                             Button {
                                 actions.openProfile?()
                             } label: {
-                                Text(message.senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
+                                Text(message.senderName).font(m.font(.body, .semibold))
                                     .foregroundStyle(colors.textPrimary).lineLimit(1)
                             }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor()
                                 .help("View \(message.senderName)’s profile").accessibilityLabel(message.senderName)
@@ -1005,7 +1007,7 @@ struct MessageRow: View {
                                 SendingClock(
                                     sentAt: waitingSince ?? message.timestamp, status: status, showsBlockedLabel: true)
                             }
-                        }.rowPart().padding(.bottom, m.sp2)
+                        }.rowPart()
                     }
                     if !message.isRedacted, let replyPreview { replyPreview.id(message.id).rowPart() }
                     messageText
@@ -1025,7 +1027,7 @@ struct MessageRow: View {
             Button {
                 actions.openProfile?()
             } label: {
-                Text(message.senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
+                Text(message.senderName).font(m.font(.reading, .semibold))
                     .foregroundStyle(colors.textPrimary).lineLimit(1).truncationMode(.tail)
             }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help("View profile").rowPart()
             if message.isRedacted || message.kind == "m.room.encrypted" || message.isEdited {
@@ -1049,7 +1051,7 @@ struct MessageRow: View {
                 )
             }
             if message.isEdited && (!message.showsMessageBody || message.kind == "m.room.encrypted") {
-                Text("(edited)").font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
+                Text("(edited)").font(m.font(.subheadline)).foregroundStyle(colors.textSecondary).rowPart()
             }
         }
     }
@@ -1121,7 +1123,9 @@ struct MessageRow: View {
                                 reactionFrame(reaction.key, $0)
                             }
                         }
-                    }.rowPart().modifier(GrowsIn(watched))
+                    }.modifier(GrowsIn(watched))
+                    // The place it grows into, not every size on the way.
+                    .rowPart()
             }
             // Shown on hover only, in space it always has, as Slack does.
             Button {
@@ -1130,7 +1134,7 @@ struct MessageRow: View {
                 ReactionChip(mine: false) {
                     Image(systemName: "face.smiling").font(m.font(.body)).foregroundStyle(colors.textSecondary)
                 }
-            }.buttonStyle(.chip).disabled(actions.openReactions == nil).help("Add reaction")
+            }.buttonStyle(.chip).disabled(actions.openReactions == nil).help("Add reaction").rowPart()
                 .opacity(hovered ? 1 : 0).animation(Motion.hover(hovered), value: hovered)
                 .allowsHitTesting(hovered).accessibilityHidden(!hovered)
         }
@@ -1171,7 +1175,7 @@ struct SystemNoticeRow: View {
                     Text(gutterTime)
                         .font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
                         .foregroundStyle(colors.textTertiary)
-                        .help(fullTime)
+                        .help(fullTime).rowPart()
                         .frame(width: m(42), alignment: .trailing)
                         .padding(.top, m(1))
                     noticeText(segments: segments, includeTime: false)
@@ -1181,7 +1185,7 @@ struct SystemNoticeRow: View {
                 HStack(alignment: .top, spacing: m(ConversationGrid.gap(thread: isThread))) {
                     Image(systemName: symbol)
                         .font(m.font(.caption))
-                        .foregroundStyle(colors.textTertiary)
+                        .foregroundStyle(colors.textTertiary).rowPart()
                         .frame(width: m.avatar, alignment: .trailing)
                         .padding(.top, m(2))
                         .accessibilityHidden(true)
@@ -1326,7 +1330,7 @@ private struct ReactionChip<Content: View>: View {
                     .animation(Motion.hover(hovering), value: hovering)
             }
             .overlay {
-                Capsule().strokeBorder(mine ? colors.accentLine : colors.border, lineWidth: 1)
+                Capsule().strokeBorder(mine ? colors.accentLine : .clear, lineWidth: 1)
             }
             .animation(Motion.overlay, value: hovering)
             .onHover { hovering = $0 }
@@ -1495,7 +1499,8 @@ private struct RowPart: ViewModifier {
         content.background {
             if reports {
                 GeometryReader {
-                    Color.clear.preference(key: RowPartFrames.self, value: [$0.frame(in: .named(TimelineRow.space))])
+                    let frame = $0.frame(in: .named(TimelineRow.space))
+                    Color.clear.preference(key: RowPartFrames.self, value: frame.isEmpty ? [] : [frame])
                 }
             }
         }
@@ -1928,7 +1933,7 @@ private struct ScrollEdgeHairline: View {
     let top: CGFloat
     @ThemeColors private var colors
     var body: some View {
-        Divider().overlay(colors.border)
+        Rectangle().fill(colors.border).frame(height: 1)
             .opacity(state.contentAbove ? 1 : 0)
             .animation(Motion.overlay, value: state.contentAbove)
             .padding(.top, top)
@@ -2029,6 +2034,7 @@ struct TimelineUnderBars<Timeline: View, Header: View, Footer: View>: View {
             ZStack(alignment: .bottom) { footer }
                 .onPreferenceChange(ComposerAccessoryHeightKey.self) { accessoryHeight = $0 }
         }
+        .coordinateSpace(.named(WallpaperBackground.pane))
     }
 
     private func measured(_ new: EdgeInsets) {

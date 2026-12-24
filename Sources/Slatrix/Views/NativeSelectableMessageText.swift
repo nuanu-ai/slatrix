@@ -36,8 +36,53 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     {
         guard let storage = textStorage, charIndex > 0, charIndex < storage.length else { return true }
         var mention = NSRange()
-        return storage.attribute(.mentionPill, at: charIndex, effectiveRange: &mention) == nil
-            || mention.location == charIndex
+        if storage.attribute(.mentionPill, at: charIndex, effectiveRange: &mention) != nil,
+            mention.location != charIndex
+        {
+            return false
+        }
+        let text = storage.string as NSString
+        // A link starts with its site, never with a line of "https://" alone.
+        if charIndex >= 3, text.substring(with: NSRange(location: charIndex - 3, length: 3)) == "://" { return false }
+        guard let tied = Self.tied(text, around: charIndex),
+            let container = textContainers.first,
+            let style = storage.attribute(.paragraphStyle, at: charIndex, effectiveRange: nil) as? NSParagraphStyle
+        else { return true }
+        // Words that can't share a line would be torn in the middle instead.
+        return storage.attributedSubstring(from: tied).size().width > container.size.width - style.headIndent
+    }
+
+    /// The words that stay on one line with the one starting at `index`; nil when a line may start there.
+    private static func tied(_ text: NSString, around index: Int) -> NSRange? {
+        guard joins(text, before: index) else { return nil }
+        var (start, end) = (index, index)
+        while end < text.length, ![0x20, 0x0A].contains(text.character(at: end)) {
+            end += 1
+            // Longer than any word: a link or a hash, which breaks where it can.
+            if end - index > 60 { return nil }
+        }
+        repeat {
+            start -= 1
+            while start > 0, ![0x20, 0x0A].contains(text.character(at: start - 1)) { start -= 1 }
+            if end - start > 120 { return nil }
+        } while joins(text, before: start)
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// Whether the space before `index` ties its words together, as Russian is set: a preposition or conjunction of one
+    /// or two letters stays with the next word, and a dash with the one before it. In any language a short last word
+    /// brings the one before it along, so it's never alone on the last line.
+    static func joins(_ text: NSString, before index: Int) -> Bool {
+        guard index >= 2, text.character(at: index - 1) == 0x20 else { return false }
+        if [0x2013, 0x2014].contains(text.character(at: index)) { return true }
+        var end = index
+        while end < text.length, end - index <= 8, ![0x20, 0x0A].contains(text.character(at: end)) { end += 1 }
+        if end - index <= 8, end == text.length || text.character(at: end) == 0x0A { return true }
+        var start = index - 1
+        while start > 0, index - 1 - start < 3, (0x0400...0x04FF).contains(text.character(at: start - 1)) { start -= 1 }
+        guard (1...2).contains(index - 1 - start) else { return false }
+        guard start == 0 || [0x20, 0x0A, 0x28, 0xAB].contains(text.character(at: start - 1)) else { return false }
+        return !["же", "ли", "бы"].contains(text.substring(with: NSRange(location: start, length: index - 1 - start)))
     }
 
     struct Pill {
@@ -102,9 +147,8 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 guard let fill = value as? NSColor,
                     let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
                 else { return }
-                // 5 pt radius at the 14 pt reading size, scaled with the font, with breathing room inside 21 pt lines.
+                // 5 pt radius at the 14 pt reading size, scaled with the font. As tall as the letters' font, so no line's edge cuts it.
                 let radius = font.pointSize * 5 / TextRole.reading.points
-                let bleed = font.pointSize * 0.11
                 let foreground =
                     storage.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor
                 let border = key == .mentionPill ? nil : (foreground ?? fill).withAlphaComponent(0.11)
@@ -157,8 +201,8 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                     // From the baseline, so taller glyphs elsewhere on the line or line spacing never stretch it.
                     let baseline = fragment.minY + location(forGlyphAt: part.location).y
                     let rect = NSRect(
-                        x: minX, y: baseline - font.ascender - bleed, width: maxX - minX,
-                        height: font.ascender - font.descender + 2 * bleed)
+                        x: minX, y: baseline - font.ascender, width: maxX - minX,
+                        height: font.ascender - font.descender)
                     pills.append(Pill(rect: rect, radius: radius, fill: fill, border: border))
                 }
             }
@@ -228,6 +272,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         let view = withExtendedLifetime(storage) { make(container) }
         view.wantsLayer = true
         view.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        // A text view that gets narrower keeps what it drew past its new edge.
+        view.clipsToBounds = true
         view.drawsBackground = false
         view.isEditable = false
         view.isSelectable = true
@@ -339,6 +385,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             context.coordinator.senderLinkable = onOpenSender != nil
             context.coordinator.suffix = suffix
         }
+        if textChanged || limitChanged { view.timelineRow?.groundChanged() }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageTextView, context: Context) -> CGSize? {
@@ -458,7 +505,6 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             }
             var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor]
             if run.block.heading > 0 {
-                attributes[.kern] = -base * 0.02
                 if let headingColor { attributes[.foregroundColor] = headingColor }
             }
             if run.block.quote > 0, let quoteColor {
@@ -561,6 +607,16 @@ class MessageTextView: NSTextView {
         NSPasteboard.general.setString(copied, forType: .string)
     }
 
+    /// What its lines take up of it. A reused view's `usedRect` can still be as wide as the text it showed before.
+    var usedFrame: NSRect {
+        guard let layoutManager, let textContainer else { return .zero }
+        var lines = NSRect.null
+        layoutManager.enumerateLineFragments(forGlyphRange: layoutManager.glyphRange(for: textContainer)) {
+            _, used, _, _, _ in lines = lines.union(used)
+        }
+        return lines.isNull ? .zero : lines.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    }
+
     /// Whether any laid-out line reaches into `rect`, asking only for the lines level with it.
     func hasText(in rect: NSRect) -> Bool {
         guard let layoutManager, let textContainer, bounds.intersects(rect) else { return false }
@@ -597,6 +653,8 @@ class MessageTextView: NSTextView {
     var isMeasuring = false
 
     override func setFrameSize(_ newSize: NSSize) {
+        if newSize.width != frame.width { needsDisplay = true }
+        if newSize != frame.size { timelineRow?.groundChanged() }
         super.setFrameSize(newSize)
         syncContainerWidth()
     }

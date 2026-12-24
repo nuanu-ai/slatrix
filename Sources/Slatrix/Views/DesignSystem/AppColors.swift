@@ -329,11 +329,11 @@ struct AppColors {
     /// Faint repeating doodles behind messages when Chat wallpaper is enabled: subtle theme-tinted ink in light mode
     /// and soft white in dark mode.
     var wallpaperDoodle: Color {
-        if dark { return .white.opacity(0.025) }
+        if dark { return .white.opacity(0.04) }
         if let surface = neutrals.sidebarSurface, surface.colored {
-            return Color(hex: surface.start).opacity(0.025)
+            return Color(hex: surface.start).opacity(0.04)
         }
-        return Color(hex: neutrals.ink).opacity(0.025)
+        return Color(hex: neutrals.ink).opacity(0.04)
     }
     /// The colors of what sits inside the floating sidebar: deeper text over translucent glass, and crisp light text
     /// with a white accent over colored sidebar islands.
