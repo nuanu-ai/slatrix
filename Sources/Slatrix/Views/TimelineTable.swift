@@ -113,8 +113,6 @@ struct TimelineMessageEntry: Hashable {
     var onHeight: (String, CGFloat) -> Void = { _, _ in }
     /// Where a hovered row's reaction sits in its cell: the row, the reaction and its frame.
     var onReactionFrame: (String, String, CGRect) -> Void = { _, _, _ in }
-    /// A row's parts besides its text have moved in its cell, which holds where they are.
-    var onPartsMoved: (String) -> Void = { _ in }
     /// Where each picture of a grid sits in its cell, by its message.
     var photoFrames: [String: CGRect] = [:]
     let photoAim = PhotoAim()
@@ -395,11 +393,6 @@ struct TimelineTable: NSViewRepresentable {
             // Reported from inside the row's layout, perhaps under a pointer that has stopped moving.
             DispatchQueue.main.async { [weak self] in self?.placeTooltip() }
         }
-        configuration.context.onPartsMoved = { [weak self] id in
-            guard let self, id == hoveredID else { return }
-            // Reported from inside the row's layout.
-            DispatchQueue.main.async { [weak self] in self?.placeToolbar() }
-        }
         configuration.scroller.bottom = { [weak self] in
             self?.glide(to: .bottom)
             self?.afterScroll()
@@ -665,11 +658,11 @@ struct TimelineTable: NSViewRepresentable {
         default: break
         }
         let height = known[entry.id]
-        grids[entry.id] = grid(entry, width: height == nil ? width : knownWidth[entry.id] ?? width)
+        grids[entry.id] = grid(entry, rowWidth: height == nil ? rowWidth : knownWidth[entry.id] ?? rowWidth)
         return height ?? estimate(entry)
     }
 
-    private func grid(_ entry: TimelineEntry, width: CGFloat) -> (
+    private func grid(_ entry: TimelineEntry, rowWidth: CGFloat) -> (
         layout: PhotoGridLayout, across: CGFloat, count: Int, below: CGFloat
     )? {
         guard case .message(let row) = entry.kind, !row.joined.isEmpty, !row.hidesMedia,
@@ -726,6 +719,9 @@ struct TimelineTable: NSViewRepresentable {
             rowView.clear(
                 parts.map { $0.insetBy(dx: -margin.width, dy: -margin.height) }, with: patch,
                 scale: context.displayScale)
+            // The buttons keep clear of the same things.
+            guard cell.entry?.id == self.hoveredID else { return }
+            DispatchQueue.main.async { [weak self] in self?.placeToolbar() }
         }
     }
 
@@ -749,7 +745,7 @@ struct TimelineTable: NSViewRepresentable {
         // Measure the cell that will be shown; another timeline or a reused cell can have different local state.
         let height = max(1, ceil(cell.height(width: width)))
         known[entry.id] = height
-        knownWidth[entry.id] = width
+        knownWidth[entry.id] = rowWidth
         if shown == nil { cell.frame = NSRect(x: 0, y: 0, width: width, height: height) }
         return previous != height
     }
@@ -838,7 +834,7 @@ struct TimelineTable: NSViewRepresentable {
             (Range(table.rows(in: rect)) ?? 0..<0).filter {
                 let id = rows[$0].id
                 return rows[$0].kind != .spacer && rows[$0].kind != .end
-                    && (known[id] == nil || knownWidth[id] != width)
+                    && (known[id] == nil || knownWidth[id] != rowWidth)
             })
         guard !pending.isEmpty else { return false }
         let anchor = position ?? self.position(excluding: pending)
@@ -885,7 +881,7 @@ struct TimelineTable: NSViewRepresentable {
             default: break
             }
             let id = rows[$0].id
-            let needsHeight = known[id] == nil || knownWidth[id] != width
+            let needsHeight = known[id] == nil || knownWidth[id] != rowWidth
             return (needsHeight || prepared[id]?.entry != rows[$0])
                 && table.view(atColumn: 0, row: $0, makeIfNecessary: false) == nil
         }.sorted { abs($0 - shown.location) < abs($1 - shown.location) }
@@ -917,7 +913,7 @@ struct TimelineTable: NSViewRepresentable {
             guard height != measured else { return }
             preservingPosition(contentChange: true) {
                 self.known[id] = height
-                self.knownWidth[id] = self.width
+                self.knownWidth[id] = self.rowWidth
                 self.noteHeights([row])
             }
         }
@@ -1205,7 +1201,7 @@ struct TimelineTable: NSViewRepresentable {
     ) {
         var held = opened ? kept ?? position() : nil
         let before: (height: CGFloat, entry: TimelineMessageEntry)?
-        if contentChange, case .anchored(let id, _, _) = held, knownWidth[id] == width,
+        if contentChange, case .anchored(let id, _, _) = held, knownWidth[id] == rowWidth,
             let height = known[id], let row = index[id], case .message(let entry) = rows[row].kind
         {
             before = (height, entry)
@@ -1407,7 +1403,8 @@ struct TimelineTable: NSViewRepresentable {
 
     /// The next settle may never see the original anchor after it changes height.
     private func measureAnchor(_ id: String) {
-        guard let row = index[id] ?? pictures[id]?.row, known[rows[row].id] == nil || knownWidth[rows[row].id] != width
+        guard let row = index[id] ?? pictures[id]?.row,
+            known[rows[row].id] == nil || knownWidth[rows[row].id] != rowWidth
         else { return }
         prepare(row)
         noteHeights([row])
@@ -1754,7 +1751,6 @@ struct TimelineTable: NSViewRepresentable {
         } else {
             preservingPosition(keeping: tiling) {}
         }
-        groundChanged()
     }
 
     @objc private func liveScrollStarted() {
@@ -1962,7 +1958,7 @@ struct TimelineTable: NSViewRepresentable {
             key.sessionID == configuration.context.matrix?.notificationSessionID
         else { return }
         var heights: [String: (fingerprint: Int, height: CGFloat)] = [:]
-        for (id, height) in known where knownWidth[id] == width {
+        for (id, height) in known where knownWidth[id] == rowWidth {
             if let row = index[id] { heights[id] = (fingerprint(rows[row]), height) }
         }
         TimelineMemory.heights.removeAll { $0.key == key }
@@ -1978,7 +1974,7 @@ struct TimelineTable: NSViewRepresentable {
         for row in rows {
             if let kept = held.rows[row.id], kept.fingerprint == fingerprint(row) {
                 known[row.id] = kept.height
-                knownWidth[row.id] = width
+                knownWidth[row.id] = rowWidth
             }
         }
     }
@@ -2241,7 +2237,7 @@ struct TimelineTable: NSViewRepresentable {
             height: clip.height - insets.top - insets.bottom)
 
         // Past the text's edge, so the last icon lines up with it; a compact row has its ticks there.
-        let end = edge + (compact ? 0 : m(6))
+        let end = edge + (compact ? (context.isThread ? -m(2) : 0) : m(6))
         let line = NSRect(
             x: end - width - m.sp12, y: band.minY + inset, width: width + m.sp12, height: m.naturalLine(.reading))
         let beside = MessageRow.toolbarBand(m, band: band, firstLine: line)
@@ -2672,6 +2668,8 @@ final class TimelineCell: NSView {
     /// Where its texts' lines are, in `content`'s coordinates.
     var textFrames: [CGRect] {
         func frames(in view: NSView) -> [CGRect] {
+            // A table's words scroll under its card, which is a part.
+            if view is TableTextView { return [] }
             if let text = view as? MessageTextView { return [text.convert(text.usedFrame, to: host.view)] }
             return view.subviews.flatMap(frames)
         }
@@ -2820,11 +2818,8 @@ struct TimelineRow: View, Equatable {
                     \.mentions, MentionContext(me: context.matrix?.user?.id, members: context.matrix?.members ?? [])
                 )
                 .environment(\.reportsRowParts, reportsParts)
-                .onPreferenceChange(RowPartFrames.self) { [context, onParts, id = entry.id] frames in
-                    MainActor.assumeIsolated {
-                        onParts(frames)
-                        context.onPartsMoved(id)
-                    }
+                .onPreferenceChange(RowPartFrames.self) { [onParts] frames in
+                    MainActor.assumeIsolated { onParts(frames) }
                 }
                 .coordinateSpace(.named(Self.space))
         }

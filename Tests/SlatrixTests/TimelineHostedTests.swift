@@ -222,11 +222,11 @@ struct TimelineHostedTests {
                 if case .message = cell.entry?.kind, ceil(cell.height(width: frame.width)) != frame.height {
                     faults.append("\(id) is \(frame.height) tall")
                 }
-                if let row = cell.superview as? TimelineRowView, let ground = row.clearing.presentation(),
-                    let layer = row.layer, let shown = layer.presentation(),
-                    abs(ground.position.y - row.clearing.position.y - (shown.position.y - layer.position.y)) > 0.5
-                {
-                    faults.append("the ground of \(id) is not under it")
+                let row = cell.superview as? TimelineRowView
+                let ground = row?.clearing.presentation().map { $0.convert(CGPoint.zero, to: pane).y }
+                let place = row?.layer?.presentation().map { $0.convert($0.bounds, to: pane).minY }
+                if ground == nil || place == nil || abs(ground! - place!) > 0.5 {
+                    faults.append("the ground of \(id) is at \(ground ?? .nan), not under it")
                 }
                 end = frame.maxY
             }
@@ -2562,6 +2562,33 @@ struct TimelineHostedTests {
         #expect(uncleared(harness) == [])
     }
 
+    // capability: app.themes
+    @Test("The wallpaper goes on right beside a table wider than its card")
+    func groundOfAWideTable() async throws {
+        let appearance = AppearanceStore()
+        let saved = appearance.chatWallpaper
+        defer { appearance.chatWallpaper = saved }
+        appearance.chatWallpaper = true
+        let cells = (0..<14).map { "<td>A long heading \($0)</td>" }.joined()
+        var message = Self.messages(0..<1)[0]
+        message.formattedBody = "<table><tr>\(cells)</tr><tr>\(cells)</tr></table>"
+        let harness = Harness(messages: [message], width: 1_400)
+        defer { harness.close() }
+        await settle(harness) { harness.cell(showing: message.eventID) != nil }
+        harness.window.orderFrontRegardless()
+        let cell = try #require(harness.cell(showing: message.eventID))
+        let row = try #require(cell.superview as? TimelineRowView)
+        try #require(Harness.views(in: cell.content).contains { $0 is TableTextView && $0.frame.width > 800 })
+        #expect(
+            await eventually {
+                harness.hosting.displayIfNeeded()
+                return row.patches.sublayers?.isEmpty == false
+            })
+        // As far past the card's edge as past any other's.
+        let edge = (cell.bounds.width + ConversationGrid.rowWidth) / 2
+        #expect(row.patches.sublayers?.allSatisfy { $0.frame.maxX < edge + 40 } == true)
+    }
+
     /// The messages on screen with a line of text, or a face, on the wallpaper.
     private func uncleared(_ harness: Harness) -> [String] {
         harness.layout()
@@ -2580,11 +2607,10 @@ struct TimelineHostedTests {
                     parts.append(text.convert(used, to: cell.content))
                 }
             }
-            if harness.appearance.density == .comfortable, !entry.grouped {
-                let column = (cell.bounds.width - ConversationGrid.rowWidth) / 2
-                parts.append(CGRect(x: column + 24, y: 28, width: 28, height: 20))
-            }
-            let clear = (row.patches.sublayers ?? []).map(\.frame)
+            // The face, or the time that shows in its place under the pointer.
+            let column = (cell.bounds.width - ConversationGrid.rowWidth) / 2
+            parts.append(CGRect(x: column + 24, y: entry.grouped ? 7 : 28, width: 28, height: entry.grouped ? 12 : 20))
+            let clear = (row.patches.sublayers ?? []).map { cell.content.convert($0.frame, from: row) }
             return parts.allSatisfy { part in clear.contains { $0.contains(part) } } ? nil : entry.message.id
         }
     }

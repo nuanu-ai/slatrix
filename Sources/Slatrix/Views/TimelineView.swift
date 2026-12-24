@@ -942,7 +942,7 @@ struct MessageRow: View {
                 .overlay(alignment: .topTrailing) {
                     if let seen, !pendingSend {
                         ReadTicks(read: seen.read).help(seen.tooltip ?? "")
-                            .fixedSize()
+                            .fixedSize().rowPart()
                             .frame(width: 0, alignment: .leading)
                             .offset(x: isThread ? -m(2) : m(2), y: m.sp2)
                     }
@@ -959,7 +959,8 @@ struct MessageRow: View {
                         .fixedSize()
                         .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
                         .help(fullTime)
-                        .frame(width: m.avatar, alignment: .trailing)
+                        // With or without the time in it, so the wallpaper doesn't come and go under the pointer.
+                        .frame(width: m.avatar, alignment: .trailing).rowPart()
                         .contentTransition(.opacity)
                         .overlay(alignment: .trailing) {
                             if grouped {
@@ -969,7 +970,7 @@ struct MessageRow: View {
                                     }
                                     marks
                                 }
-                                .fixedSize().rowPart()
+                                .fixedSize()
                                 // Hidden rather than gone, or the clock would count its delay again after a hover.
                                 .opacity(hovered ? 0 : 1)
                             }
@@ -1050,7 +1051,7 @@ struct MessageRow: View {
                 )
             }
             if message.isEdited && (!message.showsMessageBody || message.kind == "m.room.encrypted") {
-                Text("(edited)").font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
+                Text("(edited)").font(m.font(.subheadline)).foregroundStyle(colors.textSecondary).rowPart()
             }
         }
     }
@@ -1133,7 +1134,7 @@ struct MessageRow: View {
                 ReactionChip(mine: false) {
                     Image(systemName: "face.smiling").font(m.font(.body)).foregroundStyle(colors.textSecondary)
                 }
-            }.buttonStyle(.chip).disabled(actions.openReactions == nil).help("Add reaction")
+            }.buttonStyle(.chip).disabled(actions.openReactions == nil).help("Add reaction").rowPart()
                 .opacity(hovered ? 1 : 0).animation(Motion.hover(hovered), value: hovered)
                 .allowsHitTesting(hovered).accessibilityHidden(!hovered)
         }
