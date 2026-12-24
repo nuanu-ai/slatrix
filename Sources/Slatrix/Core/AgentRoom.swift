@@ -117,7 +117,7 @@ enum AgentRoom {
         in rooms: [Room], root: String?, after: String?, mentionsOnly: Bool, user: String,
         until deadline: ContinuousClock.Instant, place: @MainActor @Sendable (String) throws -> String?,
         move: @MainActor @Sendable (String, String) throws -> Void
-    ) async throws -> (roomID: String, messages: [AgentMessage], place: String)? {
+    ) async throws -> [(roomID: String, messages: [AgentMessage], place: String)] {
         func newest(in room: Room) async throws -> String? {
             try await load(room, root: nil, pageSize: 20) { !$0.isEmpty }.events.last?.id
         }
@@ -142,17 +142,15 @@ enum AgentRoom {
         }
         defer { end.cancel() }
         var after = after
-        for await index in changes {
+        var all: [(roomID: String, messages: [AgentMessage], place: String)] = []
+        var left = 100
+        /// Adds what is new in a channel to the answer.
+        func look(at index: Int) async throws {
             let room = rooms[index]
             var start = after
             if start == nil { start = try await place(room.id()) }
-            guard let start else { continue }
-            let events: ArraySlice<EventTimelineItem>
-            do { events = try await self.events(after: start, in: room) } catch let error as MatrixServiceError {
-                // Too much has come since the last wait, so the next one starts from now. A wrong ID changes nothing.
-                if after == nil, let last = try? await newest(in: room) { try await move(room.id(), last) }
-                throw error
-            }
+            guard let start else { return }
+            let events = try await self.events(after: start, in: room)
             after = nil
             var (news, heard) = ([ChatMessage](), start)
             for event in events {
@@ -173,14 +171,36 @@ enum AgentRoom {
                     if isNews { news.append(message) }
                 }
                 heard = event.id
-                if news.count == 100 { break }
+                if news.count == left { break }
             }
             // The place before the news stands until they are delivered.
             try await move(room.id(), news.isEmpty ? heard : start)
-            if !news.isEmpty { return (room.id(), news.map(AgentMessage.init), heard) }
+            if !news.isEmpty { all.append((room.id(), news.map(AgentMessage.init), heard)) }
+            left -= news.count
+        }
+        // What is there already comes in one answer, and after that whatever comes first.
+        var round = Array(rooms.indices)
+        var next = changes.makeAsyncIterator()
+        while !round.isEmpty {
+            var failed: (room: Room, error: Error)?
+            for index in round where left > 0 {
+                do { try await look(at: index) } catch { failed = failed ?? (rooms[index], error) }
+            }
+            try Task.checkCancellation()
+            // One channel's trouble hides nothing of the others: it is told once there is nothing else to tell.
+            if !all.isEmpty { return all }
+            if let failed {
+                // Too much has come since the last wait, so the next one starts from now. A wrong ID changes nothing.
+                if after == nil, failed.error is MatrixServiceError, let last = try? await newest(in: failed.room) {
+                    try await move(failed.room.id(), last)
+                }
+                throw failed.error
+            }
+            guard ContinuousClock.now < deadline, let index = await next.next() else { break }
+            round = [index]
         }
         try Task.checkCancellation()
-        return nil
+        return []
     }
 
     /// Whether a message mentions the account, quotes it or continues a thread it wrote in, as Slack notifies people.

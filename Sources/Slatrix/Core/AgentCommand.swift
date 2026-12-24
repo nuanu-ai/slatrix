@@ -23,7 +23,7 @@ enum AgentCommand: Equatable {
         \(command) identities
         \(command) rooms --as NAME
         \(command) read --as NAME CHANNEL [--thread ID] [--after ID] [--limit 1…100]
-        \(command) wait --as NAME [CHANNEL…] [--thread ID] [--after ID] [--mentions] [--timeout 1…3600]
+        \(command) wait --as NAME [CHANNEL…] [--thread ID] [--after ID] [--mentions] [--timeout 0…3600]
         \(command) send --as NAME CHANNEL [--thread ID] [--notice] TEXT
         \(command) upload --as NAME CHANNEL FILE [--thread ID] [--caption TEXT]
         \(command) download --as NAME CHANNEL ID NEWFILE
@@ -34,6 +34,7 @@ enum AgentCommand: Equatable {
         NAME is an id from identities. CHANNEL is a name or an id from rooms, in single quotes.
         read prints the last 20 messages, oldest first, or with --after the ones that came after that message.
         wait prints new messages from others as soon as there are any, or [] after the timeout, 300 seconds by default.
+        --timeout 0 only looks. One answer has what is new in every channel it listens to, up to 100 messages.
         It goes on from your last wait, or with --after from that message. To get answers, pass the id send printed.
         Without CHANNEL it listens to all of yours. --mentions is for messages that mention you, quote you or
         continue a thread you wrote in.
@@ -153,7 +154,7 @@ enum AgentCommand: Equatable {
             var rest = Array(args[(3 + channels.count)...])
             let mentionsOnly = rest.firstIndex(of: "--mentions").map { rest.remove(at: $0) } != nil
             guard let options = Self.options(rest[...], taking: ["--thread", "--after", "--timeout"]),
-                let seconds = Int(options["--timeout"] ?? "300"), (1...3600).contains(seconds),
+                let seconds = Int(options["--timeout"] ?? "300"), (0...3600).contains(seconds),
                 // A message is in one channel.
                 channels.count == 1 || options["--thread"] == nil && options["--after"] == nil
             else { throw invalid }

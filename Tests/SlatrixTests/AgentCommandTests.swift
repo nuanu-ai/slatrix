@@ -116,8 +116,11 @@ struct AgentCommandTests {
         #expect(
             try AgentCommand(wait + ["#dev", "--after", "$sent", "--thread", "$root"])
                 == .wait("bot", ["#dev"], thread: "$root", after: "$sent", mentionsOnly: false, seconds: 300))
+        #expect(
+            try AgentCommand(wait + ["--timeout", "0"])
+                == .wait("bot", [], thread: nil, after: nil, mentionsOnly: false, seconds: 0))
         for bad in [
-            ["--after", "$sent"], ["#dev", "ops", "--thread", "$root"], ["#dev", "--timeout", "0"],
+            ["--after", "$sent"], ["#dev", "ops", "--thread", "$root"], ["#dev", "--timeout", "-1"],
             ["#dev", "--timeout"], ["#dev", "--limit", "3"],
         ] {
             #expect(throws: (any Error).self) { try AgentCommand(wait + bad) }

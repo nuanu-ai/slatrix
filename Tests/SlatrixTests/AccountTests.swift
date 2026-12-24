@@ -240,11 +240,11 @@ struct AccountTests {
 
     /// Runs a wait as its client does, hearing the answer unless it is gone by then.
     private func hear(
-        _ accounts: Accounts, _ args: [String], isGone: Bool = false
+        _ accounts: Accounts, _ args: [String], timeout: String = "60", isGone: Bool = false
     ) async throws -> [AgentMessage] {
         let delivery = AgentDelivery()
         let reply = try await accounts.execute(
-            ["wait", "--as", "bot"] + args + ["--timeout", "60"], delivery: delivery)
+            ["wait", "--as", "bot"] + args + ["--timeout", timeout], delivery: delivery)
         if !isGone { try delivery.confirm?() }
         return try JSONDecoder().decode([AgentMessage].self, from: Data(reply.utf8))
     }
@@ -318,6 +318,35 @@ struct AccountTests {
         #expect(try await first.value.map(\.channelName) == ["dev"])
         ops.say("two")
         #expect(try await hear(accounts, []).map(\.body) == ["two"])
+
+        // One look brings all there is, and all of it again if the command was gone.
+        dev.say("three")
+        ops.say("four")
+        #expect(try await hear(accounts, [], timeout: "0", isGone: true).map(\.body) == ["three", "four"])
+        let both = try await hear(accounts, [], timeout: "0")
+        #expect(both.map(\.body) == ["three", "four"] && both.map(\.channelName) == ["dev", "ops"])
+        #expect(try await hear(accounts, [], timeout: "0").isEmpty)
+
+        ops.say("once")
+        #expect(try await hear(accounts, ["ops", ops.id()], timeout: "0").map(\.body) == ["once"])
+
+        // A channel that can't tell what is new hides nothing of the others, and says so once they are quiet.
+        dev.cached = [FakeTimelineItem(textEvent("$far", body: "far"))]
+        ops.say("five")
+        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == ["five"])
+        await #expect(throws: (any Error).self) { try await hear(accounts, [], timeout: "0") }
+        #expect(try await hear(accounts, [], timeout: "0").isEmpty)
+
+        // A long absence comes in parts, whichever channels it is in.
+        for number in 0..<60 {
+            dev.say("d\(number)")
+            ops.say("o\(number)")
+        }
+        let parts = [
+            try await hear(accounts, [], timeout: "0"), try await hear(accounts, [], timeout: "0"),
+        ].map { $0.map(\.body) }
+        #expect(parts.map(\.count) == [100, 20])
+        #expect(parts.joined().elementsEqual((0..<60).map { "d\($0)" } + (0..<60).map { "o\($0)" }))
 
         let opened = ops.timelines.all.count
         let last = Task { () -> String in
