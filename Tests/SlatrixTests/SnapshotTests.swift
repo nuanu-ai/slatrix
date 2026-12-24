@@ -981,7 +981,7 @@ struct Snapshots {
         appearance.mode = theme == .dark ? .dark : .light
         appearance.systemIsDark = theme == .dark
         appearance.theme = .glass
-        appearance.chatWallpaper = true
+        appearance.chatWallpaper = false
         appearance.increaseContrast = false
         appearance.workspaceThemes = [:]
         appearance.density = .comfortable

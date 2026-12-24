@@ -1521,7 +1521,7 @@ struct RootView: View {
         channelPanel = panel
     }
     private func channelHeader(_ room: ChatRoom) -> some View {
-        toolbar(grid: false) {
+        toolbar(grid: true) {
             ChannelHeader.Title(matrix: matrix, room: room) { headerAction($0, room: room) }
         } trailing: {
             // In the toolbar, so it never covers or moves a message.
@@ -3772,13 +3772,14 @@ private struct ToolbarGrid: Layout {
                 proposal: ProposedViewSize(size))
             chromeEnd = chromeStart + size.width + spacing
         }
-        let column =
+        // The title keeps to the messages' column, the buttons to the window's corner.
+        let leading =
             grid
-            ? ConversationGrid.column(width: bounds.width / zoom, thread: false, chrome: chromeEnd / zoom)
-            : (leading: max(margin, chromeEnd) / zoom, trailing: (bounds.width - margin) / zoom)
+            ? ConversationGrid.column(width: bounds.width / zoom, thread: false, chrome: chromeEnd / zoom).leading * zoom
+            : max(margin, chromeEnd)
         rest.place(
-            at: CGPoint(x: bounds.minX + column.leading * zoom, y: bounds.midY), anchor: .leading,
-            proposal: ProposedViewSize(width: max(0, column.trailing - column.leading) * zoom, height: bounds.height))
+            at: CGPoint(x: bounds.minX + leading, y: bounds.midY), anchor: .leading,
+            proposal: ProposedViewSize(width: max(0, bounds.width - margin - leading), height: bounds.height))
     }
 }
 

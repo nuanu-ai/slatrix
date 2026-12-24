@@ -21,25 +21,25 @@ enum MessageBlocks {
     /// points, so they sit evenly on the pixel grid.
     static func readingLineSpacing(_ fontSize: CGFloat) -> CGFloat {
         let font = NSFont.systemFont(ofSize: fontSize)
-        return (fontSize * 1.5).rounded() - (font.ascender - font.descender + font.leading).rounded(.up)
+        return (fontSize * TextRole.reading.lineHeight / TextRole.reading.points).rounded()
+            - (font.ascender - font.descender + font.leading).rounded(.up)
     }
     /// Space after a heading, less than before it, so it belongs to what it heads.
     static func headingSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.2 }
     /// Space around a list and at a quote's edge.
-    static func blockSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.43 }
+    static func blockSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.5 }
     /// Space between a list's items, less than around the list, so it holds together.
     static func itemSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.14 }
     /// Space after a line break (`\n`) in prose: enough to tell the next line from a wrapped one at a glance.
     static func lineBreakSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.2 }
     /// Height of the blank line between two paragraphs of prose, which with the line break before it leaves less room
     /// than there is between two messages.
-    static func blankLine(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.37 }
+    static func blankLine(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.5 }
 
     /// h1 and h2 on the macOS title sizes, and h3 to h6 a step above the reading size, scaled from `fontSize`, the
     /// reading size at the current zoom.
     static func headingSize(_ level: Int, _ fontSize: CGFloat) -> CGFloat {
-        let role: TextRole = level == 1 ? .title1 : level == 2 ? .title2 : .title3
-        return fontSize * role.points / TextRole.reading.points
+        fontSize * (level == 1 ? 22 : level == 2 ? 18 : 16) / TextRole.reading.points
     }
 
     /// A list marker and the space after it, in `attributes`, with a bullet in a heavier weight so it reads at any

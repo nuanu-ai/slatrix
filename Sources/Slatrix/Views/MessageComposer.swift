@@ -146,7 +146,7 @@ struct MessageComposer: View {
                 ZStack(alignment: .topLeading) {
                     if text.isEmpty && editor.formats.block == nil {
                         Text(placeholder)
-                            .font(m.font(.reading)).foregroundStyle(muted).lineLimit(1)
+                            .font(m.font(.reading)).foregroundStyle(colors.textTertiary).lineLimit(1)
                             .padding(.leading, m.sp4).padding(.top, m(ComposerNativeEditor.inset))
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
@@ -171,7 +171,7 @@ struct MessageComposer: View {
                     Button {
                         withAnimation(Motion.overlay) { showFormattingBar.toggle() }
                     } label: {
-                        Text("Aa").font(m.font(.body, .semibold))
+                        Text("Aa").font(m.font(.body, .medium))
                             .frame(width: m.iconButton, height: m.iconButton)
                             .background(
                                 showFormattingBar ? colors.selection : .clear,
@@ -182,7 +182,7 @@ struct MessageComposer: View {
                     .buttonStyle(
                         .icon(
                             cornerRadius: m.radius,
-                            restForeground: showFormattingBar ? colors.textPrimary : muted)
+                            restForeground: showFormattingBar ? colors.textPrimary : colors.textTertiary)
                     )
                     .help("Formatting").accessibilityLabel("Formatting")
                     .accessibilityAddTraits(showFormattingBar ? .isSelected : [])
@@ -198,7 +198,7 @@ struct MessageComposer: View {
                             preparingAttachments ? "Preparing attachments" : "Sending message")
                     } else {
                         Button(action: send) {
-                            Image(systemName: isEditing ? "checkmark" : "arrow.up").font(m.font(.body, .bold))
+                            Image(systemName: isEditing ? "checkmark" : "arrow.up").font(m.font(.body, .semibold))
                                 .frame(width: m.iconButton, height: m.iconButton)
                         }
                         .buttonStyle(ComposerSendButtonStyle(active: canSend)).disabled(!canSend)
@@ -218,7 +218,6 @@ struct MessageComposer: View {
                     : (colors.highContrast ? colors.borderStrong : colors.border),
                 lineWidth: 1)
         )
-        .surfaceSheen(cornerRadius: m.composerRadius, active: !editor.isFocused)
         .elevation(editor.isFocused ? .floating : nil, cornerRadius: m.composerRadius, drawsBorder: false)
         .animation(Motion.overlay, value: editor.isFocused)
         // Only the composer box itself disables on `inputDisabled`; floating accessories (reply Retry/Cancel, draft
@@ -453,9 +452,9 @@ struct MessageComposer: View {
         -> some View
     {
         Button(action: action) {
-            Image(systemName: icon).font(m.font(bold ? .body : .reading, bold ? .semibold : .regular))
+            Image(systemName: icon).font(m.font(.body, bold ? .medium : .regular))
                 .frame(width: m.iconButton, height: m.iconButton)
-        }.buttonStyle(.icon(cornerRadius: m.radius, restForeground: muted)).help(label).accessibilityLabel(label)
+        }.buttonStyle(.icon(cornerRadius: m.radius, restForeground: colors.textTertiary)).help(label).accessibilityLabel(label)
     }
 
     private var attachmentStrip: some View {
@@ -822,7 +821,7 @@ private struct ComposerSendButtonStyle: ButtonStyle {
             let shape = RoundedRectangle(cornerRadius: m.radius)
             configuration.label
                 .foregroundStyle(active ? colors.onAccent : colors.textTertiary)
-                .background(active ? colors.accentFill : colors.sunken, in: shape)
+                .background(active ? colors.accentFill : .clear, in: shape)
                 .overlay {
                     if active && (hovering || configuration.isPressed) {
                         shape.fill(colors.scrim.opacity(configuration.isPressed ? 0.5 : 0.25))

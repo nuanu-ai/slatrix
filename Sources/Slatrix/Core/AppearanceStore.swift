@@ -159,7 +159,7 @@ enum MessageDensity: String, CaseIterable, Identifiable {
         }
         workspaceThemes = decodedWorkspaceThemes
 
-        chatWallpaper = defaults.object(forKey: "appearance.chatWallpaper") as? Bool ?? true
+        chatWallpaper = defaults.object(forKey: "appearance.chatWallpaper") as? Bool ?? false
         // Persist migrated Increase contrast before rewriting legacy "contrast" keys so an interrupted launch can retry.
         if let explicitContrast = defaults.object(forKey: "appearance.increaseContrast") as? Bool {
             increaseContrast = explicitContrast

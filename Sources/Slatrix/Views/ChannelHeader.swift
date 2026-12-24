@@ -77,22 +77,20 @@ struct ChannelHeader: View {
                             presence: room.partnerID.flatMap { matrix.presence.dots[$0] }, matrix: matrix,
                             source: room.avatarURL)
                     }
-                    VStack(alignment: .leading, spacing: m(1)) {
-                        HStack(spacing: m.sp4) {
-                            if !room.isDirect {
-                                Image(systemName: room.channelSymbol).font(m.font(.body, .medium))
-                                    .foregroundStyle(colors.textSecondary)
+                    HStack(alignment: .firstTextBaseline, spacing: m.sp12) {
+                        HStack(alignment: .firstTextBaseline, spacing: m.sp4) {
+                            if room.isPrivate, !room.isDirect {
+                                Image(systemName: room.channelSymbol).font(m.font(.caption, .medium))
+                                    .foregroundStyle(colors.textTertiary)
                             }
                             Text(room.name).font(m.font(.title3, .semibold))
                                 .foregroundStyle(colors.textPrimary)
-                            Image(systemName: "chevron.down").font(m.font(.subheadline, .semibold))
-                                .foregroundStyle(colors.textSecondary)
-                        }
+                        }.layoutPriority(1)
                         // Who is typing shows under the name, as Telegram shows it, in place of the topic.
                         if let typing {
                             ShimmerText(text: typing)
                         } else if !room.topic.isEmpty {
-                            Text(room.topic).font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+                            Text(room.topic).font(m.font(.caption)).foregroundStyle(colors.textTertiary)
                         }
                     }.lineLimit(1).truncationMode(.tail).animation(Motion.content, value: typing)
                 }

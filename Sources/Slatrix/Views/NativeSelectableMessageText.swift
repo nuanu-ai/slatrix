@@ -253,7 +253,6 @@ struct NativeSelectableMessageText: NSViewRepresentable {
     var menuCommands: () -> [MessageMenuCommand]
     var onOpenURL: (URL) -> Void
     @Environment(\.lineLimit) private var lineLimit
-    @Environment(\.metrics) private var metrics
 
     /// `make` puts a text view on the container it gets.
     static func textView<View: MessageTextView>(_ make: (NSTextContainer) -> View) -> View {
@@ -271,6 +270,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         let view = withExtendedLifetime(storage) { make(container) }
         view.wantsLayer = true
         view.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        // A text view that gets narrower keeps what it drew past its new edge.
+        view.clipsToBounds = true
         view.drawsBackground = false
         view.isEditable = false
         view.isSelectable = true
@@ -313,11 +314,6 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         context.coordinator.onOpenURL = onOpenURL
         context.coordinator.onOpenSender = onOpenSender
         view.menuCommands = menuCommands
-        if view.measure != metrics.measure {
-            view.measure = metrics.measure
-            context.coordinator.sizes = [:]
-            context.coordinator.singleLine = nil
-        }
         view.isCovered = context.environment.isCovered
         if limitChanged {
             view.textContainer?.maximumNumberOfLines = maxLines
@@ -392,7 +388,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageTextView, context: Context) -> CGSize? {
         let isProbe = proposal.width == nil
         let width = max(1, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? Self.fallbackWidth)
-        let layoutWidth = floor(min(width, nsView.measure))
+        let layoutWidth = floor(width)
         let line = CGFloat(ceil(fontSize + 3))
         // Stacks probe with a zero width; laying text out a glyph per line would be the costliest layout of all.
         guard layoutWidth >= fontSize * 2 else { return CGSize(width: width, height: line) }
@@ -410,7 +406,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             return CGSize(width: width, height: fontSize + 4)
         }
         let previousWidth = container.containerSize.width
-        let liveWidth = floor(min(nsView.bounds.width, nsView.measure))
+        let liveWidth = floor(nsView.bounds.width)
         let restoreLive = isProbe && liveWidth > 0 && previousWidth == liveWidth && liveWidth != layoutWidth
         if previousWidth != layoutWidth {
             nsView.isMeasuring = true
@@ -642,12 +638,9 @@ class MessageTextView: NSTextView {
 
     /// True while `sizeThatFits` temporarily adjusts the text container width, preventing re-entrant frame syncs.
     var isMeasuring = false
-    /// The longest its lines get, however wide the view.
-    var measure = CGFloat.greatestFiniteMagnitude {
-        didSet { if measure != oldValue { needsLayout = true } }
-    }
 
     override func setFrameSize(_ newSize: NSSize) {
+        if newSize.width != frame.width { needsDisplay = true }
         super.setFrameSize(newSize)
         syncContainerWidth()
     }
@@ -659,7 +652,7 @@ class MessageTextView: NSTextView {
 
     private func syncContainerWidth() {
         guard !isMeasuring, let container = textContainer, !container.widthTracksTextView else { return }
-        let target = floor(min(bounds.width, measure))
+        let target = floor(bounds.width)
         guard target > 0, container.containerSize.width != target else { return }
         container.containerSize = NSSize(width: target, height: CGFloat.greatestFiniteMagnitude)
     }

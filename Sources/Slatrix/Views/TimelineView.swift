@@ -851,7 +851,7 @@ struct MessageRow: View {
         let gapAbove = Self.gapAbove(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
         let band = RoundedRectangle(cornerRadius: m.radius)
         layout
-            .conversationRow(m, isThread: isThread)
+            .frame(maxWidth: m(ConversationGrid.rowWidth))
             .background {
                 // A cell shows another message after a scroll; that one's highlight starts afresh, never fading in.
                 band.fill(colors.jumpHighlight).opacity(highlighted ? 1 : 0)
@@ -863,6 +863,7 @@ struct MessageRow: View {
                 Color.clear.hoverFill(hovered, colors.rowHoverTint, in: band).id(message.id)
                     .padding(.horizontal, m.sp8).padding(.top, gapAbove)
             }
+            .conversationRow(m, isThread: isThread)
             .contentShape(Rectangle())
     }
     private var compactGutter: CGFloat { m(42) }
@@ -898,8 +899,8 @@ struct MessageRow: View {
     /// The space above a row's first line. With `bottomInset`, more than a blank line leaves between two paragraphs of
     /// one message, and more again above a new sender.
     static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
-        if compact { return m(5) }
-        return grouped && !followsAttachment ? m.sp8 : m.sp16
+        if compact || grouped && !followsAttachment { return m(5) }
+        return m.sp20
     }
     /// The same under every row: grouping can change as history arrives, and the text keeps its distance from the
     /// next row.
@@ -990,7 +991,7 @@ struct MessageRow: View {
                             Button {
                                 actions.openProfile?()
                             } label: {
-                                Text(message.senderName).font(m.font(.reading, .semibold))
+                                Text(message.senderName).font(m.font(.body, .semibold))
                                     .foregroundStyle(colors.textPrimary).lineLimit(1)
                             }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor()
                                 .help("View \(message.senderName)’s profile").accessibilityLabel(message.senderName)
@@ -1005,7 +1006,7 @@ struct MessageRow: View {
                                 SendingClock(
                                     sentAt: waitingSince ?? message.timestamp, status: status, showsBlockedLabel: true)
                             }
-                        }.rowPart().padding(.bottom, m.sp2)
+                        }.rowPart()
                     }
                     if !message.isRedacted, let replyPreview { replyPreview.id(message.id).rowPart() }
                     messageText
@@ -1326,7 +1327,7 @@ private struct ReactionChip<Content: View>: View {
                     .animation(Motion.hover(hovering), value: hovering)
             }
             .overlay {
-                Capsule().strokeBorder(mine ? colors.accentLine : colors.border, lineWidth: 1)
+                Capsule().strokeBorder(mine ? colors.accentLine : .clear, lineWidth: 1)
             }
             .animation(Motion.overlay, value: hovering)
             .onHover { hovering = $0 }
@@ -1928,7 +1929,7 @@ private struct ScrollEdgeHairline: View {
     let top: CGFloat
     @ThemeColors private var colors
     var body: some View {
-        Divider().overlay(colors.border)
+        Rectangle().fill(colors.border).frame(height: 1)
             .opacity(state.contentAbove ? 1 : 0)
             .animation(Motion.overlay, value: state.contentAbove)
             .padding(.top, top)

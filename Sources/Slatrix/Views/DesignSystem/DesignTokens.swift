@@ -9,7 +9,7 @@ enum TextRole: CaseIterable {
     case caption
     /// 13/16: the sidebar, lists, buttons and fields. Unread is semibold.
     case body
-    /// 14/21: messages, message authors and the composer. The one size off the macOS scale.
+    /// 15/24: messages and the composer. Looser than the macOS scale, whose lines are set for labels.
     case reading
     /// 15/20: window, thread and sheet titles; the space name. A message's h3 to h6.
     case title3
@@ -27,7 +27,7 @@ enum TextRole: CaseIterable {
         case .subheadline: 11
         case .caption: 12
         case .body: 13
-        case .reading: 14
+        case .reading: 15
         case .title3: 15
         case .title2: 17
         case .title1: 22
@@ -41,7 +41,7 @@ enum TextRole: CaseIterable {
         switch self {
         case .subheadline: 14
         case .caption, .body: 16
-        case .reading: 21
+        case .reading: 24
         case .title3: 20
         case .title2: 22
         case .title1: 26
@@ -77,9 +77,6 @@ struct Metrics: Equatable {
     func lineSpacing(_ role: TextRole) -> CGFloat {
         max(0, lineHeight(role) - naturalLine(role))
     }
-
-    /// The longest line a message is set in, about 90 characters: past that the eye loses the next line's start.
-    var measure: CGFloat { 640 * zoom }
 
     // 4-pt spacing scale (2 is the hairline half-step).
     var sp2: CGFloat { 2 * zoom }

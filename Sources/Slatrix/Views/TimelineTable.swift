@@ -671,7 +671,7 @@ struct TimelineTable: NSViewRepresentable {
         else { return nil }
         let m = context.metrics
         return (
-            PhotoGridLayout(m), Self.textWidth(rowWidth: width, m, compact: false, isThread: context.isThread),
+            PhotoGridLayout(m), Self.textWidth(rowWidth: rowWidth, m, compact: false, isThread: context.isThread),
             row.joined.count + 1, MessageRow.bottomInset(m)
         )
     }
@@ -688,7 +688,7 @@ struct TimelineTable: NSViewRepresentable {
     // MARK: Heights
 
     /// The width a row lays out at: both conversations and threads span their pane cleanly.
-    private var rowWidth: CGFloat { width }
+    private var rowWidth: CGFloat { min(width, (configuration?.context.metrics ?? Metrics())(ConversationGrid.rowWidth)) }
 
     /// Builds and measures the row ahead of display. Returns whether its measured height changed.
     @discardableResult private func prepare(_ row: Int) -> Bool {
@@ -740,7 +740,7 @@ struct TimelineTable: NSViewRepresentable {
         case .message(let row):
             let line = m.lineHeight(.reading)
             let textWidth = textWidth(rowWidth: rowWidth, m, compact: compact, isThread: isThread)
-            let perLine = max(20, min(textWidth, m.measure) / (m.size(.reading) * 0.5))
+            let perLine = max(20, textWidth / (m.size(.reading) * 0.5))
             // Characters counted as UTF-8 lead bytes: a whole room is estimated at once, and grapheme breaking costs
             // more than this guess is worth. In compact mode the sender name flows inline on the first line.
             var lines: CGFloat = 0
@@ -2733,14 +2733,14 @@ struct TimelineRow: View, Equatable {
 }
 
 extension View {
-    /// Spans the pane width cleanly for both conversations and threads, matching Slack desktop.
+    /// Keeps a row to the conversation's column, centered in a wider pane.
     func conversationRow(_ m: Metrics, isThread: Bool) -> some View {
-        frame(maxWidth: .infinity)
+        frame(maxWidth: m(ConversationGrid.rowWidth)).frame(maxWidth: .infinity)
     }
 
     /// Keeps this view between the edges of `ConversationGrid`'s column, as the composer does under the messages.
     func conversationColumn(_ m: Metrics, isThread: Bool) -> some View {
-        padding(.horizontal, m.conversationInset(thread: isThread)).frame(maxWidth: .infinity)
+        padding(.horizontal, m.conversationInset(thread: isThread)).conversationRow(m, isThread: isThread)
     }
 }
 
@@ -2756,21 +2756,13 @@ private struct TimelineLoadingRow: View {
 }
 
 private struct TimelineWelcomeRow: View {
-    private static let tile: CGFloat = 64
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
     let welcome: TimelineWelcome
     var body: some View {
         let colors = appearance.colors
-        VStack(alignment: .leading, spacing: m.sp12) {
-            Image(
-                systemName: welcome.isDirect
-                    ? "bubble.left.and.bubble.right.fill" : welcome.isPrivate ? "lock.fill" : "number"
-            )
-            .font(m.font(.title1, .semibold)).foregroundStyle(colors.textSecondary)
-            .frame(width: m(Self.tile), height: m(Self.tile))
-            .background(colors.raised, in: RoundedRectangle(cornerRadius: m.radiusPanel))
-            Text(welcome.isDirect || welcome.isPrivate ? welcome.name : "# \(welcome.name)")
+        VStack(alignment: .leading, spacing: m.sp8) {
+            Text(welcome.name)
                 .font(m.font(.largeTitle, .bold)).foregroundStyle(colors.textPrimary)
             Text(
                 !welcome.topic.isEmpty
@@ -2783,7 +2775,8 @@ private struct TimelineWelcomeRow: View {
                 Label("End-to-end encrypted", systemImage: "lock.shield")
                     .font(m.font(.caption)).foregroundStyle(colors.textSecondary)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(m.sp20)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, m.sp20).padding(.top, m.sp40)
+            .padding(.bottom, m.sp12)
     }
 }
 
@@ -2799,18 +2792,14 @@ struct TimelineDayDivider: View {
     var part: Part? = nil
     var body: some View {
         let colors = appearance.colors
-        HStack(spacing: m.sp12) {
-            Rectangle().fill(colors.border.opacity(part == .pill ? 0 : 0.7)).frame(height: 1)
-            Text(label).font(m.font(.subheadline, .medium)).foregroundStyle(colors.textTertiary)
-                .padding(.horizontal, m(10))
-                .frame(height: m(18))
-                .background(colors.canvas, in: Capsule())
-                .overlay(Capsule().strokeBorder(colors.border.opacity(0.75), lineWidth: 1))
-                .opacity(part == .rules ? 0 : 1)
-                // The rules give way to the whole date in a narrow pane.
-                .layoutPriority(1)
-            Rectangle().fill(colors.border.opacity(part == .pill ? 0 : 0.7)).frame(height: 1)
-        }
+        Text(label).font(m.font(.subheadline, .medium)).foregroundStyle(colors.textTertiary)
+            .padding(.horizontal, m(10))
+            .frame(height: m(18))
+            .background(colors.canvas, in: Capsule())
+            // Over messages it needs an edge; in its own row it is a word on the page.
+            .overlay { if part == .pill { Capsule().strokeBorder(colors.border, lineWidth: 1) } }
+            .opacity(part == .rules ? 0 : 1)
+            .frame(maxWidth: .infinity)
         // 18 above the 18 pt capsule: 36 pt in all.
         .frame(height: m(18)).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m(Self.gap))
         // The divider says its day wherever its pill is drawn.
@@ -2881,7 +2870,7 @@ private struct TimelineUnreadDivider: View {
     var body: some View {
         let colors = appearance.colors
         HStack(spacing: m.sp4) {
-            Rectangle().fill(colors.accentFill).frame(height: 1)
+            Rectangle().fill(colors.accentLine).frame(height: 1)
             Text("New").font(m.font(.subheadline, .semibold)).foregroundStyle(colors.accent)
         }
         // As tall as the day's pill, which floats over its middle when a conversation opens here.
