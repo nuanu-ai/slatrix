@@ -2,6 +2,8 @@
 # Builds build/Slatrix.app. Signs ad hoc unless SLATRIX_SIGN_IDENTITY names a
 # real identity (e.g. "Developer ID Application: ..."), which also enables the
 # hardened runtime. SLATRIX_VERSION (e.g. 1.2.3) stamps the bundle version.
+# iCloud Keychain, which shares agents between Macs, opens only to an app that
+# carries the team's Developer ID profile, so an ad hoc build shares nothing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/swift-env.sh
@@ -46,6 +48,13 @@ sign --preserve-metadata=entitlements "$sparkle/XPCServices/Downloader.xpc"
 sign "$sparkle/Autoupdate"
 sign "$sparkle/Updater.app"
 sign "$app/Contents/Frameworks/Sparkle.framework"
-sign "$app"
+if [[ $identity != - ]]; then
+    cp -X Config/Slatrix.provisionprofile "$app/Contents/embedded.provisionprofile"
+    sign --entitlements Config/Slatrix.entitlements "$app"
+else
+    sign "$app"
+fi
 codesign --verify --deep --strict "$app"
+# codesign accepts entitlements the profile doesn't allow, and macOS then kills the app as it starts.
+"$app/Contents/MacOS/Slatrix" --cli --help > /dev/null
 echo "Built $app"

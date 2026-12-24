@@ -115,7 +115,7 @@ struct AccountSettings<CurrentActions: View>: View {
             }
         }.font(m.font(.body)).foregroundStyle(colors.textPrimary)
             .modal(item: $confirming) { agent in
-                let warning = SignOutWarning.agentSession
+                let warning = SignOutWarning.agentSession(agent)
                 ConfirmModal(
                     title: warning.title, message: warning.message, action: warning.action,
                     onConfirm: {

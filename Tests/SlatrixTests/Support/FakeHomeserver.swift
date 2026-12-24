@@ -6,7 +6,7 @@ final class FakeHomeserver: @unchecked Sendable {
     let room: String
     private var messages: [[String: Any]]
     private let highlightsRead: Bool?
-    /// Answers sync, with nothing new. Otherwise sync fails.
+    /// Answers sync, with no rooms, so devices hear of changes to their account's keys. Otherwise sync fails.
     private let syncs: Bool
     private let dropFirstSendResponse: Bool
     private let refusesDeletions: Bool
@@ -42,11 +42,37 @@ final class FakeHomeserver: @unchecked Sendable {
     private var sent: [String: String] = [:]
     /// Accounts whose registration this server has seen, answered or not.
     private var registrations: [String] = []
+    private var passwords: [String: String] = [:]
     private func attempts(_ username: String) -> Int { registrations.count { $0 == username } }
-    private var deviceKeys: [String: Any]?
-    private var identityPassword: String?
-    /// The password that authorized the account's cross-signing keys; nil until the server has them.
-    var crossSigningPassword: String? { queue.sync { identityPassword } }
+    private var logins: [String: Int] = [:]
+    private var loginError: String?
+    private var beforeLogin: (@Sendable () -> Void)?
+    /// Runs this when the next sign-in reaches the server, before it answers.
+    func onNextLogin(_ action: @escaping @Sendable () -> Void) { queue.sync { beforeLogin = action } }
+    /// Turns every sign-in down with this error code, or accepts them again.
+    func refuseLogins(_ code: String?) { queue.sync { loginError = code } }
+    private var deviceKeys: [String: [String: [String: Any]]] = [:]
+    /// The public cross-signing keys, as uploaded: one account's worth.
+    private var identity: [String: [String: Any]] = [:]
+    private var accountData: [String: [String: Any]] = [:]
+    private var backup: [String: Any]?
+    /// The account's identity as others see it. Resetting the identity changes it.
+    var identityKey: String? { queue.sync { Self.publicKey(identity["master_key"]) } }
+    /// The devices the account's current identity vouches for.
+    var signedDevices: Set<String> {
+        queue.sync {
+            guard let key = Self.publicKey(identity["self_signing_key"]) else { return [] }
+            return Set(
+                deviceKeys.flatMap { user, devices in
+                    devices.filter {
+                        ($0.value["signatures"] as? [String: [String: String]])?[user]?["ed25519:" + key] != nil
+                    }.keys
+                })
+        }
+    }
+    private static func publicKey(_ key: [String: Any]?) -> String? {
+        (key?["keys"] as? [String: String])?.values.first
+    }
     private var dropped: String?
     private var replayed = false
     var retriedDroppedSend: Bool { queue.sync { replayed } }
@@ -148,6 +174,7 @@ final class FakeHomeserver: @unchecked Sendable {
             auth["type"] == "m.login.dummy", let username = body["username"] as? String
         {
             registrations.append(username)
+            passwords[username] = password
             switch username {
             // The server took "lost" but its answer went missing. It never took the first "interrupted", and took the
             // first "late" only by the time of the second.
@@ -172,42 +199,82 @@ final class FakeHomeserver: @unchecked Sendable {
             let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
             let identifier = body?["identifier"] as? [String: String]
             let user = identifier?["user"] ?? ""
+            beforeLogin?()
+            beforeLogin = nil
+            if let loginError { return (403, ["errcode": loginError, "error": "Refused"]) }
+            if let password = passwords[user], body?["password"] as? String != password {
+                return (403, ["errcode": "M_FORBIDDEN", "error": "Wrong password"])
+            }
             if ["interrupted", "late"].contains(user), attempts(user) < 2 {
                 return (403, ["errcode": "M_FORBIDDEN", "error": "No such account"])
             }
             let id =
                 ["waiting", "lost", "interrupted", "late", "nameless"].contains(user)
                 ? "@\(user):localhost" : "@me:localhost"
-            return (200, ["access_token": "test", "user_id": id, "device_id": "TEST"])
+            logins[id, default: 0] += 1
+            let device = logins[id] == 1 ? "TEST" : "TEST\(logins[id]!)"
+            return (200, ["access_token": "test", "user_id": id, "device_id": device])
         }
         if method == "POST", path.hasSuffix("/logout") { return (200, [:]) }
         if method == "PUT", path.hasSuffix("/displayname") { return (200, [:]) }
         if method == "POST", path.hasSuffix("/keys/upload") {
             let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
-            deviceKeys = body?["device_keys"] as? [String: Any] ?? deviceKeys
+            if let keys = body?["device_keys"] as? [String: Any], let user = keys["user_id"] as? String,
+                let device = keys["device_id"] as? String
+            {
+                deviceKeys[user, default: [:]][device] = keys
+            }
             return (200, ["one_time_key_counts": ["signed_curve25519": 50]])
         }
         if method == "POST", path.hasSuffix("/keys/query") {
-            guard let keys = deviceKeys, let user = keys["user_id"] as? String,
-                let device = keys["device_id"] as? String
-            else { return (200, ["device_keys": [:]]) }
-            return (200, ["device_keys": [user: [device: keys]]])
+            var answer: [String: Any] = ["device_keys": deviceKeys]
+            for (kind, key) in identity {
+                if let user = key["user_id"] as? String { answer[kind + "s"] = [user: key] }
+            }
+            return (200, answer)
         }
-        if method == "PUT", path.contains("/account_data/") { return (200, [:]) }
+        // /_matrix/client/v3/user/{user}/account_data/{type}
+        if segments.count == 7, segments[5] == "account_data" {
+            if method == "PUT" {
+                accountData[segments[6]] = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any]
+                return (200, [:])
+            }
+            if let content = accountData[segments[6]] { return (200, content) }
+        }
+        if path.hasSuffix("/room_keys/version") {
+            if method == "POST" {
+                backup = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any]
+                backup?.merge(["version": "1", "count": 0, "etag": "0"]) { $1 }
+            }
+            if let backup { return (200, backup) }
+        }
         if method == "POST", path.hasSuffix("/keys/device_signing/upload") {
             let body = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
             guard body?["master_key"] != nil, let auth = body?["auth"] as? [String: Any],
-                let password = auth["password"] as? String
+                let password = auth["password"] as? String, passwords.values.contains(password)
             else { return (401, ["flows": [["stages": ["m.login.password"]]], "params": [:], "session": "identity"]) }
-            identityPassword = password
+            identity = body?.filter { $0.key.hasSuffix("_key") }.compactMapValues { $0 as? [String: Any] } ?? [:]
             return (200, [:])
         }
-        if method == "POST", path.hasSuffix("/keys/signatures/upload") { return (200, ["failures": [:]]) }
+        if method == "POST", path.hasSuffix("/keys/signatures/upload") {
+            let body = try? JSONSerialization.jsonObject(with: payload) as? [String: [String: [String: Any]]]
+            for (user, objects) in body ?? [:] {
+                for (id, object) in objects where deviceKeys[user]?[id] != nil {
+                    var signatures = deviceKeys[user]?[id]?["signatures"] as? [String: [String: String]] ?? [:]
+                    signatures.merge(object["signatures"] as? [String: [String: String]] ?? [:]) {
+                        $0.merging($1) { $1 }
+                    }
+                    deviceKeys[user]?[id]?["signatures"] = signatures
+                }
+            }
+            return (200, ["failures": [:]])
+        }
         if path.hasSuffix("/sync") {
             syncCount += 1
             if rejectsToken { return (401, ["errcode": "M_UNKNOWN_TOKEN", "error": "Revoked"]) }
             if syncs {
-                return (200, ["pos": "\(syncCount)", "lists": [:], "rooms": [:], "extensions": [String: Any]()])
+                let changed = ["e2ee": ["device_lists": ["changed": Array(deviceKeys.keys)]]]
+                return (200, ["pos": "\(syncCount)", "lists": [:], "rooms": [:], "extensions": changed])
             }
         }
         if rejectsToken { return (401, ["errcode": "M_UNKNOWN_TOKEN", "error": "Revoked"]) }

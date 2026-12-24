@@ -123,6 +123,8 @@ import Testing
             AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude"))
         let agent = try #require(created)
         let folder = root.path("data").appendingPathComponent("Sessions/\(try #require(agent.agentStoreID))")
+        // Signing the device still writes to the store.
+        #expect(await eventually { (try? credentials.agents().first?.recoveryKey) != nil })
         await agent.stopForChecks()
         // A file in the folder's place stands in for a store the app can't open.
         try FileManager.default.removeItem(at: folder)
@@ -186,21 +188,6 @@ import Testing
         accounts.signedOut(agent, signingInAgain: true, agent: expired)
         #expect(await eventually { accounts.current.user?.id == "@me:localhost" && accounts.pendingAgents.isEmpty })
         #expect(accounts.current === agent && !agent.sessionExpired)
-        await agent.stopForChecks()
-    }
-
-    @Test("A new agent signs its own device, so people on Element can exchange encrypted messages with it")
-    func signedDevice() async throws {
-        let server = try await FakeHomeserver(room: "!dev:localhost", messages: [])
-        let root = try TemporaryDirectory()
-        let credentials = SecureSessionStore(file: root.path("sessions"))
-        let accounts = Accounts(credentials: credentials, roots: [root.path("data"), root.path("cache")])
-        accounts.current.user = ChatUser(id: "@owner:example.org", name: "Owner")
-        let created = try await accounts.createAgent(
-            AgentForm(homeserver: server.url, username: "me", displayName: "Owner · Claude"))
-        let agent = try #require(created)
-        let password = try #require(credentials.agents().first?.password)
-        #expect(await eventually { server.crossSigningPassword == password })
         await agent.stopForChecks()
     }
 

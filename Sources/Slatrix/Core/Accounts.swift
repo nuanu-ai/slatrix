@@ -8,6 +8,7 @@ import Observation
     private(set) var restored = false
     private let credentials: SecureSessionStore
     private let roots: [URL]
+    private let cloud: AgentCloud?
     private(set) var services: [MatrixService]
     private(set) var current: MatrixService
     // A quick return must not reuse a view whose attachment store has already closed.
@@ -17,9 +18,12 @@ import Observation
 
     private var savedAgents: [SavedAgent] = []
     private(set) var creatingAgent = false
+    private var syncing = false
+    /// The agent from another Mac that's signing in at the moment. It has no row in Accounts & Agents until it's in.
+    private var arriving: UUID?
 
     var pendingAgents: [SavedAgent] {
-        savedAgents.filter { agent in
+        savedAgents.filter { $0.id != arriving }.filter { agent in
             agent.phase != .configured || !services.contains { $0.user?.id == agent.userID && !needsSignIn($0) }
         }
     }
@@ -55,7 +59,7 @@ import Observation
 
     var settingsAccounts: [(id: UUID, account: SettingsAccount)] {
         var signedIn = services.filter { $0.user != nil }
-        let agents = savedAgents.map { agent -> (UUID, SettingsAccount) in
+        let agents = savedAgents.filter { $0.id != arriving }.map { agent -> (UUID, SettingsAccount) in
             // Only the unfinished setup's own session is represented by its retry row.
             if let index = signedIn.firstIndex(where: {
                 $0.credentials.slot == agent.slot && $0.user?.id == agent.userID
@@ -93,6 +97,8 @@ import Observation
         let lease = try beginSetup()
         defer { try? lease.close() }
         guard !creatingAgent, let agent = pendingAgents.first(where: { $0.id == id }) else { return }
+        // Without its key it has never been in iCloud.
+        if agent.recoveryKey != nil { try cloud?.forget(id) }
         try updateAgent(agent, remove: true)
     }
 
@@ -184,7 +190,7 @@ import Observation
         let occupant = try credentials.scoped(to: agent.slot).load()
         if let occupant, !agent.accepts(occupant.userId) {
             agent.slot = UUID().uuidString
-            try updateAgent(agent)
+            try locked { try updateAgent(agent) }
         }
         let existing = services.first { $0.credentials.slot == agent.slot }
         let service = existing ?? MatrixService(credentials: credentials.scoped(to: agent.slot), storeRoots: roots)
@@ -195,13 +201,16 @@ import Observation
                 homeserver: agent.form.homeserver, username: agent.form.username, password: agent.password,
                 acceptUser: agent.accepts)
         }
+        if agent.arriving != nil { try await finishArrival(agent, on: service) }
         if existing == nil { services.append(service) }
         guard let user = service.user, agent.accepts(user.id), let storeID = service.agentStoreID else {
             throw MatrixServiceError.request("Couldn’t restore the agent. Try again.")
         }
-        sign(service, for: agent)
         // Signing back in must never restore revoked privileges.
-        guard agent.phase != .configured else { return service }
+        guard agent.phase != .configured else {
+            sign(service, for: agent)
+            return service
+        }
         if agent.phase != .registered {
             agent.phase = .registered
             agent.userID = user.id
@@ -214,12 +223,107 @@ import Observation
         }
         agent.phase = .configured
         try updateAgent(agent)
+        sign(service, for: agent)
         return service
     }
 
-    /// Runs beside the setup, which doesn't depend on it, and again at every launch until it succeeds.
+    /// Runs after the setup, which doesn't depend on it, and again at every launch until it succeeds.
     private func sign(_ service: MatrixService, for agent: SavedAgent) {
-        Task { try? await service.signDevice(password: agent.password) }
+        Task {
+            guard
+                let key = try? await service.signDevice(password: agent.password, recoveryKey: agent.recoveryKey)
+            else { return }
+            // A key that couldn't be saved is replaced at the next launch.
+            try locked {
+                guard var agent = savedAgents.first(where: { $0.id == agent.id }) else { return }
+                agent.recoveryKey = key
+                try updateAgent(agent)
+                share(agent)
+            }
+        }
+    }
+
+    /// Changes the saved agents under the setup lock, which a running setup already holds.
+    private func locked(_ change: () throws -> Void) throws {
+        guard !creatingAgent else { return try change() }
+        let lease = try beginSetup()
+        defer { try? lease.close() }
+        try change()
+    }
+
+    /// Whether this Mac exchanges agents. An agent's account never opens before its owner's.
+    var sharesAgents: Bool {
+        restored && !current.isPreview && services.contains { $0.user != nil && !isAgent($0) }
+    }
+
+    private func share(_ agent: SavedAgent) {
+        guard agent.recoveryKey != nil, let service = services.first(where: { $0.user?.id == agent.userID })
+        else { return }
+        try? cloud?.add(.init(agent: agent, access: access(for: service)))
+    }
+
+    /// Puts in iCloud the agents it lacks, and signs in the ones that came from the owner's other Macs.
+    func syncAgents(now: Date = .now) async {
+        guard let cloud, sharesAgents, !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        // The Keychain can keep its caller waiting.
+        guard let items = try? await Task.detached(operation: { try cloud.load() }).value else { return }
+        for agent in savedAgents where !items.contains(where: { $0.agent.id == agent.id }) {
+            if agent.arriving == nil { share(agent) } else { try? locked { try updateAgent(agent, remove: true) } }
+        }
+        for item in items where !savedAgents.contains(where: { $0.id == item.agent.id && $0.arriving == nil }) {
+            guard let agent = try? claim(item.agent.id, now) else { continue }
+            arriving = agent.id
+            _ = try? await connect(agent)
+            arriving = nil
+        }
+    }
+
+    /// Writes an agent down before it signs in, so that whatever its owner decides meanwhile, in any running copy of
+    /// Slatrix, has something to change. Another attempt has to wait ten minutes.
+    private func claim(_ id: UUID, _ now: Date) throws -> SavedAgent? {
+        var claimed: SavedAgent?
+        try locked {
+            guard sharesAgents, var agent = try cloud?.item(id)?.agent else { return }
+            let here = services.first { $0.user?.id == agent.userID }
+            if let saved = savedAgents.first(where: { $0.userID == agent.userID }) {
+                // Signed in already in its own slot, it only has to finish what a quit cut short.
+                guard let began = saved.arriving,
+                    here.map({ $0.credentials.slot == saved.slot }) ?? (now.timeIntervalSince(began) >= 600)
+                else { return }
+                agent = saved
+            } else if here != nil {
+                return
+            }
+            agent.arriving = now
+            try updateAgent(agent)
+            claimed = agent
+        }
+        return claimed
+    }
+
+    /// An arrival gets its access and is over in one step, or leaves nothing behind.
+    private func finishArrival(_ agent: SavedAgent, on service: MatrixService) async throws {
+        do {
+            try locked {
+                guard var saved = savedAgents.first(where: { $0.id == agent.id }), saved.arriving == agent.arriving,
+                    let storeID = service.agentStoreID
+                else { throw MatrixServiceError.signedOut }
+                guard let item = try cloud?.item(agent.id) else {
+                    try updateAgent(saved, remove: true)
+                    throw MatrixServiceError.signedOut
+                }
+                // After a quit cut it short, its owner may have changed the access here.
+                if grants[storeID] == nil { try keep(item.access, storeID) }
+                saved.arriving = nil
+                try updateAgent(saved)
+            }
+        } catch {
+            do { try await service.logout() } catch { try? await service.logoutLocally() }
+            if service === current { signedOut(service) } else { services.removeAll { $0 === service } }
+            throw error
+        }
     }
 
     /// Who is writing, once there is more than one account: your name, with your ID when another account shares it.
@@ -240,9 +344,12 @@ import Observation
         return services.filter { $0.user.map { MatrixID.localpart($0.id) } == name }
     }
 
-    init(credentials: SecureSessionStore = .shared, roots: [URL] = SessionStores.roots) {
+    init(
+        credentials: SecureSessionStore = .shared, roots: [URL] = SessionStores.roots, cloud: AgentCloud? = nil
+    ) {
         self.credentials = credentials
         self.roots = roots
+        self.cloud = cloud
         let first = MatrixService(credentials: credentials, storeRoots: roots)
         current = first
         services = [first]
@@ -342,9 +449,16 @@ import Observation
         guard let id = service.agentStoreID, services.contains(where: { $0 === service }) else {
             throw MatrixServiceError.signedOut
         }
-        let url = Self.accessURL(id, root: roots[0])
-        try JSONEncoder().encode(access).write(to: url, options: .atomic)
-        grants[id] = access
+        try keep(access, id)
+        // Another Mac starts with the access the agent has when it gets there.
+        if let agent = agent(for: service), agent.arriving == nil {
+            try cloud?.update(.init(agent: agent, access: access))
+        }
+    }
+
+    private func keep(_ access: AgentAccess, _ storeID: String) throws {
+        try JSONEncoder().encode(access).write(to: Self.accessURL(storeID, root: roots[0]), options: .atomic)
+        grants[storeID] = access
     }
 
     /// The event each agent has heard its channels up to, by its account's store and what it waits for. It is saved

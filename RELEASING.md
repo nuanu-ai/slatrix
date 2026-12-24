@@ -21,4 +21,6 @@ The Mac needs three things in its keychain:
 - A notarytool profile, made once with `xcrun notarytool store-credentials`. The script uses the `git-sight` profile unless `SLATRIX_NOTARY_PROFILE` names another.
 - Sparkle's EdDSA key. `scripts/setup-update-key.sh` creates it and writes the public key into `Config/Info.plist`. Back up the keychain item: every installed copy checks updates against that key, so the script never replaces a public key that `Config/Info.plist` already holds.
 
-A fork ships with its own key. Point `SUFeedURL` in `Config/Info.plist` at the fork's releases, delete `SUPublicEDKey`, and run the setup script.
+`Config/Slatrix.provisionprofile` is the team's Developer ID profile, made on developer.apple.com for the App ID `ai.nuanu.slatrix`. macOS opens iCloud Keychain, which shares agents between Macs, only to an app that carries it. The profile names the signing certificate, so a new certificate needs a new profile.
+
+A fork ships with its own profile, its own team and app ID in `Config/Slatrix.entitlements`, and its own update key. For the key, point `SUFeedURL` in `Config/Info.plist` at the fork's releases, delete `SUPublicEDKey`, and run the setup script.
