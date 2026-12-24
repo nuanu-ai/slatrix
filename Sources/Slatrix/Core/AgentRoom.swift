@@ -27,6 +27,9 @@ struct AgentMessage: Codable, Sendable {
         thread = message.threadRootID
     }
 
+    /// What it takes up in an answer of 500 KB, so that one holds up to 100 messages and never more than the socket takes.
+    var share: Int { max(5_000, (try? JSONEncoder().encode(self).count) ?? 0) }
+
     struct File: Codable, Equatable, Sendable {
         let name: String
         let type: String?
@@ -138,7 +141,11 @@ enum AgentRoom {
             if let last { try await move(room.id(), last) }
         }
         for room in rooms {
-            do { try await listen(to: room) } catch { failed = failed ?? (room, error) }
+            do { try await listen(to: room) } catch {
+                // With no place to go on from, what comes to it before the next wait would never be told.
+                guard try await place(room.id()) != nil else { throw error }
+                failed = failed ?? (room, error)
+            }
         }
         let end = Task {
             try await Task.sleep(until: deadline)
@@ -147,13 +154,13 @@ enum AgentRoom {
         defer { end.cancel() }
         var after = after
         /// What is new in a channel, and the place after it.
-        func look(in room: Room) async throws -> (news: [ChatMessage], heard: String)? {
+        func look(in room: Room) async throws -> (news: [AgentMessage], heard: String)? {
             var start = after
             if start == nil { start = try await place(room.id()) }
             guard let start else { return nil }
             let events = try await self.events(after: start, in: room)
             after = nil
-            var (news, heard) = ([ChatMessage](), start)
+            var (news, heard) = ([AgentMessage](), start)
             for event in events {
                 if event.sender != user, let message = messages([event], in: room).first {
                     // A key often comes just after its message.
@@ -169,7 +176,7 @@ enum AgentRoom {
                     // The timeline doesn't tell the thread of a message it can't read, but the event itself does.
                     if !isNews, message.isLocked { isNews = (try? await threadRoot(event.id, in: room)) == root }
                     if isNews, mentionsOnly { isNews = await isAddressed(event, to: user, in: room) }
-                    if isNews { news.append(message) }
+                    if isNews { news.append(AgentMessage(message)) }
                 }
                 heard = event.id
                 if news.count == 100 { break }
@@ -181,24 +188,24 @@ enum AgentRoom {
         var next = changes.makeAsyncIterator()
         // What is there already is looked at however long getting here took.
         repeat {
-            var found: [(room: Room, news: [ChatMessage], heard: String)] = []
+            var found: [(roomID: String, news: [AgentMessage], shares: [Int], heard: String)] = []
             for room in rooms {
                 do {
-                    if let (news, heard) = try await look(in: room) { found.append((room, news, heard)) }
+                    if let (news, heard) = try await look(in: room) {
+                        found.append((room.id(), news, news.map(\.share), heard))
+                    }
                 } catch { failed = failed ?? (room, error) }
             }
             try Task.checkCancellation()
             // The quietest channels come first, so a busy one can't crowd them out of what one answer holds.
-            var (count, size) = (0, 0)
-            let answer = found.sorted { $0.news.count < $1.news.count }.compactMap { room, news, heard in
-                let fits = news.prefix { message in
-                    guard count < 100, size < 500_000 else { return false }
-                    count += 1
-                    size += message.body.utf8.count
-                    return true
-                }
+            var left = 500_000
+            let answer = found.sorted { $0.shares.reduce(0, +) < $1.shares.reduce(0, +) }.compactMap { part in
+                let fits = zip(part.news, part.shares).prefix { _, share in
+                    defer { left -= share }
+                    return left > 0
+                }.map(\.0)
                 return fits.last.map { last in
-                    (room.id(), fits.map(AgentMessage.init), fits.count == news.count ? heard : last.id)
+                    (part.roomID, fits, fits.count == part.news.count ? part.heard : last.id)
                 }
             }
             if !answer.isEmpty { return answer }

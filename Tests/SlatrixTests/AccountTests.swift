@@ -312,7 +312,13 @@ struct AccountTests {
             "@bot:example.org", client: FakeClient(rooms: [dev, ops]), in: scratch, access: access)
         bot.rooms = [ChatRoom(id: dev.id(), name: "dev"), ChatRoom(id: ops.id(), name: "ops")]
 
-        #expect(try await hear(accounts, [], timeout: "0").isEmpty)
+        // What comes to a channel that has no place to go on from would never be told, so its failure is, at once.
+        #expect(try await hear(accounts, ["dev"], timeout: "0").isEmpty)
+        dev.say("zero")
+        ops.buildError = URLError(.notConnectedToInternet)
+        await #expect(throws: (any Error).self) { try await hear(accounts, [], timeout: "0") }
+        ops.buildError = nil
+        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == ["zero"])
 
         // All of it comes again if the command was gone.
         dev.say("three")
@@ -332,7 +338,7 @@ struct AccountTests {
         await #expect(throws: (any Error).self) { try await hear(accounts, [], timeout: "0") }
         #expect(try await hear(accounts, [], timeout: "0").isEmpty)
 
-        // The same goes for a channel that doesn't open.
+        // The same goes for a channel that doesn't open any more.
         ops.buildError = URLError(.notConnectedToInternet)
         dev.say("six")
         #expect(try await hear(accounts, [], timeout: "0").map(\.body) == ["six"])
@@ -348,9 +354,11 @@ struct AccountTests {
         #expect((part + rest).filter { $0 != "quiet" } == (0..<120).map { "d\($0)" })
 
         // Long messages make an answer shorter, or it would be more than the app can send.
-        let long = ["a", "b"].map { String(repeating: $0, count: 400_000) }
-        for body in long + ["short"] { dev.say(body) }
-        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == long)
+        let long = String(repeating: "\\", count: 245_000)
+        let lines = (0..<4).map { "line \($0)" }
+        for body in [long, "short"] { dev.say(body) }
+        for body in lines { ops.say(body) }
+        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == lines + [long])
         #expect(try await hear(accounts, [], timeout: "0").map(\.body) == ["short"])
     }
 
