@@ -279,29 +279,27 @@ struct ThreadFeedRow: View {
     ) -> some View {
         let spacing = MessageBlocks.readingLineSpacing(m.size(role))
         let minLine = ceil(m.size(role) + 3)
+        let text = { (message: ChatMessage) in
+            NativeMessageBody(
+                body: Self.preview(message), formattedBody: message.formattedBody, showsSpoilerControl: false,
+                largeEmoji: false, role: role, textColor: color)
+        }
         Group {
             switch state {
             case .ready where message.isRedacted:
                 Text(ChatMessage.deletedBody).italic().font(m.font(role)).lineSpacing(spacing)
                     .foregroundStyle(colors.textSecondary)
             case .ready:
-                NativeMessageBody(
-                    body: Self.preview(message), formattedBody: message.formattedBody, showsSpoilerControl: false,
-                    largeEmoji: false, role: role, textColor: color
-                ).allowsHitTesting(false)
+                text(message).allowsHitTesting(false)
             case .failed:
                 Text("Preview unavailable").italic().font(m.font(role)).lineSpacing(spacing)
                     .foregroundStyle(colors.textSecondary)
                     .help(root.error ?? latest?.error ?? "Right-click to retry")
             case .snapshot, .loading:
-                // As tall as the message will be. Whether SwiftUI's own text leaves its line spacing under the last of
-                // a limited number of lines depends on the macOS version.
-                NativeMessageBody(
-                    body: Self.plainPreview(shape), formattedBody: nil, showsSpoilerControl: false, largeEmoji: false,
-                    role: role, textColor: color
-                ).hidden()
+                // The message itself holds the place, so it lands at the same height, line breaks and any script included.
+                text(shape).hidden()
                     .overlay(alignment: .topLeading) {
-                        Text(Self.plainPreview(shape)).font(m.font(role)).lineSpacing(spacing).foregroundStyle(color)
+                        Text(Self.preview(shape)).font(m.font(role)).lineSpacing(spacing).foregroundStyle(color)
                             .redacted(reason: .placeholder).accessibilityHidden(true)
                     }
             }
