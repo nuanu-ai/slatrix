@@ -1,5 +1,5 @@
 {
-  "about": "Which words of a message stay on one line where there is room for both, as Russian is set: a word of one or two letters with the next one, and a dash with the word before it. '~' stands for the space that never ends a line. Each case ends in a long word, since the Mac also keeps a short last word with the one before it; in a bubble a short last line leaves room for the time.",
+  "about": "Which words of a message stay on one line where there is room for both, as Russian and its neighbours in Cyrillic are set: a word of one or two letters with the next one, and a dash with the word before it. '~' stands for the space that never ends a line. Each case ends in a long word, since the Mac also keeps a short last word with the one before it; in a bubble a short last line leaves room for the time.",
   "cases": [
     {
       "name": "A preposition goes with the next word",
@@ -30,7 +30,7 @@
       "text": "Отчёт готов~— смотрите, пожалуйста"
     },
     {
-      "name": "Other languages break after any word",
+      "name": "Words in another script break anywhere",
       "text": "Moved it to a new room yesterday"
     }
   ]

@@ -109,11 +109,13 @@ class MessageRowLayoutTest {
         "url" to "https://example.org/rollouts/2026/very-long-path-that-wraps-over-several-lines",
         "arabic" to "سأرسل التقرير قبل نهاية اليوم إن شاء الله، شكرا لكم", "hebrew" to "בסדר גמור, נדבר מחר",
         "prepositions" to "Отчёт готов — посмотрите в канале и до обеда напишите на почту, если что не так",
+        "long word after a preposition" to "Отдали на проектирование",
         "two lines" to "First line\nand more", "tall photo with a caption" to "The view from the window", "short file with a caption" to "Notes",
     )
     private val html = mapOf(
         "code" to "Run <pre><code class=\"language-sh\">./deploy --all --wait\n</code></pre>",
         "quote last" to "Yes<blockquote>Shall we ship?</blockquote>",
+        "bold after a preposition" to "Отчёт готов <b>—</b> посмотрите в <b>канале</b> и до <i>обеда</i> напишите на <a href=\"https://example.org\">почту</a>, если что не так",
         "list" to "<p>The plan:</p><ul><li>check staging</li><li>turn on the flag for one percent</li></ul>",
     )
     private val contents = (texts.keys + html.keys + attachments.keys + listOf("edited", "edited code", "deleted", "encrypted")).toList()
@@ -373,11 +375,23 @@ class MessageRowLayoutTest {
     // capability: message.rich-text
     @Test fun aLineNeverEndsInAPrepositionOrStartsWithADash() {
         show()
-        for (width in 220..420 step 10) {
-            val text = measure(Case("prepositions", width = width)).texts.maxBy { it.lines.size }
+        for (content in listOf("prepositions", "bold after a preposition")) for (width in 220..420 step 10) {
+            val text = measure(Case(content, width = width)).texts.maxBy { it.lines.size }
             val lines = List(text.lines.size) { text.text.substring(text.layout!!.getLineStart(it), text.layout.getLineEnd(it)).trim(' ', '\u00A0') }
             for (line in lines.dropLast(1)) assertTrue("$width dp: $lines", line.split(' ', '\u00A0').last() !in setOf("в", "и", "до", "на"))
             for (line in lines) assertTrue("$width dp: $lines", !line.startsWith("—"))
+        }
+    }
+
+    // A word that fits a line on its own is never torn to keep a preposition with it.
+    @Test fun aPrepositionNeverTearsTheWordAfterIt() {
+        show()
+        for (scale in listOf(1f, 1.3f, 1.6f, 2f)) for (width in 330..420 step 10) {
+            val text = measure(Case("long word after a preposition", width = width, scale = scale)).texts.maxBy { it.lines.size }
+            for (line in 1 until text.lines.size) {
+                val start = text.layout!!.getLineStart(line)
+                assertTrue("$width dp at $scale: ${text.text.substring(0, start)}|${text.text.substring(start)}", text.text[start - 1] in " \u00A0")
+            }
         }
     }
 
