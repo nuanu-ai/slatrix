@@ -849,11 +849,12 @@ struct WindowHostedTests {
                 // Bitmap rows run down from the top; window frames up from the bottom.
                 let top = with.height - Int(rect.maxY * scale)
                 var count = 0
+                let columns = Int(rect.minX * scale)..<Int(rect.maxX * scale)
                 for y in top..<top + Int(rect.height * scale) {
-                    for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
-                        let at = (y * with.width + x) * 4
-                        if abs(Int(with.bytes[at]) - Int(without.bytes[at])) > 4 { count += 1 }
-                    }
+                    let line = (y * with.width + columns.lowerBound) * 4..<(y * with.width + columns.upperBound) * 4
+                    guard with.bytes[line] != without.bytes[line] else { continue }
+                    for at in stride(from: line.lowerBound, to: line.upperBound, by: 4)
+                    where abs(Int(with.bytes[at]) - Int(without.bytes[at])) > 4 { count += 1 }
                 }
                 return count
             }
@@ -861,12 +862,13 @@ struct WindowHostedTests {
                 texts.map { changed($0.insetBy(dx: -8, dy: -2)) }.reduce(0, +), empty.map(changed).reduce(0, +)
             )
         }
+        // Each look takes a tenth of a second or more, so few of them make a long wait.
         func makesWay() -> Bool {
             let doodles = doodles()
             return doodles.under == 0 && doodles.past > 100
         }
 
-        #expect(await eventually { makesWay() }, "\(doodles())")
+        #expect(await eventually(timeout: .milliseconds(100)) { makesWay() }, "\(doodles())")
         for _ in 0..<12 {
             harness.appearance.chatWallpaper = true
             scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY - 300))
@@ -874,7 +876,7 @@ struct WindowHostedTests {
             harness.hosting.layoutSubtreeIfNeeded()
             await drainMainActor()
         }
-        #expect(await eventually { makesWay() }, "\(doodles())")
+        #expect(await eventually(timeout: .milliseconds(100)) { makesWay() }, "\(doodles())")
     }
 
     // capability: app.themes
