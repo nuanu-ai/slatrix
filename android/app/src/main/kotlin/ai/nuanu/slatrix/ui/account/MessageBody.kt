@@ -569,7 +569,8 @@ private fun MessagePieces(pieces: List<Piece>, colors: AppColors, color: Color, 
             val last = index == pieces.lastIndex
             val top = if (index == 0) Modifier else Modifier.padding(top = em * room(pieces[index - 1], piece))
             val ends = if (last && endsMessage) Modifier.endsLastLine { laidOut[index] } else Modifier
-            val longest = (UiMetrics.NarrowLine / em / UiMetrics.LetterWidth).toInt()
+            val indent = em * indents.take((piece as? Piece.Item)?.depth ?: 0).sum()
+            val longest = ((UiMetrics.NarrowLine - indent) / em / UiMetrics.LetterWidth).toInt()
             val styled = remember(piece.lines, colors, style.fontSize, codeSize, emote, edited, last, caption.fontSize, me, longest, onMention) {
                 buildStyledText(piece.lines, colors, style.fontSize, codeSize, emote, edited && last, caption.fontSize, me, longest, onMention)
             }

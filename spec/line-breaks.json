@@ -18,6 +18,10 @@
       "text": "Созвонимся (в~среду) или раздел «О~компании», пожалуйста"
     },
     {
+      "name": "A preposition before a quoted name that starts with another",
+      "text": "Подробности читайте в~«О~компании», пожалуйста"
+    },
+    {
       "name": "A particle belongs to the word before it, so a line may end after it",
       "text": "Тот же канал, пришли бы завтра, успеешь ли сегодня, пожалуйста"
     },

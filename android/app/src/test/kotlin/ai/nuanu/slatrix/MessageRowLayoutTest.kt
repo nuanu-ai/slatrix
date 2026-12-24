@@ -116,6 +116,7 @@ class MessageRowLayoutTest {
         "code" to "Run <pre><code class=\"language-sh\">./deploy --all --wait\n</code></pre>",
         "quote last" to "Yes<blockquote>Shall we ship?</blockquote>",
         "bold after a preposition" to "Отчёт готов <b>—</b> посмотрите в <b>канале</b> и до <i>обеда</i> напишите на <a href=\"https://example.org\">почту</a>, если что не так",
+        "deep list" to "<ul><li>one<ul><li>two<ul><li>Отдали на выходных</li></ul></li></ul></li></ul>",
         "list" to "<p>The plan:</p><ul><li>check staging</li><li>turn on the flag for one percent</li></ul>",
     )
     private val contents = (texts.keys + html.keys + attachments.keys + listOf("edited", "edited code", "deleted", "encrypted")).toList()
@@ -386,8 +387,9 @@ class MessageRowLayoutTest {
     // A word that fits a line on its own is never torn to keep a preposition with it.
     @Test fun aPrepositionNeverTearsTheWordAfterIt() {
         show()
-        for (scale in listOf(1f, 1.3f, 1.6f, 2f)) for (width in 330..420 step 10) {
-            val text = measure(Case("long word after a preposition", width = width, scale = scale)).texts.maxBy { it.lines.size }
+        val cases = listOf(1f, 1.3f, 1.6f, 2f).map { "long word after a preposition" to it } + listOf(1f, 1.3f, 1.6f).map { "deep list" to it }
+        for ((content, scale) in cases) for (width in 330..420 step 10) {
+            val text = measure(Case(content, width = width, scale = scale)).texts.single { "Отдали" in it.text }
             for (line in 1 until text.lines.size) {
                 val start = text.layout!!.getLineStart(line)
                 assertTrue("$width dp at $scale: ${text.text.substring(0, start)}|${text.text.substring(start)}", text.text[start - 1] in " \u00A0")
