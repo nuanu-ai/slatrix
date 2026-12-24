@@ -14,10 +14,11 @@ struct PaneHeader: View {
     var body: some View {
         let colors = appearance.colors
         HStack(spacing: m.sp8) {
-            VStack(alignment: .leading, spacing: m(1)) {
-                Text(title).font(m.font(.title3, .semibold)).foregroundStyle(colors.textPrimary)
+            // Set as the channel's name and topic are beside it.
+            HStack(alignment: .firstTextBaseline, spacing: m.sp12) {
+                Text(title).font(m.font(.title3, .semibold)).foregroundStyle(colors.textPrimary).layoutPriority(1)
                 if let subtitle {
-                    Text(subtitle).font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
+                    Text(subtitle).font(m.font(.caption)).foregroundStyle(colors.textTertiary)
                 }
             }.lineLimit(1)
             Spacer()

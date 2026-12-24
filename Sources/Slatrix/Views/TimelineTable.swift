@@ -2934,12 +2934,12 @@ struct TimelineDayDivider: View {
     var part: Part? = nil
     var body: some View {
         let colors = appearance.colors
-        Text(label).font(m.font(.subheadline, .medium)).foregroundStyle(colors.textTertiary)
-            .padding(.horizontal, m(10))
+        Text(label).font(m.font(.subheadline, .medium))
+            .foregroundStyle(part == .pill ? colors.textSecondary : colors.textTertiary).padding(.horizontal, m(10))
             .frame(height: m(18))
-            // Over messages it needs a ground and an edge; in its own row it is a word on the page.
-            .background { if part == .pill { Capsule().fill(colors.canvas) } }
-            .overlay { if part == .pill { Capsule().strokeBorder(colors.border, lineWidth: 1) } }
+            // Over messages it is a capsule lifted off them; in its own row it is a word on the page.
+            .background { if part == .pill { Capsule().fill(colors.surfaceCard) } }
+            .elevation(part == .pill ? .floating : nil, cornerRadius: m(9))
             .rowPart()
             .opacity(part == .rules ? 0 : 1)
             .frame(maxWidth: .infinity)

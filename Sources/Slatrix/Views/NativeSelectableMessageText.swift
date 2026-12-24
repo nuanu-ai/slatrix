@@ -41,7 +41,10 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         {
             return false
         }
-        guard let tied = Self.tied(storage.string as NSString, around: charIndex),
+        let text = storage.string as NSString
+        // A link starts with its site, never with a line of "https://" alone.
+        if charIndex >= 3, text.substring(with: NSRange(location: charIndex - 3, length: 3)) == "://" { return false }
+        guard let tied = Self.tied(text, around: charIndex),
             let container = textContainers.first,
             let style = storage.attribute(.paragraphStyle, at: charIndex, effectiveRange: nil) as? NSParagraphStyle
         else { return true }
