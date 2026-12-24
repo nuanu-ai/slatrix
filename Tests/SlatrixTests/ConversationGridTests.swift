@@ -17,7 +17,7 @@ struct ConversationGridTests {
         #expect(column.leading == leading && column.trailing == trailing)
     }
 
-    @Test("The title clears the window buttons and the sidebar's button, and starts over the messages where they start past them")
+    @Test("The title clears the window buttons and the sidebar's button, and otherwise starts over the messages")
     func titleAfterChrome() {
         #expect(ConversationGrid.column(width: 600, thread: false, chrome: 130) == (130, 580))
         #expect(ConversationGrid.column(width: 1_200, thread: false, chrome: 130) == (260, 940))

@@ -1122,7 +1122,9 @@ struct MessageRow: View {
                                 reactionFrame(reaction.key, $0)
                             }
                         }
-                    }.rowPart().modifier(GrowsIn(watched))
+                    }.modifier(GrowsIn(watched))
+                    // The place it grows into, not every size on the way.
+                    .rowPart()
             }
             // Shown on hover only, in space it always has, as Slack does.
             Button {

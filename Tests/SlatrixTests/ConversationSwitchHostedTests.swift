@@ -51,6 +51,7 @@ struct ConversationSwitchHostedTests {
         /// What the app logged about its speed from the click on.
         var log: [String] = []
         private var observer: CFRunLoopObserver?
+        private let wallpaper: Any?
         private var clicked = ContinuousClock.now
         private var clickDate = Date()
         private var passes = 0
@@ -72,6 +73,7 @@ struct ConversationSwitchHostedTests {
             for key in ["layout.paneWidth", "layout.sidebarHidden", "room.@me:example.org"] {
                 UserDefaults.standard.removeObject(forKey: key)
             }
+            wallpaper = UserDefaults.standard.object(forKey: "appearance.chatWallpaper")
             let rooms = (0..<4).map { index in
                 FakeOpenRoom(
                     "!switch\(index):example.org",
@@ -92,6 +94,9 @@ struct ConversationSwitchHostedTests {
                 client: FakeClient(rooms: rooms), roomList: FakeRoomListService(),
                 user: ChatUser(id: "@me:example.org", name: "Me"))
             matrix.status = .ready
+            // Its doodles are as faint as the placeholder rows `tinted` looks for.
+            let appearance = AppearanceStore()
+            appearance.chatWallpaper = false
             hosting = NSHostingView(
                 rootView: AnyView(
                     RootView(
@@ -100,7 +105,7 @@ struct ConversationSwitchHostedTests {
                             directory: ProtectedLocalStateStore.directory(in: folder.url), keyProvider: key),
                         attachmentDrafts: AttachmentDraftStore(
                             directory: AttachmentDraftStore.directory(in: folder.url), keyProvider: key)
-                    ).environmentObject(AppearanceStore())
+                    ).environmentObject(appearance)
                         .environment(\.metrics, Metrics(zoom: 1))))
             window = offscreenWindow(
                 NSSize(width: 1_440, height: 900),
@@ -117,6 +122,7 @@ struct ConversationSwitchHostedTests {
 
         func close() {
             for room in rooms { room.pageGate.release() }
+            UserDefaults.standard.set(wallpaper, forKey: "appearance.chatWallpaper")
             if let observer { CFRunLoopObserverInvalidate(observer) }
             window.contentView = nil
             window.close()

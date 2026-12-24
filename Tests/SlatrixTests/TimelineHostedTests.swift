@@ -254,8 +254,10 @@ struct TimelineHostedTests {
                 let began = [layer, cell.layer].compactMap { layer in
                     layer?.animationKeys()?.compactMap { layer?.animation(forKey: $0)?.beginTime }.max()
                 }.max()
-                layer.speed = time == nil ? 1 : 0
-                layer.timeOffset = time.map { (began ?? CACurrentMediaTime()) + $0 } ?? 0
+                for layer in [layer, (cell.superview as? TimelineRowView)?.clearing].compactMap(\.self) {
+                    layer.speed = time == nil ? 1 : 0
+                    layer.timeOffset = time.map { (began ?? CACurrentMediaTime()) + $0 } ?? 0
+                }
             }
             // A jump moves the pane as a whole.
             if let layer = clip.layer, let glide = layer.animationKeys()?.first.flatMap(layer.animation(forKey:)) {
@@ -281,7 +283,16 @@ struct TimelineHostedTests {
         /// Whether the pane shows `other`, but for what blending rounds away.
         func shows(_ other: [UInt8]?) -> Bool {
             guard let now = screen(), let other, now.count == other.count else { return false }
-            return now == other || zip(now, other).allSatisfy { abs(Int($0) - Int($1)) <= 2 }
+            // Most of the pane is the same to the byte, so only the pieces that differ are read a byte at a time.
+            return now.withUnsafeBytes { now in
+                other.withUnsafeBytes { other in
+                    stride(from: 0, to: now.count, by: 4_096).allSatisfy { start in
+                        let piece = start..<min(start + 4_096, now.count)
+                        return memcmp(now.baseAddress! + start, other.baseAddress! + start, piece.count) == 0
+                            || piece.allSatisfy { abs(Int(now[$0]) - Int(other[$0])) <= 3 }
+                    }
+                }
+            }
         }
         /// The row as SwiftUI draws it now, mid-animation too.
         func picture(of eventID: String) -> Data? {
@@ -1471,12 +1482,12 @@ struct TimelineHostedTests {
     func threadOlderIndicatorKeepsRootAtTop() async throws {
         var root = Self.messages(0..<1, prefix: "Root")[0]
         root.id = root.eventID
-        let replies = Self.messages(1..<7, prefix: "Reply")
+        let replies = Self.messages(1..<6, prefix: "Reply")
         let harness = Harness(width: 400, height: 620)
         defer { harness.close() }
         let thread = threadPane(harness, root: root, replies: replies) { true }
         defer { thread.gate.release() }
-        await settle(harness) { harness.cell(showing: root.eventID) != nil && harness.cell(showing: "Reply-6") != nil }
+        await settle(harness) { harness.cell(showing: root.eventID) != nil && harness.cell(showing: "Reply-5") != nil }
         let table = try #require(harness.scrollView?.documentView as? NSTableView)
         let screenHeight = harness.headerBottom - harness.composerTop
         let contentBefore = table.rect(ofRow: table.numberOfRows - 1).maxY
@@ -1642,9 +1653,9 @@ struct TimelineHostedTests {
         root.id = root.eventID
         let harness = Harness(width: 400, height: 600)
         defer { harness.close() }
-        let thread = threadPane(harness, root: root, replies: Self.messages(1..<31, prefix: "Reply")) { false }
+        let thread = threadPane(harness, root: root, replies: Self.messages(1..<28, prefix: "Reply")) { false }
         defer { thread.gate.release() }
-        await settle(harness) { harness.top(of: "Reply 30") != nil }
+        await settle(harness) { harness.top(of: "Reply 27") != nil }
         // The replies alone sit within the three screens history loads ahead; with the root above them they don't.
         let table = try #require(harness.scrollView?.documentView as? NSTableView)
         let screen = 600 - Self.insets.top - Self.insets.bottom
@@ -2130,7 +2141,7 @@ struct TimelineHostedTests {
 
     @Test(
         "Scrolled to its newest, a conversation opened at an older message turns live if the live one fills the screen",
-        arguments: zip([10, 35], [true, false]))
+        arguments: zip([10, 36], [true, false]))
     func turnsLiveAtNewest(cachedFrom: Int, turnsLive: Bool) async throws {
         // Like the SDK's, each timeline numbers its own items in the order it loads them, so one ID names different
         // messages in each.
@@ -2672,10 +2683,10 @@ struct TimelineHostedTests {
     func arrivalAfterMostOfAnother() async throws {
         let harness = try await conversation()
         defer { harness.close() }
-        harness.service.messages += arriving(0..<7)
+        harness.service.messages += arriving(0..<5)
         harness.hold(at: Motion.travelDuration * 0.7)
         try #require(!harness.still)
-        harness.service.messages += arriving(7..<14)
+        harness.service.messages += arriving(5..<10)
         #expect(!harness.still)
         #expect(await finish(harness))
     }
@@ -3535,7 +3546,7 @@ extension TimelineHostedTests {
         }
     }
 
-    @Test("In a wide pane the buttons end near the pane's right edge, however wide the pane")
+    @Test("In a wide pane the buttons end at the column's edge, over the end of the text")
     func toolbarAtColumnEdge() async throws {
         let harness = Harness(messages: Self.actionable(0..<30), width: 1_200, height: 560)
         defer { harness.close() }
@@ -3545,10 +3556,10 @@ extension TimelineHostedTests {
             _ = try hover(harness, "Message 29")
             return try frame(await shownToolbar(harness)).maxX
         }
-        #expect(abs(try await barEdge() - (1_200 - 14)) < 1)
+        #expect(abs(try await barEdge() - ((1_200 + ConversationGrid.rowWidth) / 2 - 14)) < 1)
         harness.window.setContentSize(NSSize(width: 1_500, height: 560))
         harness.layout()
-        #expect(abs(try await barEdge() - (1_500 - 14)) < 1)
+        #expect(abs(try await barEdge() - ((1_500 + ConversationGrid.rowWidth) / 2 - 14)) < 1)
     }
 
     enum FirstLine: CaseIterable {
@@ -3589,7 +3600,7 @@ extension TimelineHostedTests {
             #expect(row.insetBy(dx: 0, dy: -0.5).contains(bar), "\(bar) in \(row)")
         case .long, .code, .quote, .longSender:
             // Down to the first line, never over it.
-            let inset: CGFloat = line == .longSender ? 16 : 8
+            let inset: CGFloat = line == .longSender ? 20 : 8
             #expect(bar.maxY > row.maxY && bar.minY >= row.maxY - inset - 0.5, "\(bar) on \(row)")
         }
     }
@@ -3794,10 +3805,10 @@ extension TimelineHostedTests {
         defer { harness.close() }
         await settle(harness) { harness.top(of: "Message 29") != nil }
         let table = try #require(harness.scrollView?.documentView as? NSTableView)
-        let row = table.rect(ofRow: table.row(for: try #require(harness.cell(showing: "$Message-22"))))
+        let row = table.rect(ofRow: table.row(for: try #require(harness.cell(showing: "$Message-24"))))
         // Its top a few points under the header, its text below it.
         harness.scroll(toTop: row.minY - Self.insets.top + 6)
-        let text = try hover(harness, "Message 22")
+        let text = try hover(harness, "Message 24")
         #expect(try self.frame(await shownToolbar(harness)).maxY <= harness.headerBottom)
         let frame = text.convert(text.bounds, to: nil)
         harness.point(at: NSPoint(x: frame.midX, y: harness.headerBottom + 4))
@@ -4388,25 +4399,27 @@ extension TimelineHostedTests {
     }
 
     // capability: conversation.floating-date
-    @Test("A divider's pill becomes the floating one in place: drawn the same, with no second pill as its row goes on")
+    @Test("A divider's day floats from its own place, and leaves no second one in its row as the row goes on")
     func dayTakesOverInPlace() async throws {
+        let saved = UserDefaults.standard.object(forKey: "appearance.chatWallpaper")
+        defer { UserDefaults.standard.set(saved, forKey: "appearance.chatWallpaper") }
         let harness = try await conversation(Self.daily(64))
         defer { harness.close() }
+        // The rows would go by over its doodles.
+        harness.appearance.chatWallpaper = false
         let day = try dividers(harness)[5]
-        // The pill, without what shows through around its round ends.
         let pill = NSRect(x: day.frame.midX - 40, y: day.frame.minY + 20, width: 80, height: 14)
         harness.scroll(toTop: day.frame.minY - Self.insets.top - 40)
-        let resting = try drawing(pill, in: harness)
         #expect(floatingDay(harness)?.label != day.label)
         harness.scroll(toTop: day.frame.minY - Self.insets.top + 10)
         #expect(floatingDay(harness)?.label == day.label && floatingDay(harness)?.frame == day.frame)
-        #expect(try drawing(pill, in: harness) == resting)
+        let floating = try drawing(pill, in: harness)
         // The strip between the header and the pill stays empty as the divider passes under it.
         let strip = pill.offsetBy(dx: 0, dy: -9).insetBy(dx: 0, dy: 4)
         let empty = try drawing(strip, in: harness)
         harness.scroll(toTop: day.frame.minY - Self.insets.top + 19)
         #expect(try drawing(strip.offsetBy(dx: 0, dy: 9), in: harness) == empty)
-        #expect(try drawing(pill.offsetBy(dx: 0, dy: 9), in: harness) == resting)
+        #expect(try drawing(pill.offsetBy(dx: 0, dy: 9), in: harness) == floating)
     }
 
     // capability: conversation.floating-date

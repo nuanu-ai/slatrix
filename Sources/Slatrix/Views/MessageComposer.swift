@@ -454,7 +454,8 @@ struct MessageComposer: View {
         Button(action: action) {
             Image(systemName: icon).font(m.font(.body, bold ? .medium : .regular))
                 .frame(width: m.iconButton, height: m.iconButton)
-        }.buttonStyle(.icon(cornerRadius: m.radius, restForeground: colors.textTertiary)).help(label).accessibilityLabel(label)
+        }.buttonStyle(.icon(cornerRadius: m.radius, restForeground: colors.textTertiary)).help(label)
+            .accessibilityLabel(label)
     }
 
     private var attachmentStrip: some View {

@@ -809,7 +809,8 @@ struct TimelineTable: NSViewRepresentable {
             let overhead =
                 MessageRow.topInset(
                     m, grouped: row.grouped, compact: compact, followsAttachment: row.followsAttachment)
-                + MessageRow.bottomInset(m, compact: compact) - m.lineSpacing(.reading) + (compact || row.grouped ? 0 : m(18))
+                + MessageRow.bottomInset(m, compact: compact) - m.lineSpacing(.reading)
+                + (compact || row.grouped ? 0 : m(18))
             var height = overhead + lines * line + breaks * MessageBlocks.lineBreakSpacing(m.size(.reading))
             if !row.message.isRedacted {
                 if !row.message.reactions.isEmpty { height += m(30) }
@@ -1621,9 +1622,7 @@ struct TimelineTable: NSViewRepresentable {
         table.enumerateAvailableRowViews { rowView, row in
             guard let way = ways[row] else { return others.append(row) }
             guard way != 0 else { return }
-            rowView.wantsLayer = true
-            slide(way, rowView.layer)
-            slide(way, (rowView as? TimelineRowView)?.clearing)
+            for layer in Self.layers(of: rowView) { slide(way, layer) }
         }
         let first = ways.keys.min() ?? 0
         for row in others where row > first { join(row, from: -1) }
@@ -1636,11 +1635,9 @@ struct TimelineTable: NSViewRepresentable {
     /// arrived fade in.
     private func join(_ row: Int, from side: Int) {
         guard let rowView = table.rowView(atRow: row, makeIfNecessary: false) else { return }
-        rowView.wantsLayer = true
-        guard let layer = rowView.layer else { return }
+        let layers = Self.layers(of: rowView)
         if let neighbor = shown(from: row, side) {
-            Self.follow(neighbor.layer, with: layer)
-            if let clearing = (rowView as? TimelineRowView)?.clearing { Self.follow(neighbor.layer, with: clearing) }
+            for layer in layers { Self.follow(neighbor.layer, with: layer) }
         }
         guard rows.indices.contains(row), arriving.remove(rows[row].id) != nil else { return }
         let fade = CABasicAnimation(keyPath: "opacity")
@@ -1649,7 +1646,13 @@ struct TimelineTable: NSViewRepresentable {
         fade.duration = Motion.arrivalDuration
         fade.fillMode = .backwards
         fade.timingFunction = Motion.curve
-        layer.add(fade, forKey: Self.fadeKey)
+        for layer in layers { layer.add(fade, forKey: Self.fadeKey) }
+    }
+
+    /// What moves and fades as the row does: the row and the ground it keeps clear.
+    private static func layers(of rowView: NSTableRowView) -> [CALayer] {
+        rowView.wantsLayer = true
+        return [rowView.layer, (rowView as? TimelineRowView)?.clearing].compactMap(\.self)
     }
 
     private func shown(from row: Int, _ side: Int) -> NSTableRowView? {
@@ -1680,11 +1683,10 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     private static func rest(_ rowView: NSTableRowView) {
-        if let layer = rowView.layer {
+        for layer in layers(of: rowView) {
             follow(nil, with: layer)
             layer.removeAnimation(forKey: fadeKey)
         }
-        if let clearing = (rowView as? TimelineRowView)?.clearing { follow(nil, with: clearing) }
         (rowView.view(atColumn: 0) as? TimelineCell)?.endFade()
     }
 
@@ -2583,7 +2585,10 @@ final class TimelineClearingsView: NSView {
 
 /// A row, with the ground it keeps clear of the wallpaper: under every row, since it reaches past this one's edges.
 final class TimelineRowView: NSTableRowView {
+    /// Moves as the row does.
     let clearing = CALayer()
+    /// Fades as the cell does. A transition on the layer that moves would draw what it fades from out of place.
+    let patches = CALayer()
     private weak var clearings: TimelineClearingsView?
     private var cleared: [CGRect] = []
     private var patch: CGImage?
@@ -2591,6 +2596,7 @@ final class TimelineRowView: NSTableRowView {
     init(clearings: TimelineClearingsView) {
         self.clearings = clearings
         super.init(frame: .zero)
+        clearing.addSublayer(patches)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -2602,12 +2608,12 @@ final class TimelineRowView: NSTableRowView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        var layers = clearing.sublayers ?? []
+        var layers = patches.sublayers ?? []
         while layers.count > frames.count { layers.removeLast().removeFromSuperlayer() }
         while layers.count < frames.count {
             let layer = CALayer()
             layer.contentsCenter = CGRect(x: 0.5, y: 0.5, width: 0, height: 0)
-            clearing.addSublayer(layer)
+            patches.addSublayer(layer)
             layers.append(layer)
         }
         for (layer, frame) in zip(layers, frames) {
@@ -2701,10 +2707,12 @@ final class TimelineCell: NSView {
         fade.type = .fade
         fade.duration = Motion.markDuration
         fade.timingFunction = Motion.curve
-        layer?.add(fade, forKey: kCATransition)
+        for layer in fading { layer.add(fade, forKey: kCATransition) }
     }
 
-    func endFade() { layer?.removeAnimation(forKey: kCATransition) }
+    func endFade() { for layer in fading { layer.removeAnimation(forKey: kCATransition) } }
+
+    private var fading: [CALayer] { [layer, (superview as? TimelineRowView)?.patches].compactMap(\.self) }
 
     /// The row's height at `width`, from the same views it is drawn with.
     func height(width: CGFloat) -> CGFloat { host.sizeThatFits(in: CGSize(width: width, height: 0)).height }
