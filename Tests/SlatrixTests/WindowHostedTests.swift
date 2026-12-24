@@ -794,11 +794,15 @@ struct WindowHostedTests {
     // capability: app.themes
     @Test("The wallpaper fills what messages leave empty and never runs under them, once the reader has scrolled too")
     func wallpaperMakesWay() async throws {
-        let saved = UserDefaults.standard.object(forKey: "appearance.chatWallpaper")
-        defer { UserDefaults.standard.set(saved, forKey: "appearance.chatWallpaper") }
+        let saved = ["appearance.chatWallpaper", "appearance.mode"].map {
+            ($0, UserDefaults.standard.object(forKey: $0))
+        }
+        defer { for (key, value) in saved { UserDefaults.standard.set(value, forKey: key) } }
         let harness = Harness()
         defer { harness.close() }
         harness.appearance.chatWallpaper = true
+        harness.appearance.mode = .dark
+        harness.window.appearance = NSAppearance(named: .darkAqua)
         var messages = Array(harness.messages.suffix(100))
         // All but the newest, by which the window tells it has settled.
         for index in messages.indices.dropLast() {
@@ -826,13 +830,16 @@ struct WindowHostedTests {
                 return (bytes, image.width, image.height)
             }
         }
-        /// How many pixels of `rects`, frames in the window, the wallpaper changes, under text and past its end.
+        /// How many pixels the wallpaper changes, under text and past its end, as the window stands.
         func doodles() -> (under: Int, past: Int) {
-            harness.appearance.chatWallpaper = true
+            defer { harness.appearance.chatWallpaper = true }
             let pane = scroll.convert(scroll.contentView.frame, to: nil).insetBy(dx: 0, dy: 120)
             let texts = harness.shown().compactMap { view -> CGRect? in
                 guard let text = view as? MessageTextView else { return nil }
-                let frame = text.convert(text.usedFrame, to: nil)
+                // As wide as its words and as tall as its view.
+                let words = text.usedFrame
+                let frame = text.convert(
+                    NSRect(x: words.minX, y: 0, width: words.width, height: text.bounds.height), to: nil)
                 return pane.contains(frame) ? frame : nil
             }
             // Past the end of the shorter messages the column is empty.
@@ -870,13 +877,18 @@ struct WindowHostedTests {
 
         #expect(await eventually(timeout: .milliseconds(100)) { makesWay() }, "\(doodles())")
         for _ in 0..<12 {
-            harness.appearance.chatWallpaper = true
             scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY - 300))
             scroll.reflectScrolledClipView(scroll.contentView)
             harness.hosting.layoutSubtreeIfNeeded()
             await drainMainActor()
         }
-        #expect(await eventually(timeout: .milliseconds(100)) { makesWay() }, "\(doodles())")
+        // One look each: turning the wallpaper off and on for the last one clears the ground anew.
+        #expect(makesWay())
+        _ = screen()
+        harness.appearance.mode = .light
+        harness.window.appearance = NSAppearance(named: .aqua)
+        await drainMainActor()
+        #expect(makesWay())
     }
 
     // capability: app.themes

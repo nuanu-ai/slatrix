@@ -219,7 +219,7 @@ struct TimelineView: View {
                         }
                     }
                 )
-                .padding(.horizontal, m.conversationInset(thread: thread))
+                .conversationColumn(m, isThread: thread)
                 .padding(.bottom, m.sp16 + insets.bottom + accessoryHeight)
                 .animation(Motion.overlay, value: accessoryHeight)
             }
@@ -920,7 +920,7 @@ struct MessageRow: View {
                     Text(gutterTime)
                         .font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
                         .foregroundStyle(colors.textTertiary)
-                        .help(fullTime)
+                        .help(fullTime).rowPart()
                         .overlay(alignment: .leading) {
                             HStack(spacing: m.sp2) {
                                 if let status = effectiveWaitStatus {
@@ -928,7 +928,7 @@ struct MessageRow: View {
                                 }
                                 marks
                             }
-                            .fixedSize()
+                            .fixedSize().rowPart()
                             .frame(width: 0, alignment: .trailing)
                             .offset(x: -m.sp4)
                         }
@@ -969,7 +969,7 @@ struct MessageRow: View {
                                     }
                                     marks
                                 }
-                                .fixedSize()
+                                .fixedSize().rowPart()
                                 // Hidden rather than gone, or the clock would count its delay again after a hover.
                                 .opacity(hovered ? 0 : 1)
                             }
@@ -1174,7 +1174,7 @@ struct SystemNoticeRow: View {
                     Text(gutterTime)
                         .font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
                         .foregroundStyle(colors.textTertiary)
-                        .help(fullTime)
+                        .help(fullTime).rowPart()
                         .frame(width: m(42), alignment: .trailing)
                         .padding(.top, m(1))
                     noticeText(segments: segments, includeTime: false)
@@ -1184,7 +1184,7 @@ struct SystemNoticeRow: View {
                 HStack(alignment: .top, spacing: m(ConversationGrid.gap(thread: isThread))) {
                     Image(systemName: symbol)
                         .font(m.font(.caption))
-                        .foregroundStyle(colors.textTertiary)
+                        .foregroundStyle(colors.textTertiary).rowPart()
                         .frame(width: m.avatar, alignment: .trailing)
                         .padding(.top, m(2))
                         .accessibilityHidden(true)
@@ -1498,7 +1498,8 @@ private struct RowPart: ViewModifier {
         content.background {
             if reports {
                 GeometryReader {
-                    Color.clear.preference(key: RowPartFrames.self, value: [$0.frame(in: .named(TimelineRow.space))])
+                    let frame = $0.frame(in: .named(TimelineRow.space))
+                    Color.clear.preference(key: RowPartFrames.self, value: frame.isEmpty ? [] : [frame])
                 }
             }
         }

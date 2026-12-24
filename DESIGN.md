@@ -13,7 +13,7 @@ Six curated themes split into two groups in Preferences:
 
 Two independent toggles work on all six themes:
 
-- Chat wallpaper (default on): draws repeating doodle tiles from `design/wallpaper.json` at `4%` opacity behind messages, in the theme's ink in light mode and in white in dark mode. It fills the empty places a chat of short messages leaves, and it never runs under words: around every text, avatar, reaction, quote and file the ground is plain canvas for `18 pt` at the sides and `10 pt` above and below, fading into the pattern over the next `36 pt` (`WallpaperClearing`). The bar under the composer carries the pattern on.
+- Chat wallpaper (default on): draws repeating doodle tiles from `design/wallpaper.json` at `4%` opacity behind messages, in the theme's ink in light mode and in white in dark mode. It fills the empty places a chat of short messages leaves, and it never runs under words: around every text, avatar, reaction, quote and file the ground is plain canvas, and the pattern comes back over `36 pt`, half of it `18 pt` out at the sides and `10 pt` above and below (`WallpaperClearing`). The bar under the composer carries the pattern on.
 - Increase contrast (default off, also combined with macOS Increase Contrast): doubles border and selection line strength (`lines = 2.0`), deepens dark canvases to pure or near black (`#000000`, `#050403` for Sand), raises text and status contrast, and adds a `1pt` border to the floating sidebar.
 
 Workspaces can override the global theme individually. When a space is open, Preferences lets the user pick a theme for all workspaces or for the active space alone, with a "Use default" reset back to the global choice.

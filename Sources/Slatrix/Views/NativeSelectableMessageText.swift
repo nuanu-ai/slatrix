@@ -385,6 +385,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             context.coordinator.senderLinkable = onOpenSender != nil
             context.coordinator.suffix = suffix
         }
+        if textChanged || limitChanged { view.timelineRow?.groundChanged() }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageTextView, context: Context) -> CGSize? {
@@ -653,6 +654,7 @@ class MessageTextView: NSTextView {
 
     override func setFrameSize(_ newSize: NSSize) {
         if newSize.width != frame.width { needsDisplay = true }
+        if newSize != frame.size { timelineRow?.groundChanged() }
         super.setFrameSize(newSize)
         syncContainerWidth()
     }

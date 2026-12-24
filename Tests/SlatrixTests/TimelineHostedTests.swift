@@ -222,6 +222,12 @@ struct TimelineHostedTests {
                 if case .message = cell.entry?.kind, ceil(cell.height(width: frame.width)) != frame.height {
                     faults.append("\(id) is \(frame.height) tall")
                 }
+                if let row = cell.superview as? TimelineRowView, let ground = row.clearing.presentation(),
+                    let layer = row.layer, let shown = layer.presentation(),
+                    abs(ground.position.y - row.clearing.position.y - (shown.position.y - layer.position.y)) > 0.5
+                {
+                    faults.append("the ground of \(id) is not under it")
+                }
                 end = frame.maxY
             }
             if end < window.maxY - 1 { faults.append("blank under \(end) of \(window)") }
@@ -2506,6 +2512,83 @@ struct TimelineHostedTests {
         #expect(await eventually { !harness.shows(before) })
     }
 
+    enum GroundChange: CaseIterable {
+        case reused, widened, named
+    }
+
+    // capability: app.themes
+    @Test(
+        "The ground is clear of the wallpaper under every row's words and face, whatever becomes of the row",
+        arguments: GroundChange.allCases)
+    func groundFollowsTheRow(change: GroundChange) async throws {
+        let appearance = AppearanceStore()
+        let saved = (appearance.density, appearance.chatWallpaper)
+        defer { (appearance.density, appearance.chatWallpaper) = saved }
+        appearance.density = .comfortable
+        appearance.chatWallpaper = true
+        // One person's, so a cell that goes on to another message finds its name and face where they were.
+        var messages = Self.messages(0..<60)
+        for index in messages.indices {
+            messages[index].senderID = "@other:example.org"
+            messages[index].senderName = "Other"
+            // In one group, so the rows hold nothing but text.
+            if change == .widened { messages[index].timestamp = messages[0].timestamp + Double(index) }
+        }
+        if change == .named {
+            messages[59].formattedBody = "<a href=\"https://matrix.to/#/@k:example.org\">@k</a>"
+        }
+        let harness = Harness(messages: messages, width: 1_200)
+        defer { harness.close() }
+        await settle(harness) { harness.cell(showing: "Message-59") != nil }
+        harness.window.orderFrontRegardless()
+        #expect(await eventually { uncleared(harness) == [] })
+        switch change {
+        case .reused:
+            for _ in 0..<12 { harness.scroll(toTop: harness.clip.bounds.minY - 250) }
+        case .widened: harness.window.setContentSize(NSSize(width: 1_500, height: 700))
+        case .named:
+            // The names of the room's people land late.
+            harness.service.members = [ChatUser(id: "@k:example.org", name: "Katherine Longworth-Montgomery")]
+            let cell = try #require(harness.cell(showing: "Message-59"))
+            #expect(
+                await eventually {
+                    harness.layout()
+                    return Harness.views(in: cell.content).contains {
+                        ($0 as? MessageTextView)?.string.contains("Longworth") == true
+                    }
+                })
+        }
+        await drainMainActor()
+        #expect(uncleared(harness) == [])
+    }
+
+    /// The messages on screen with a line of text, or a face, on the wallpaper.
+    private func uncleared(_ harness: Harness) -> [String] {
+        harness.layout()
+        harness.hosting.displayIfNeeded()
+        CATransaction.flush()
+        let shown = Harness.views(in: harness.clip).compactMap { $0 as? TimelineCell }
+            .filter { $0.convert($0.bounds, to: harness.clip).intersects(harness.clip.bounds) }
+        return shown.compactMap { cell -> String? in
+            guard case .message(let entry)? = cell.entry?.kind, let row = cell.superview as? TimelineRowView else {
+                return nil
+            }
+            var parts: [CGRect] = []
+            for case let text as MessageTextView in Harness.views(in: cell.content) {
+                guard let manager = text.layoutManager, let container = text.textContainer else { continue }
+                manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { _, used, _, _, _ in
+                    parts.append(text.convert(used, to: cell.content))
+                }
+            }
+            if harness.appearance.density == .comfortable, !entry.grouped {
+                let column = (cell.bounds.width - ConversationGrid.rowWidth) / 2
+                parts.append(CGRect(x: column + 24, y: 28, width: 28, height: 20))
+            }
+            let clear = (row.patches.sublayers ?? []).map(\.frame)
+            return parts.allSatisfy { part in clear.contains { $0.contains(part) } } ? nil : entry.message.id
+        }
+    }
+
     enum Unwatched: CaseIterable {
         case opening, history, catchUp, readingAbove, scrolling, replaced, taller
     }
@@ -4520,6 +4603,14 @@ extension TimelineHostedTests {
         try #require(await eventually { floatingDay(harness)?.label != day.label })
         harness.hold(at: 0)
         #expect(abs(try #require(drawn(divider())) - floated) < 1)
+        // As it does back from halfway up, over its own ground.
+        #expect(await finish(harness))
+        harness.service.messages = old + arriving(1..<2)
+        try #require(await eventually { floatingDay(harness)?.label == day.label })
+        harness.service.messages = old
+        try #require(await eventually { floatingDay(harness)?.label != day.label })
+        harness.hold(at: 0)
+        #expect(harness.drawn().faults.isEmpty, "\(harness.drawn().faults)")
     }
 
     // capability: conversation.floating-date

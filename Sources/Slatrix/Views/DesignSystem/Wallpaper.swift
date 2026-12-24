@@ -105,7 +105,7 @@ struct WallpaperBackground: View {
 
 /// The clean ground the wallpaper leaves around what a row shows: a patch of canvas with soft edges, stretched to size.
 enum WallpaperClearing {
-    /// How far past what a row shows the ground is clean, and how far on it fades into the wallpaper.
+    /// How far past what a row shows the wallpaper is half back, and how long it takes to come back altogether.
     static let reach = CGSize(width: 18, height: 10)
     static let fade: CGFloat = 36
 

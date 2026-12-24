@@ -113,8 +113,8 @@ struct TimelineMessageEntry: Hashable {
     var onHeight: (String, CGFloat) -> Void = { _, _ in }
     /// Where a hovered row's reaction sits in its cell: the row, the reaction and its frame.
     var onReactionFrame: (String, String, CGRect) -> Void = { _, _, _ in }
-    /// Where a row's parts besides its text sit in its cell, while it reports them.
-    var onPartFrames: (String, [CGRect]) -> Void = { _, _ in }
+    /// A row's parts besides its text have moved in its cell, which holds where they are.
+    var onPartsMoved: (String) -> Void = { _ in }
     /// Where each picture of a grid sits in its cell, by its message.
     var photoFrames: [String: CGRect] = [:]
     let photoAim = PhotoAim()
@@ -287,7 +287,6 @@ struct TimelineTable: NSViewRepresentable {
     private var reactionFrames: [String: CGRect] = [:]
     private var pointer: NSPoint?
     /// Parts besides the text of the rows that report them, by row ID, in their cells' coordinates.
-    private var partFrames: [String: [CGRect]] = [:]
     /// The row under a pointer that the hovered row keeps for its buttons.
     private var underID: String?
     private var corridor = ToolbarCorridor()
@@ -396,11 +395,8 @@ struct TimelineTable: NSViewRepresentable {
             // Reported from inside the row's layout, perhaps under a pointer that has stopped moving.
             DispatchQueue.main.async { [weak self] in self?.placeTooltip() }
         }
-        configuration.context.onPartFrames = { [weak self] id, frames in
-            guard let self else { return }
-            partFrames[id] = frames.isEmpty ? nil : frames
-            groundChanged()
-            guard id == hoveredID else { return }
+        configuration.context.onPartsMoved = { [weak self] id in
+            guard let self, id == hoveredID else { return }
             // Reported from inside the row's layout.
             DispatchQueue.main.async { [weak self] in self?.placeToolbar() }
         }
@@ -571,8 +567,8 @@ struct TimelineTable: NSViewRepresentable {
             // A day whose divider is back on screen goes on from where it floated.
             if let day = before.day, let row = index[day.id], row > (floatingDayID.flatMap { index[$0] } ?? -1) {
                 before.tops[day.id] = day.top
-                if let layer = table.rowView(atRow: row, makeIfNecessary: false)?.layer {
-                    Self.follow(floatingDay.layer, with: layer)
+                if let rowView = table.rowView(atRow: row, makeIfNecessary: false) {
+                    for layer in Self.layers(of: rowView) { Self.follow(floatingDay.layer, with: layer) }
                 }
             }
             var arrived = Set<String>()
@@ -583,6 +579,7 @@ struct TimelineTable: NSViewRepresentable {
             }
             travel(from: before.tops, left: before.left, day: before.day, arrived: arrived, changed: crossing)
         }
+        if settingsChanged { groundChanged() }
         if !opened { open() }
     }
 
@@ -626,7 +623,7 @@ struct TimelineTable: NSViewRepresentable {
                 }
             } else { nil }
         cell.show(row, commands: commands)
-        groundChanged()
+        cell.timelineRow?.groundChanged()
     }
 
     private func dequeue(for entry: TimelineEntry) -> TimelineCell {
@@ -706,13 +703,13 @@ struct TimelineTable: NSViewRepresentable {
 
     /// Has the wallpaper make way for what the rows show, once this change to them is laid out.
     private func groundChanged() {
-        if clearings.frame != table.frame { clearings.frame = table.frame }
-        clearings.needsDisplay = true
+        table.enumerateAvailableRowViews { rowView, _ in (rowView as? TimelineRowView)?.groundChanged() }
     }
 
-    /// Keeps the wallpaper from running under what each row shows.
+    /// Keeps the wallpaper from running under what the rows that changed show.
     private func clearGround() {
         guard let context = configuration?.context else { return }
+        if clearings.frame != table.frame { clearings.frame = table.frame }
         let m = context.metrics
         let patch = ground.flatMap {
             WallpaperClearing.patch(canvas: $0, zoom: m.zoom, scale: context.displayScale)
@@ -721,9 +718,11 @@ struct TimelineTable: NSViewRepresentable {
             width: m(WallpaperClearing.reach.width + WallpaperClearing.fade / 2),
             height: m(WallpaperClearing.reach.height + WallpaperClearing.fade / 2))
         table.enumerateAvailableRowViews { rowView, _ in
-            guard let rowView = rowView as? TimelineRowView, let cell = rowView.view(atColumn: 0) as? TimelineCell
+            guard let rowView = rowView as? TimelineRowView, rowView.isGroundStale,
+                let cell = rowView.view(atColumn: 0) as? TimelineCell
             else { return }
-            let parts = patch == nil ? [] : (cell.entry.flatMap { self.partFrames[$0.id] } ?? []) + cell.textFrames
+            rowView.isGroundStale = false
+            let parts = patch == nil ? [] : cell.parts + cell.textFrames
             rowView.clear(
                 parts.map { $0.insetBy(dx: -margin.width, dy: -margin.height) }, with: patch,
                 scale: context.displayScale)
@@ -1697,7 +1696,7 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
-        groundChanged()
+        (rowView as? TimelineRowView)?.groundChanged()
         guard table.travel != 0...0 || !arriving.isEmpty else { return }
         join(row, from: shown(from: row, -1) == nil ? 1 : -1)
     }
@@ -1755,6 +1754,7 @@ struct TimelineTable: NSViewRepresentable {
         } else {
             preservingPosition(keeping: tiling) {}
         }
+        groundChanged()
     }
 
     @objc private func liveScrollStarted() {
@@ -2283,8 +2283,7 @@ struct TimelineTable: NSViewRepresentable {
             if let text = view as? MessageTextView { return text.hasText(in: text.convert(area, from: scrollView)) }
             return view.subviews.contains(where: hasText)
         }
-        let parts = cell.entry.flatMap { partFrames[$0.id] } ?? []
-        return parts.contains { $0.intersects(part) } || hasText(cell.content)
+        return cell.parts.contains { $0.intersects(part) } || hasText(cell.content)
     }
 
     /// Slack's tooltip over the reaction under the pointer, naming who reacted.
@@ -2563,6 +2562,11 @@ final class TimelineTableView: NSTableView {
     }
 }
 
+extension NSView {
+    /// The timeline row this is in.
+    var timelineRow: TimelineRowView? { superview.flatMap { $0 as? TimelineRowView ?? $0.timelineRow } }
+}
+
 /// Holds the rows' clearings under the table, in its coordinates.
 final class TimelineClearingsView: NSView {
     /// Places them, after the layout of the rows they are for and before the same frame shows both.
@@ -2592,6 +2596,8 @@ final class TimelineRowView: NSTableRowView {
     private weak var clearings: TimelineClearingsView?
     private var cleared: [CGRect] = []
     private var patch: CGImage?
+    /// Whether what the row shows, or where, may have changed since its ground was last cleared.
+    var isGroundStale = true
 
     init(clearings: TimelineClearingsView) {
         self.clearings = clearings
@@ -2600,6 +2606,12 @@ final class TimelineRowView: NSTableRowView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    /// The row clears its ground anew with the next frame, once it is laid out.
+    func groundChanged() {
+        isGroundStale = true
+        clearings?.needsDisplay = true
+    }
 
     func clear(_ frames: [CGRect], with patch: CGImage?, scale: CGFloat) {
         guard frames != cleared || patch !== self.patch else { return }
@@ -2641,7 +2653,6 @@ final class TimelineRowView: NSTableRowView {
         CATransaction.setDisableActions(true)
         clearing.position = frame.origin
         CATransaction.commit()
-        clearings?.needsDisplay = true
     }
 }
 
@@ -2654,6 +2665,10 @@ final class TimelineCell: NSView {
     /// What the cell shows, so showing the same row again is free.
     var row: TimelineRow? { host.rootView }
     var entry: TimelineEntry? { host.rootView?.entry }
+    /// Where its parts besides its text are, in `content`'s coordinates, while the row reports them.
+    private(set) var parts: [CGRect] = [] {
+        didSet { timelineRow?.groundChanged() }
+    }
     /// Where its texts' lines are, in `content`'s coordinates.
     var textFrames: [CGRect] {
         func frames(in view: NSView) -> [CGRect] {
@@ -2691,6 +2706,9 @@ final class TimelineCell: NSView {
     }
 
     func show(_ row: TimelineRow, commands: ((NSPoint?) -> [MessageMenuCommand])?) {
+        var row = row
+        // Told only when they move, so a cell going on to another message keeps the ones it has.
+        row.onParts = { [weak self] in self?.parts = $0 }
         host.rootView = row
         self.commands = commands
     }
@@ -2699,6 +2717,7 @@ final class TimelineCell: NSView {
     func clear() {
         host.rootView = nil
         commands = nil
+        parts = []
     }
 
     /// Fades what changes in the row over what it showed; the rest of it looks the same throughout.
@@ -2712,7 +2731,7 @@ final class TimelineCell: NSView {
 
     func endFade() { for layer in fading { layer.removeAnimation(forKey: kCATransition) } }
 
-    private var fading: [CALayer] { [layer, (superview as? TimelineRowView)?.patches].compactMap(\.self) }
+    private var fading: [CALayer] { [layer, timelineRow?.patches].compactMap(\.self) }
 
     /// The row's height at `width`, from the same views it is drawn with.
     func height(width: CGFloat) -> CGFloat { host.sizeThatFits(in: CGSize(width: width, height: 0)).height }
@@ -2757,6 +2776,8 @@ struct TimelineRow: View, Equatable {
     let metrics: Metrics
     let displayScale: CGFloat
     let context: TimelineRowContext
+    /// Where its parts are, for the cell that shows it.
+    var onParts: ([CGRect]) -> Void = { _ in }
 
     init(
         entry: TimelineEntry, hovered: Bool, reportsParts: Bool = false, watched: Bool = false, dayFloats: Bool = false,
@@ -2799,8 +2820,11 @@ struct TimelineRow: View, Equatable {
                     \.mentions, MentionContext(me: context.matrix?.user?.id, members: context.matrix?.members ?? [])
                 )
                 .environment(\.reportsRowParts, reportsParts)
-                .onPreferenceChange(RowPartFrames.self) { [context, id = entry.id] frames in
-                    MainActor.assumeIsolated { context.onPartFrames(id, frames) }
+                .onPreferenceChange(RowPartFrames.self) { [context, onParts, id = entry.id] frames in
+                    MainActor.assumeIsolated {
+                        onParts(frames)
+                        context.onPartsMoved(id)
+                    }
                 }
                 .coordinateSpace(.named(Self.space))
         }
