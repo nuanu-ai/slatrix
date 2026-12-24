@@ -131,6 +131,28 @@ struct AccountTests {
         #expect(account.contains("“nobody”") && account.contains("@bot:example.org") && !account.contains("Lab"))
     }
 
+    // capability: agents.access
+    @Test("A refusal names the place where the person can change it, and only when they can")
+    func wayToAccess() async throws {
+        let root = try TemporaryDirectory()
+        let accounts = agents(in: root)
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: FakeClient(), in: root,
+            access: AgentAccess(enabled: true, permissions: ["!news:test": .read, "!all:test": .write]))
+        bot.rooms = [
+            ChatRoom(id: "!news:test", name: "news"), ChatRoom(id: "!all:test", name: "all", canPostMessages: false),
+        ]
+        func refusal(_ args: [String]) async -> String {
+            do { return try await accounts.execute(args) } catch { return error.localizedDescription }
+        }
+        let place = "Accounts & Agents"
+        #expect(await refusal(["read", "--as", "bot", "design"]).contains(place))
+        #expect(await refusal(["send", "--as", "bot", "news", "x"]).contains(place))
+        #expect(await refusal(["rooms", "--as", "codex"]).contains(place))
+        // The server decides who posts here, so no setting in Slatrix would help.
+        #expect(await !refusal(["send", "--as", "bot", "all", "x"]).contains(place))
+    }
+
     // capability: agents.react
     @Test("An agent sees who is in a channel and what it is for, and reacts only where it may send")
     func channelPeople() async throws {
