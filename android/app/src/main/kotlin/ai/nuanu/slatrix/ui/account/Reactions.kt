@@ -14,6 +14,7 @@ import ai.nuanu.slatrix.ui.designsystem.Motion
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
 import ai.nuanu.slatrix.ui.designsystem.isMotionReduced
+import ai.nuanu.slatrix.ui.designsystem.time
 import android.text.format.DateFormat
 import android.text.format.DateUtils
 import java.time.Instant
@@ -158,7 +159,7 @@ internal fun ThreadReplies(thread: MessageThread, shape: Shape, onOpen: () -> Un
                     }
                     val spoken = remember(at, now) { lastReplySpoken(at, now) }
                     Text(remember(at, now) { lastReplyLabel(at, now) }, Modifier.weight(1f, fill = false).semantics { contentDescription = spoken },
-                        style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        style = MaterialTheme.typography.time, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Icon(SlackIcons.ChevronRight, null, Modifier.size(UiMetrics.Icon), tint = colors.textSecondary)

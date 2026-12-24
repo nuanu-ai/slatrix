@@ -6,6 +6,7 @@ import ai.nuanu.slatrix.core.RoomSummary
 import ai.nuanu.slatrix.ui.designsystem.SlackIcons
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
+import ai.nuanu.slatrix.ui.designsystem.time
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -164,7 +165,7 @@ fun ForwardScreen(
                         LiveAvatar(message.initials, message.colorIndex, UiMetrics.CompactAvatar, message.avatarUrl)
                         Text(message.senderName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(latestTime(message.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        Text(latestTime(message.timestamp), style = MaterialTheme.typography.time, color = colors.textSecondary)
                     }
                     Text(if (from.direct) from.name else "#${from.name}", style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)

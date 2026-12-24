@@ -17,6 +17,7 @@ import ai.nuanu.slatrix.ui.designsystem.ListHeading
 import ai.nuanu.slatrix.ui.designsystem.SlackIcons
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
+import ai.nuanu.slatrix.ui.designsystem.time
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -234,7 +235,7 @@ private fun MessageHit(hit: SearchHit, room: RoomSummary?, query: MessageSearchQ
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall)) {
                 Text(hit.senderName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(latestTime(hit.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                Text(latestTime(hit.timestamp), style = MaterialTheme.typography.time, color = colors.textSecondary)
             }
             Text(body, style = MaterialTheme.typography.bodyLarge, color = colors.textBody, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }

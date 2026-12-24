@@ -46,7 +46,10 @@ val LocalMessageScale = compositionLocalOf { 1f }
  * at the chosen message text size.
  */
 val Typography.message: TextStyle
-    @Composable get() = LocalMessageScale.current.let { bodyLarge.copy(fontSize = bodyLarge.fontSize * it, lineHeight = 22.sp * it) }
+    @Composable get() = LocalMessageScale.current.let { bodyLarge.copy(fontSize = bodyLarge.fontSize * it, lineHeight = 21.sp * it) }
+
+/** The time in a message's corner: there when looked for, and quieter than the words beside it. */
+val Typography.time: TextStyle get() = labelSmall.copy(fontWeight = FontWeight.Normal)
 
 /** A tab's label, shrinking to as little as two thirds of its size where a large font won't let it fit. */
 val Typography.tabFit: TextAutoSize get() = TextAutoSize.StepBased(minFontSize = labelSmall.fontSize * 2 / 3, maxFontSize = labelSmall.fontSize)

@@ -1,0 +1,37 @@
+{
+  "about": "Which words of a message stay on one line where there is room for both, as Russian is set: a word of one or two letters with the next one, and a dash with the word before it. '~' stands for the space that never ends a line. Each case ends in a long word, since the Mac also keeps a short last word with the one before it; in a bubble a short last line leaves room for the time.",
+  "cases": [
+    {
+      "name": "A preposition goes with the next word",
+      "text": "Возражения пишите в~тред, пожалуйста"
+    },
+    {
+      "name": "Several short words in a row all hold together",
+      "text": "Можно и~в~тот канал, пожалуйста"
+    },
+    {
+      "name": "The first word is short",
+      "text": "Я~посмотрю после обеда, пожалуйста"
+    },
+    {
+      "name": "A short word in brackets or quotes",
+      "text": "Созвонимся (в~среду) или раздел «О~компании», пожалуйста"
+    },
+    {
+      "name": "A particle belongs to the word before it, so a line may end after it",
+      "text": "Тот же канал, пришли бы завтра, успеешь ли сегодня, пожалуйста"
+    },
+    {
+      "name": "The end of a hyphenated word is not a short word",
+      "text": "Кто-то написал, пожалуйста"
+    },
+    {
+      "name": "A dash never starts a line",
+      "text": "Отчёт готов~— смотрите, пожалуйста"
+    },
+    {
+      "name": "Other languages break after any word",
+      "text": "Moved it to a new room yesterday"
+    }
+  ]
+}

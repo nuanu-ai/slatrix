@@ -8,6 +8,7 @@ import ai.nuanu.slatrix.core.ThreadFeedItem
 import ai.nuanu.slatrix.ui.designsystem.SlatrixTheme
 import ai.nuanu.slatrix.ui.designsystem.SlackIcons
 import ai.nuanu.slatrix.ui.designsystem.UiMetrics
+import ai.nuanu.slatrix.ui.designsystem.time
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -215,7 +216,7 @@ private fun ActivityRow(item: ActivityItem, onClick: () -> Unit) {
                 Text(item.senderName, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
                     fontWeight = if (item.unread) FontWeight.SemiBold else FontWeight.Normal, color = colors.textPrimary, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
-                Text(latestTime(item.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
+                Text(latestTime(item.timestamp), style = MaterialTheme.typography.time, color = colors.textSecondary, maxLines = 1)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall)) {
                 Text(when {

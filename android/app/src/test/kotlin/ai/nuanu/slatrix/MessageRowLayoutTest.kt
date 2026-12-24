@@ -108,6 +108,7 @@ class MessageRowLayoutTest {
         "long words" to "Высокопревосходительствующий электрофотополупроводниковый прибор",
         "url" to "https://example.org/rollouts/2026/very-long-path-that-wraps-over-several-lines",
         "arabic" to "سأرسل التقرير قبل نهاية اليوم إن شاء الله، شكرا لكم", "hebrew" to "בסדר גמור, נדבר מחר",
+        "prepositions" to "Отчёт готов — посмотрите в канале и до обеда напишите на почту, если что не так",
         "two lines" to "First line\nand more", "tall photo with a caption" to "The view from the window", "short file with a caption" to "Notes",
     )
     private val html = mapOf(
@@ -241,7 +242,10 @@ class MessageRowLayoutTest {
         if (mark != null) seen.texts.flatMap { it.lines }.filter { it.overlaps(mark) }.forEach { add("a text $it lies on the play mark") }
         val row = Rect(seen.row.bounds.left, 0f, seen.row.bounds.right, Float.MAX_VALUE)
         if (!row.holds(seen.bubble)) add("the bubble ${seen.bubble} leaves the screen $row")
-        seen.inside.forEach { if (!seen.bubble.holds(it.bounds)) add("“${it.text}” ${it.bounds} leaves the bubble ${seen.bubble}") }
+        // Wrapped text holds its lines; the empty rest of the width it was given may lie outside the bubble that hugs them.
+        val links = seen.inside.filter { it.node.parent?.config?.contains(SemanticsActions.GetTextLayoutResult) == true }
+        for (part in seen.inside - links.toSet()) for (area in if (part.lines.size > 1) part.lines else listOf(part.bounds))
+            if (!seen.bubble.holds(area)) add("“${part.text}” $area leaves the bubble ${seen.bubble}")
         seen.chips.forEach { if (!row.holds(it.bounds)) add("a chip ${it.bounds} leaves the screen") }
         val bar = seen.inside.takeIf { case.replies > 0 }?.lastOrNull { it.node.config.getOrNull(SemanticsActions.OnClick)?.label == "View thread" }?.bounds
         val controls = seen.inside.filter { SemanticsActions.OnClick in it.node.config && it !== media && it.node.config.getOrNull(SemanticsActions.OnClick)?.label != "Open file" &&
@@ -352,6 +356,29 @@ class MessageRowLayoutTest {
         assertTrue("Its time no longer fits beside it", text.width + 16f + one.stamp.width > 280 * 2 - 16 - 80 - 48 - 40)
         assertTrue("so it stands under the text", one.stamp.top >= text.bottom - 1)
         assertEquals("on a line of its own height alone", text.height + one.time.bounds.height + 24f, one.bubble.height, 1f)
+    }
+
+    @Test fun aBubbleIsAsWideAsItsWidestLineOrTheLastOneWithTheTime() {
+        show()
+        for (case in listOf(Case("wrapping", who = "grouped"), Case("arabic", who = "grouped", width = 280, rtl = true), Case("list", who = "grouped", width = 280))) {
+            val shown = measure(case)
+            val lines = shown.texts.flatMap { it.lines }
+            assertTrue("$case wraps", shown.texts.any { it.lines.size > 1 })
+            fun reach(line: Rect) = if (case.rtl) lines.maxOf { it.right } - line.left else line.right - lines.minOf { it.left }
+            val widest = maxOf(lines.maxOf(::reach), reach(lines.maxBy { it.bottom }) + 16f + shown.stamp.width)
+            assertEquals("$case", widest + 40f, shown.bubble.width, 2f)
+        }
+    }
+
+    // capability: message.rich-text
+    @Test fun aLineNeverEndsInAPrepositionOrStartsWithADash() {
+        show()
+        for (width in 220..420 step 10) {
+            val text = measure(Case("prepositions", width = width)).texts.maxBy { it.lines.size }
+            val lines = List(text.lines.size) { text.text.substring(text.layout!!.getLineStart(it), text.layout.getLineEnd(it)).trim(' ', '\u00A0') }
+            for (line in lines.dropLast(1)) assertTrue("$width dp: $lines", line.split(' ', '\u00A0').last() !in setOf("в", "и", "до", "на"))
+            for (line in lines) assertTrue("$width dp: $lines", !line.startsWith("—"))
+        }
     }
 
     // capability: message.reactions.toggle
