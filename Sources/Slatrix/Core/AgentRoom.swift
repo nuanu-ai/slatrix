@@ -121,35 +121,36 @@ enum AgentRoom {
         func newest(in room: Room) async throws -> String? {
             try await load(room, root: nil, pageSize: 20) { !$0.isEmpty }.events.last?.id
         }
-        let (changes, changed) = AsyncStream.makeStream(of: Int.self)
+        // Changes that pile up during a look are one reason for the next.
+        let (changes, changed) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         var listening: [(timeline: Timeline, handle: TaskHandle)] = []
         defer { for (_, handle) in listening { handle.cancel() } }
-        for (index, room) in rooms.enumerated() {
+        // One channel's trouble hides nothing of the others: it is told once there is nothing else to tell.
+        var failed: (room: Room, error: Error)?
+        func listen(to room: Room) async throws {
             let timeline = try await open(room)
-            // What the timeline holds already comes as the first change.
-            let collector = TimelineCollector { _ in changed.yield(index) }
+            let collector = TimelineCollector { _ in changed.yield() }
             listening.append((timeline, await timeline.addListener(listener: collector)))
             // Each channel gets its place before any answers, so what comes to it meanwhile is news the next time.
-            guard after == nil, try await place(room.id()) == nil else { continue }
+            guard after == nil, try await place(room.id()) == nil else { return }
             var last = collector.events.last?.id
             if last == nil { last = try await newest(in: room) }
             if let last { try await move(room.id(), last) }
         }
-        // Only now, so that what is there already is looked at however long getting here took.
+        for room in rooms {
+            do { try await listen(to: room) } catch { failed = failed ?? (room, error) }
+        }
         let end = Task {
             try await Task.sleep(until: deadline)
             changed.finish()
         }
         defer { end.cancel() }
         var after = after
-        var all: [(roomID: String, messages: [AgentMessage], place: String)] = []
-        var left = 100
-        /// Adds what is new in a channel to the answer.
-        func look(at index: Int) async throws {
-            let room = rooms[index]
+        /// What is new in a channel, and the place after it.
+        func look(in room: Room) async throws -> (news: [ChatMessage], heard: String)? {
             var start = after
             if start == nil { start = try await place(room.id()) }
-            guard let start else { return }
+            guard let start else { return nil }
             let events = try await self.events(after: start, in: room)
             after = nil
             var (news, heard) = ([ChatMessage](), start)
@@ -160,7 +161,7 @@ enum AgentRoom {
                     if message.isLocked, patience > 0, patience < 20 {
                         Task {
                             try? await Task.sleep(for: .seconds(patience))
-                            changed.yield(index)
+                            changed.yield()
                         }
                         break
                     }
@@ -171,24 +172,36 @@ enum AgentRoom {
                     if isNews { news.append(message) }
                 }
                 heard = event.id
-                if news.count == left { break }
+                if news.count == 100 { break }
             }
             // The place before the news stands until they are delivered.
             try await move(room.id(), news.isEmpty ? heard : start)
-            if !news.isEmpty { all.append((room.id(), news.map(AgentMessage.init), heard)) }
-            left -= news.count
+            return news.isEmpty ? nil : (news, heard)
         }
-        // What is there already comes in one answer, and after that whatever comes first.
-        var round = Array(rooms.indices)
         var next = changes.makeAsyncIterator()
-        while !round.isEmpty {
-            var failed: (room: Room, error: Error)?
-            for index in round where left > 0 {
-                do { try await look(at: index) } catch { failed = failed ?? (rooms[index], error) }
+        // What is there already is looked at however long getting here took.
+        repeat {
+            var found: [(room: Room, news: [ChatMessage], heard: String)] = []
+            for room in rooms {
+                do {
+                    if let (news, heard) = try await look(in: room) { found.append((room, news, heard)) }
+                } catch { failed = failed ?? (room, error) }
             }
             try Task.checkCancellation()
-            // One channel's trouble hides nothing of the others: it is told once there is nothing else to tell.
-            if !all.isEmpty { return all }
+            // The quietest channels come first, so a busy one can't crowd them out of what one answer holds.
+            var (count, size) = (0, 0)
+            let answer = found.sorted { $0.news.count < $1.news.count }.compactMap { room, news, heard in
+                let fits = news.prefix { message in
+                    guard count < 100, size < 500_000 else { return false }
+                    count += 1
+                    size += message.body.utf8.count
+                    return true
+                }
+                return fits.last.map { last in
+                    (room.id(), fits.map(AgentMessage.init), fits.count == news.count ? heard : last.id)
+                }
+            }
+            if !answer.isEmpty { return answer }
             if let failed {
                 // Too much has come since the last wait, so the next one starts from now. A wrong ID changes nothing.
                 if after == nil, failed.error is MatrixServiceError, let last = try? await newest(in: failed.room) {
@@ -196,9 +209,7 @@ enum AgentRoom {
                 }
                 throw failed.error
             }
-            guard ContinuousClock.now < deadline, let index = await next.next() else { break }
-            round = [index]
-        }
+        } while await next.next() != nil
         try Task.checkCancellation()
         return []
     }

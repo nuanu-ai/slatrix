@@ -301,25 +301,20 @@ struct AccountTests {
     }
 
     // capability: agents.wait
-    @Test("A wait listens to every channel from its start, and tells nothing of one closed to the agent meanwhile")
-    func waitInChannels() async throws {
+    @Test("One look brings what is new in every channel, and neither a broken nor a busy one hides the others")
+    func lookEverywhere() async throws {
         let scratch = try TemporaryDirectory()
         let accounts = agents(in: scratch)
         let old = { (id: String) in FakeOpenRoom(id, cached: [FakeTimelineItem(textEvent("$old", body: "old"))]) }
         let (dev, ops) = (old("!dev:example.org"), old("!ops:example.org"))
-        var access = AgentAccess(enabled: true, permissions: [dev.id(): .read, ops.id(): .read])
+        let access = AgentAccess(enabled: true, permissions: [dev.id(): .read, ops.id(): .read])
         let bot = try accounts.signIn(
             "@bot:example.org", client: FakeClient(rooms: [dev, ops]), in: scratch, access: access)
         bot.rooms = [ChatRoom(id: dev.id(), name: "dev"), ChatRoom(id: ops.id(), name: "ops")]
 
-        let first = Task { try await hear(accounts, []) }
-        #expect(await eventually { !ops.timelines.all.isEmpty })
-        dev.say("one")
-        #expect(try await first.value.map(\.channelName) == ["dev"])
-        ops.say("two")
-        #expect(try await hear(accounts, []).map(\.body) == ["two"])
+        #expect(try await hear(accounts, [], timeout: "0").isEmpty)
 
-        // One look brings all there is, and all of it again if the command was gone.
+        // All of it comes again if the command was gone.
         dev.say("three")
         ops.say("four")
         #expect(try await hear(accounts, [], timeout: "0", isGone: true).map(\.body) == ["three", "four"])
@@ -337,16 +332,46 @@ struct AccountTests {
         await #expect(throws: (any Error).self) { try await hear(accounts, [], timeout: "0") }
         #expect(try await hear(accounts, [], timeout: "0").isEmpty)
 
-        // A long absence comes in parts, whichever channels it is in.
-        for number in 0..<60 {
-            dev.say("d\(number)")
-            ops.say("o\(number)")
-        }
-        let parts = [
-            try await hear(accounts, [], timeout: "0"), try await hear(accounts, [], timeout: "0"),
-        ].map { $0.map(\.body) }
-        #expect(parts.map(\.count) == [100, 20])
-        #expect(parts.joined().elementsEqual((0..<60).map { "d\($0)" } + (0..<60).map { "o\($0)" }))
+        // The same goes for a channel that doesn't open.
+        ops.buildError = URLError(.notConnectedToInternet)
+        dev.say("six")
+        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == ["six"])
+        await #expect(throws: (any Error).self) { try await hear(accounts, [], timeout: "0") }
+        ops.buildError = nil
+
+        // A long absence comes in parts, and a busy channel leaves room for a quiet one.
+        for number in 0..<120 { dev.say("d\(number)") }
+        ops.say("quiet")
+        let part = try await hear(accounts, [], timeout: "0").map(\.body)
+        #expect(part.count == 100 && part.contains("quiet"))
+        let rest = try await hear(accounts, [], timeout: "0").map(\.body)
+        #expect((part + rest).filter { $0 != "quiet" } == (0..<120).map { "d\($0)" })
+
+        // Long messages make an answer shorter, or it would be more than the app can send.
+        let long = ["a", "b"].map { String(repeating: $0, count: 400_000) }
+        for body in long + ["short"] { dev.say(body) }
+        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == long)
+        #expect(try await hear(accounts, [], timeout: "0").map(\.body) == ["short"])
+    }
+
+    // capability: agents.wait
+    @Test("A wait listens to every channel from its start, and tells nothing of one closed to the agent meanwhile")
+    func waitInChannels() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let old = { (id: String) in FakeOpenRoom(id, cached: [FakeTimelineItem(textEvent("$old", body: "old"))]) }
+        let (dev, ops) = (old("!dev:example.org"), old("!ops:example.org"))
+        var access = AgentAccess(enabled: true, permissions: [dev.id(): .read, ops.id(): .read])
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: FakeClient(rooms: [dev, ops]), in: scratch, access: access)
+        bot.rooms = [ChatRoom(id: dev.id(), name: "dev"), ChatRoom(id: ops.id(), name: "ops")]
+
+        let first = Task { try await hear(accounts, []) }
+        #expect(await eventually { !ops.timelines.all.isEmpty })
+        dev.say("one")
+        #expect(try await first.value.map(\.channelName) == ["dev"])
+        ops.say("two")
+        #expect(try await hear(accounts, []).map(\.body) == ["two"])
 
         let opened = ops.timelines.all.count
         let last = Task { () -> String in
