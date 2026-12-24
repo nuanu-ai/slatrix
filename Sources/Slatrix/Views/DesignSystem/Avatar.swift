@@ -16,6 +16,7 @@ struct AvatarView: View {
     var source: String? = nil
     @State private var loaded: Loaded?
     @ThemeColors private var colors
+    @Environment(\.colorScheme) private var scheme
     private struct RequestID: Hashable {
         let userID: String?
         let source: String?
@@ -26,6 +27,14 @@ struct AvatarView: View {
         let image: CGImage
     }
     private var radius: CGFloat { cornerRadius ?? size / 2 }
+    /// The person's color as a clean light tint under letters of the same hue, or a deep one in dark mode.
+    private var tint: (fill: Color, letters: Color) {
+        let hue = (NSColor(avatarColor(name)).usingColorSpace(.sRGB) ?? .gray).hueComponent
+        func color(_ saturation: CGFloat, _ brightness: CGFloat) -> Color {
+            Color(hue: hue, saturation: saturation, brightness: brightness)
+        }
+        return scheme == .dark ? (color(0.42, 0.32), color(0.28, 0.92)) : (color(0.13, 0.94), color(0.6, 0.45))
+    }
     private var dot: CGFloat { max(9, size * 0.28) }
     private var shift: CGFloat { size * 0.06 }
     private var large: Bool { size > Self.largeSide }
@@ -39,13 +48,13 @@ struct AvatarView: View {
     var body: some View {
         let image = loaded?.request == requestID ? loaded?.image : cached
         ZStack(alignment: .bottomTrailing) {
-            RoundedRectangle(cornerRadius: radius).fill(avatarColor(name))
+            RoundedRectangle(cornerRadius: radius).fill(tint.fill)
                 .overlay(
                     // Initials scale with the tile, not with a text role.
                     Text(initials(name)).font(
                         Font(NSFont.systemFont(ofSize: size * (large ? 0.25 : 0.35), weight: .semibold) as CTFont)
                     )
-                    .foregroundStyle(.white)
+                    .foregroundStyle(tint.letters)
                 )
                 .overlay {
                     if let image {

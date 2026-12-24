@@ -105,7 +105,7 @@ struct NativeMessageBody: View {
                 Button {
                     onOpenSender?()
                 } label: {
-                    Text(senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
+                    Text(senderName).font(m.font(.reading, .semibold))
                         .foregroundStyle(colors.textPrimary).lineLimit(1).truncationMode(.tail)
                 }.buttonStyle(.row).disabled(onOpenSender == nil).linkCursor().help("View profile").rowPart()
             }
@@ -135,13 +135,14 @@ struct NativeMessageBody: View {
                 }
             }
             if edited, segments.last?.isCard == true {
-                Text("(edited)").font(m.font(.subheadline)).foregroundStyle(colors.textSecondary)
+                Text("(edited)").font(m.font(.subheadline)).foregroundStyle(colors.textSecondary).rowPart()
             }
             if showsSpoilerControl && rendered.containsSpoilers {
                 Button(revealed ? "Hide spoilers" : "Show spoilers") {
                     revealedSpoilerKey = revealed ? nil : source
                 }.buttonStyle(.textLink).font(m.font(.subheadline)).accessibilityLabel(
-                    revealed ? "Hide message spoilers" : "Reveal message spoilers")
+                    revealed ? "Hide message spoilers" : "Reveal message spoilers"
+                ).rowPart()
             }
         }
     }

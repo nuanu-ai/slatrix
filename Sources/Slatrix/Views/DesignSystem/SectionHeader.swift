@@ -23,7 +23,7 @@ struct SectionHeader<MenuItems: View>: View {
         HStack(spacing: m.sp2) {
             Button(action: onToggle) {
                 HStack(spacing: m.sp4) {
-                    Text(title).font(m.font(.subheadline, .bold)).lineLimit(1)
+                    Text(title).font(m.font(.subheadline, .medium)).lineLimit(1)
                     Image(systemName: collapsed ? "chevron.right" : "chevron.down")
                         .font(m.font(.subheadline, .semibold)).imageScale(.small)
                         .opacity(revealed || collapsed ? 1 : 0)
@@ -44,7 +44,7 @@ struct SectionHeader<MenuItems: View>: View {
                     .focused($focus, equals: .add).opacity(revealed ? 1 : 0)
             }
         }
-        .foregroundStyle(colors.textSecondary)
+        .foregroundStyle(colors.textTertiary)
         .padding(.leading, m.sp8)
         .contentShape(Rectangle()).onHover { hovering = $0 }
     }

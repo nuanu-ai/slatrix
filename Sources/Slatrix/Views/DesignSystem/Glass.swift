@@ -20,17 +20,29 @@ extension View {
     /// A bar over the `edge` of content that scrolls under it. A header is `canvas`, ruled off by the timeline once
     /// messages pass under it, so nothing ends half cut at an edge no one can see. From macOS 26 a composer's bar lets
     /// the content show through its inner edge and fade toward the window's, as Apple's scroll edge effect fades it, so
-    /// the composer's glass shows what passes under it; before, it is `canvas` too.
-    @ViewBuilder func scrollEdge(_ edge: VerticalEdge, _ canvas: Color) -> some View {
-        if #available(macOS 26, *), edge == .bottom {
-            background {
-                LinearGradient(
-                    stops: [.init(color: canvas, location: 0.3), .init(color: canvas.opacity(0), location: 0.6)],
-                    startPoint: .bottom, endPoint: .top
-                ).allowsHitTesting(false)
+    /// the composer's glass shows what passes under it; before, it is `canvas` too. The pane's `wallpaper` goes on over it.
+    func scrollEdge(_ edge: VerticalEdge, _ canvas: Color, wallpaper: Color? = nil) -> some View {
+        background {
+            ZStack {
+                canvas
+                if let wallpaper {
+                    GeometryReader { bar in
+                        let top = bar.frame(in: .named(WallpaperBackground.pane)).minY
+                        WallpaperBackground(ink: wallpaper).frame(height: max(0, top + bar.size.height))
+                            .offset(y: -top)
+                    }.clipped()
+                }
             }
-        } else {
-            background(canvas)
+            .mask {
+                if #available(macOS 26, *), edge == .bottom {
+                    LinearGradient(
+                        stops: [.init(color: .black, location: 0.3), .init(color: .clear, location: 0.6)],
+                        startPoint: .bottom, endPoint: .top)
+                } else {
+                    Rectangle()
+                }
+            }
+            .allowsHitTesting(false)
         }
     }
 

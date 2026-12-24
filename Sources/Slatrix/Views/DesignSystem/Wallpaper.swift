@@ -90,6 +90,8 @@ enum Wallpaper {
 
 /// The wallpaper, repeating from the top leading corner and staying put while what lies over it scrolls.
 struct WallpaperBackground: View {
+    /// The pane it starts from, for the bars that draw their part of it.
+    static let pane = "WallpaperPane"
     let ink: Color
     @Environment(\.metrics) private var m
     @Environment(\.displayScale) private var scale
@@ -98,5 +100,47 @@ struct WallpaperBackground: View {
         if let tile = Wallpaper.image(ink: NSColor(ink), side: Wallpaper.tile * m.zoom, scale: scale) {
             Image(decorative: tile, scale: scale).resizable(resizingMode: .tile).accessibilityHidden(true)
         }
+    }
+}
+
+/// The clean ground the wallpaper leaves around what a row shows: a patch of canvas with soft edges, stretched to size.
+enum WallpaperClearing {
+    /// How far past what a row shows the wallpaper is half back, and how long it takes to come back altogether.
+    static let reach = CGSize(width: 18, height: 10)
+    static let fade: CGFloat = 36
+
+    @MainActor private static var patches: [String: CGImage] = [:]
+
+    /// A square of `fade` on each side around one point, in `canvas`, solid in the middle.
+    @MainActor static func patch(canvas: NSColor, zoom: CGFloat, scale: CGFloat) -> CGImage? {
+        let edge = Int((fade * zoom * scale).rounded())
+        let side = 2 * edge + 1
+        guard edge > 0, let canvas = canvas.usingColorSpace(.sRGB) else { return nil }
+        let key = "\(canvas.redComponent) \(canvas.greenComponent) \(canvas.blueComponent) \(edge)"
+        if let patch = patches[key] { return patch }
+        // How solid it is a given way in from the edge, along either side: a blurred square's.
+        let solid = (0..<side).map { place in
+            let way = Double(min(place, side - 1 - place)) / Double(edge)
+            return 0.5 * (1 + erf((way - 0.5) * 4))
+        }
+        let color = [canvas.redComponent, canvas.greenComponent, canvas.blueComponent].map(Double.init)
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        for y in 0..<side {
+            for x in 0..<side {
+                let alpha = solid[x] * solid[y]
+                for (channel, value) in (color + [1]).enumerated() {
+                    pixels[(y * side + x) * 4 + channel] = UInt8((value * alpha * 255).rounded())
+                }
+            }
+        }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let data = CGDataProvider(data: Data(pixels) as CFData)
+        else { return nil }
+        let patch = CGImage(
+            width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: space,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: data,
+            decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        patches[key] = patch
+        return patch
     }
 }

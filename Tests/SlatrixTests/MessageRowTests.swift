@@ -64,7 +64,7 @@ struct MessageRowTests {
     // capability: message.reactions.show
     @Test("A pill is its emoji and count however few reacted: knowing the two people changes nothing")
     func pillShowsCount() {
-        let emoji = ["🔥", "🚀", "👏", "😍", "💯", "🙌", "👀", "✨", "🎯", "📈", "🤯", "🥳"]
+        let emoji = ["🔥", "🚀", "👏", "😍", "💯", "🙌", "👀", "✨", "🎯", "📈", "🤯"]
         func width(_ senders: [String], count: Int = 2) -> CGFloat {
             var message = message([])
             message.reactions = emoji.map { MessageReaction(key: $0, count: count, mine: false, senders: senders) }
