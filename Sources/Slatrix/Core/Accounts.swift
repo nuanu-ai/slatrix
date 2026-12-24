@@ -503,12 +503,13 @@ import Observation
             let matches = agents(named: name)
             guard matches.count == 1, let service = matches.first, access(for: service).enabled else {
                 let allowed = services.filter { access(for: $0).enabled }.compactMap(\.user?.id)
-                let reason =
-                    matches.count > 1 ? "Several accounts are called “\(name)”" : "“\(name)” has no agent access"
                 throw MatrixServiceError.request(
                     allowed.isEmpty
                         ? "No account has agent access. Turn it on in Slatrix, in Accounts & Agents."
-                        : "\(reason). Use \(list(allowed)).")
+                        : matches.count > 1
+                            ? "Several accounts are called “\(name)”. Use \(list(allowed))."
+                            : "“\(name)” has no agent access. Turn it on in Slatrix, in Accounts & Agents. "
+                                + "Accounts that have it: \(list(allowed)).")
             }
             return service
         }
@@ -525,10 +526,15 @@ import Observation
             guard let room = matches.first else {
                 guard !allowed.isEmpty else { throw noChannels }
                 throw MatrixServiceError.request(
-                    "This account has no channel “\(target)”. It has \(list(allowed.map(\.name))).")
+                    "This account has no channel “\(target)”. It has \(list(allowed.map(\.name))). "
+                        + "Others can be opened to it in Slatrix, in Accounts & Agents.")
             }
             if write && access.permission(for: room) != .write {
-                throw MatrixServiceError.request("This account can only read this channel.")
+                throw MatrixServiceError.request(
+                    access.permissions[room.id] == .write
+                        ? "This account can only read this channel. Its admins decide who posts there."
+                        : "This account can only read this channel. "
+                            + "To change that, choose Read & send for it in Slatrix, in Accounts & Agents.")
             }
             return room
         }
