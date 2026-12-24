@@ -3,10 +3,7 @@ package ai.nuanu.slatrix.core
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.Runnable
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,8 +19,6 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.CoroutineContext
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1757,32 +1752,18 @@ class MatrixConversationTest {
     }
 
     // capability: conversation.jump-to-message
-    @Test fun aJumpThatArrivesAsItStartsIsNoLongerLookedFor() = runBlocking {
-        val reader = Thread.currentThread()
-        val arrived = CountDownLatch(1)
-        val tapped = CountDownLatch(1)
-        var tapping = false
-        // Off this thread, which the tap holds until the message has arrived.
-        val work = object : CoroutineDispatcher() {
-            override fun dispatch(context: CoroutineContext, block: Runnable) {
-                Dispatchers.Default.dispatch(context, block)
-                if (tapping && Thread.currentThread() === reader) arrived.await(5, TimeUnit.SECONDS)
-            }
+    @Test fun aJumpThatArrivesAsItStartsIsNoLongerLookedFor() = runTest {
+        // Runs what is started at once, so the message is there before the tap goes on.
+        val atOnce = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = block.run()
         }
         val room = JumpRoom(ConversationTimeline(listOf(conversationItem("new", "\$new", "Latest"))),
             ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"))))
-        val scope = CoroutineScope(Job())
-        val conversation = MatrixConversation(scope, room, work = work)
+        val conversation = MatrixConversation(backgroundScope, room, work = atOnce)
         conversation.state.first { !it.loading }
-        // Runs as the message arrives, and holds its load back from ending until the tap is done.
-        scope.launch(Dispatchers.Unconfined) { conversation.state.first { it.focused }; arrived.countDown(); tapped.await(5, TimeUnit.SECONDS) }
-        tapping = true
         conversation.goTo("\$old")
-        tapping = false
-        tapped.countDown()
         assertEquals("\$old" to null, conversation.state.value.let { it.highlight to it.finding })
         conversation.close()
-        scope.cancel()
     }
 
     // capability: conversation.jump-to-message
