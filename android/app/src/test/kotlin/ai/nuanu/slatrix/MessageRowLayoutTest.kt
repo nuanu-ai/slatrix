@@ -80,7 +80,9 @@ class MessageRowLayoutTest {
         val clock: Locale = Locale.US, val who: String = "named", val quote: String = "none", val replies: Int = 0, val marked: Boolean = false,
         val state: MessageSendState = MessageSendState.Sent, val seen: Boolean = false, val reactions: Int = 0,
         /** The quote that took the place of one still loading, or one that seemed gone. */
-        val arrived: String? = null)
+        val arrived: String? = null,
+        /** The message text size chosen in the app. */
+        val text: Float = 1f)
 
     private val source = TestMediaSource("mxc://example.org/file")
     /** 9:01 where the phone is: the shortest time there is in some languages. */
@@ -116,6 +118,7 @@ class MessageRowLayoutTest {
         "code" to "Run <pre><code class=\"language-sh\">./deploy --all --wait\n</code></pre>",
         "quote last" to "Yes<blockquote>Shall we ship?</blockquote>",
         "bold after a preposition" to "Отчёт готов <b>—</b> посмотрите в <b>канале</b> и до <i>обеда</i> напишите на <a href=\"https://example.org\">почту</a>, если что не так",
+        "long word in a heading" to "<h1>ОТДАЛИ НА ОБСУЖДЕНИЕ</h1>",
         "deep list" to "<ul><li>one<ul><li>two<ul><li>Отдали на выходных</li></ul></li></ul></li></ul>",
         "list" to "<p>The plan:</p><ul><li>check staging</li><li>turn on the flag for one percent</li></ul>",
     )
@@ -153,7 +156,7 @@ class MessageRowLayoutTest {
         val shown = case
         CompositionLocalProvider(LocalDensity provides Density(2f, shown.scale),
             LocalLayoutDirection provides if (shown.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
-            SlatrixTheme(dark = false) {
+            SlatrixTheme(messageScale = shown.text, dark = false) {
                 videos = rememberVideoPlayback { media }
                 // The states and reactions of one message change in place, as they do in a conversation.
                 key(shown.copy(state = MessageSendState.Sent, seen = false, reactions = 0, arrived = null)) {
@@ -387,12 +390,14 @@ class MessageRowLayoutTest {
     // A word that fits a line on its own is never torn to keep a preposition with it.
     @Test fun aPrepositionNeverTearsTheWordAfterIt() {
         show()
-        val cases = listOf(1f, 1.3f, 1.6f, 2f).map { "long word after a preposition" to it } + listOf(1f, 1.3f, 1.6f).map { "deep list" to it }
-        for ((content, scale) in cases) for (width in 330..420 step 10) {
-            val text = measure(Case(content, width = width, scale = scale)).texts.single { "Отдали" in it.text }
+        val cases = listOf(1f, 1.3f, 1.6f, 2f).map { Case("long word after a preposition", scale = it) } +
+            listOf(1f, 1.3f, 1.6f).map { Case("deep list", scale = it) } +
+            listOf(1f, 1.3f, 1.5f).map { Case("long word in a heading", text = it) }
+        for (case in cases) for (width in 320..420 step 10) {
+            val text = measure(case.copy(width = width)).texts.single { it.text.startsWith("Отдали", ignoreCase = true) }
             for (line in 1 until text.lines.size) {
                 val start = text.layout!!.getLineStart(line)
-                assertTrue("$width dp at $scale: ${text.text.substring(0, start)}|${text.text.substring(start)}", text.text[start - 1] in " \u00A0")
+                assertTrue("$width dp at ${case.scale}, text ${case.text}: ${text.text.substring(0, start)}|${text.text.substring(start)}", text.text[start - 1] in " \u00A0")
             }
         }
     }

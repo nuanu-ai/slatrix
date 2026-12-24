@@ -108,6 +108,12 @@ private fun Line.tied(longest: Int): List<String> {
     }
 }
 
+private fun headingScale(level: Int?) = when (level) {
+    1 -> UiMetrics.Heading1Scale
+    2 -> UiMetrics.Heading2Scale
+    else -> 1f
+}
+
 /** A mention keeps to one line, name and all, unless it is long. */
 private fun MessageRun.unbroken() =
     if (mention != null && text.length <= MentionUnbroken) text.replace(' ', '\u00A0').replace('-', '\u2011') else text
@@ -233,8 +239,7 @@ private fun buildStyledText(
         )
         val size = when {
             code -> codeSize
-            heading == 1 -> baseSize * UiMetrics.Heading1Scale
-            heading == 2 -> baseSize * UiMetrics.Heading2Scale
+            heading in 1..2 -> baseSize * headingScale(heading)
             else -> TextUnit.Unspecified
         }
         return SpanStyle(
@@ -570,7 +575,8 @@ private fun MessagePieces(pieces: List<Piece>, colors: AppColors, color: Color, 
             val top = if (index == 0) Modifier else Modifier.padding(top = em * room(pieces[index - 1], piece))
             val ends = if (last && endsMessage) Modifier.endsLastLine { laidOut[index] } else Modifier
             val indent = em * indents.take((piece as? Piece.Item)?.depth ?: 0).sum()
-            val longest = ((UiMetrics.NarrowLine - indent) / em / UiMetrics.LetterWidth).toInt()
+            val letter = em * headingScale(piece.lines.first().block?.heading) * UiMetrics.LetterWidth
+            val longest = ((UiMetrics.NarrowLine - indent) / letter).toInt()
             val styled = remember(piece.lines, colors, style.fontSize, codeSize, emote, edited, last, caption.fontSize, me, longest, onMention) {
                 buildStyledText(piece.lines, colors, style.fontSize, codeSize, emote, edited && last, caption.fontSize, me, longest, onMention)
             }
