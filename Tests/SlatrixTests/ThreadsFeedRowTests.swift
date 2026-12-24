@@ -48,6 +48,8 @@ struct ThreadsFeedRowTests {
                 "We should keep the thread card heights completely stable when previews arrive from the server so nothing shifts under the pointer while reading.",
                 "Agreed — matching the placeholder line spacing and font role prevents every row below from jumping."
             ),
+            ("two lines", "First line\nSecond line", "One\nTwo"),
+            ("tall script", "आज हम नया संस्करण जारी करेंगे", "धन्यवाद"),
             (
                 "long clamped",
                 Array(repeating: "Line of a long thread root message that wraps past three lines.", count: 8)
@@ -99,7 +101,7 @@ struct ThreadsFeedRowTests {
             feed.close()
 
             #expect(
-                abs(after - before) <= 3,
+                after == before,
                 "\(entry.name): loading height \(before) jumped to ready height \(after)")
         }
     }

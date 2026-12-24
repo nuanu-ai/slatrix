@@ -65,7 +65,7 @@ struct WindowHostedTests {
                 hosting.layoutSubtreeIfNeeded()
                 let views = Self.views(in: hosting)
                 // The composer takes text once its draft has loaded.
-                return views.contains { ($0 as? MessageTextView)?.string == messages.last?.body && $0.window != nil }
+                return views.contains { isNewest($0) && $0.window != nil }
                     && views.contains { ($0 as? NSTextView)?.isEditable == true && !($0 is MessageTextView) }
             }
         }
@@ -83,10 +83,13 @@ struct WindowHostedTests {
 
         static func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
 
-        /// The newest message's text, where the window shows it.
-        func newest() throws -> NSView {
-            try #require(Self.views(in: hosting).first { ($0 as? MessageTextView)?.string == messages.last?.body })
+        /// Compact density starts the text with its sender's name.
+        private func isNewest(_ view: NSView) -> Bool {
+            (view as? MessageTextView)?.string.hasSuffix(messages[messages.count - 1].body) == true
         }
+
+        /// The newest message's text, where the window shows it.
+        func newest() throws -> NSView { try #require(Self.views(in: hosting).first(where: isNewest)) }
 
         /// The timeline's frame in the window.
         func timeline() throws -> CGRect {
@@ -1081,9 +1084,7 @@ struct WindowHostedTests {
         #expect(
             await eventually { harness.dividers == 1 && !harness.sidebarShown && harness.conversationLeft == 0 })
         harness.resize(700)
-        #expect(await eventually { harness.dividers == 0 && harness.searchFieldShown })
-        harness.resize(560)
-        #expect(await eventually { !harness.searchFieldShown })
+        #expect(await eventually { harness.dividers == 0 && !harness.searchFieldShown })
 
         // Closing the thread brings the sidebar back on its own.
         harness.resize(980)
@@ -1302,22 +1303,24 @@ struct WindowHostedTests {
 
     @Test("Also send to names a private channel with its lock, as a public one shows its #")
     func alsoSendToMarksPrivate() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
         let harness = Harness()
         defer { harness.close() }
         #expect(await harness.settle())
         try harness.openThread()
         #expect(await eventually { harness.dividers == 2 })
         let canvas = try #require(NSColor(harness.appearance.colors.canvas).usingColorSpace(.sRGB))
-        // Where the checkbox's words end: the last column of ink on its line, right of the box.
+        // Where the checkbox's words end: the last column of ink on its line.
         func wordsEnd() throws -> CGFloat {
-            let box = try #require(harness.shown().first { $0 is NSButton })
-            let frame = box.convert(box.bounds, to: nil)
+            let toggle = try #require(harness.accessible("Also send to").first)
+            let frame = harness.window.convertFromScreen(toggle.accessibilityFrame?() ?? .zero)
             harness.hosting.layoutSubtreeIfNeeded()
             let image = try #require(harness.hosting.bitmapImageRepForCachingDisplay(in: harness.hosting.bounds))
             harness.hosting.cacheDisplay(in: harness.hosting.bounds, to: image)
             let scale = CGFloat(image.pixelsWide) / harness.hosting.bounds.width
             let y = Int((harness.hosting.bounds.height - frame.midY) * scale)
-            let ink = (Int(frame.maxX * scale)..<image.pixelsWide).last { x in
+            let ink = (Int(frame.minX * scale)..<image.pixelsWide).last { x in
                 (y - 8...y + 8).contains { row in
                     guard let pixel = image.colorAt(x: x, y: row) else { return false }
                     return abs(pixel.redComponent - canvas.redComponent)
@@ -1376,6 +1379,8 @@ struct WindowHostedTests {
     func windowButtonsCentered(zoom: Double) async throws {
         let harness = Harness(zoom: zoom)
         defer { harness.close() }
+        // Wide enough to keep the search field at both zooms.
+        harness.resize(1_800)
         #expect(await harness.settle())
         let close = try #require(harness.window.standardWindowButton(.closeButton))
         // The search field is centered in the title bar.
