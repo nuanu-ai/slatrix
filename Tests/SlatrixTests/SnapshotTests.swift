@@ -913,8 +913,8 @@ struct Snapshots {
             size: NSSize(width: 1_280, height: 800), hovering: "Привет!")
     }
 
-    @Test("PROTOTYPE grounds", arguments: Theme.allCases)
-    func grounds(theme: Theme) async throws {
+    @Test("A channel of short messages and quotes, and one that has hardly begun", arguments: Theme.allCases)
+    func quietChannels(theme: Theme) async throws {
         try await hardWindow(theme: theme, zoom: 1.1) { matrix, window, hosting in
             let room = try #require(matrix.selectedRoomID)
             let (me, anna, tom, olga, sergey) = (
@@ -926,7 +926,7 @@ struct Snapshots {
                 _ who: String, _ body: String, _ time: Date, heart: Bool = false, quoting: ChatMessage? = nil
             ) -> ChatMessage {
                 n += 1
-                var message = Self.hardMessage("ground.\(n)", who, body, time, room: room)
+                var message = Self.hardMessage("quiet.\(n)", who, body, time, room: room)
                 if heart { message.reactions = [.init(key: "❤️", count: 1, mine: false)] }
                 if let quoting {
                     message.replyPreview = ChatReplyPreview(
@@ -953,7 +953,7 @@ struct Snapshots {
             ]
             for (name, messages) in [("few", few), ("chat", chat)] {
                 matrix.messages = messages
-                try await hardCapture(matrix, hosting, "ground-\(name)-\(theme.rawValue)")
+                try await hardCapture(matrix, hosting, "quiet-\(name)-\(theme.rawValue)")
             }
         }
     }

@@ -874,7 +874,7 @@ struct MessageRow: View {
         return content(gutter: gutter)
             .padding(.horizontal, m.conversationInset(thread: isThread))
             .padding(.top, topInset)
-            .padding(.bottom, Self.bottomInset(m))
+            .padding(.bottom, Self.bottomInset(m, compact: compact))
     }
     /// Pinned and saved, after the time on a header and in the gutter of a row without one, where they come and go
     /// without moving anything.
@@ -899,12 +899,12 @@ struct MessageRow: View {
     /// The space above a row's first line. With `bottomInset`, more than a blank line leaves between two paragraphs of
     /// one message, and more again above a new sender.
     static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
-        if compact || grouped && !followsAttachment { return m(5) }
-        return m.sp20
+        if compact { return m(7) }
+        return grouped && !followsAttachment ? m.sp8 : m.sp20
     }
     /// The same under every row: grouping can change as history arrives, and the text keeps its distance from the
     /// next row.
-    static func bottomInset(_ m: Metrics) -> CGFloat { m(5) }
+    static func bottomInset(_ m: Metrics, compact: Bool) -> CGFloat { m(compact ? 7 : 8) }
     /// The gap above a row that its hover and jump bands leave out, so they sit evenly around what they mark.
     static func gapAbove(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
         topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)

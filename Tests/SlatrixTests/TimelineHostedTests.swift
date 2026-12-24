@@ -4741,7 +4741,7 @@ extension TimelineHostedTests {
 /// Rows on their own: no window needed.
 @MainActor
 struct MessageRowLayoutTests {
-    @Test("A long message spans wider panes cleanly instead of wrapping at a narrow column cap")
+    @Test("A long message wraps at the column's width in a wide pane, and at the pane's in a narrow one")
     func wrapsAtTheColumn() {
         let message = ChatMessage(
             id: "$long", roomID: "!timeline:example.org", senderID: "@a:example.org", senderName: "Avery",
@@ -4751,11 +4751,11 @@ struct MessageRowLayoutTests {
                 .environmentObject(AppearanceStore())
             return NSHostingController(rootView: row).sizeThatFits(in: CGSize(width: pane, height: 10_000)).height
         }
-        #expect(height(pane: 1_200) < height(pane: 744))
-        #expect(height(pane: 700) > height(pane: 744))
+        #expect(height(pane: 1_200) == height(pane: 744))
+        #expect(height(pane: 600) > height(pane: 744))
     }
 
-    @Test("A sender's one-line message takes 59 pt with the gap above it, and each one under it 30")
+    @Test("A sender's one-line message takes 64 pt with the gap above it, and each one under it 34")
     func rhythm() {
         let appearance = AppearanceStore()
         let saved = appearance.density
@@ -4769,8 +4769,8 @@ struct MessageRowLayoutTests {
                 .environmentObject(appearance)
             return NSHostingController(rootView: row).sizeThatFits(in: CGSize(width: 744, height: 10_000)).height
         }
-        #expect(abs(height(grouped: false) - 59) <= 0.5, "\(height(grouped: false))")
-        #expect(abs(height(grouped: true) - 30) <= 0.5, "\(height(grouped: true))")
+        #expect(abs(height(grouped: false) - 64) <= 0.5, "\(height(grouped: false))")
+        #expect(abs(height(grouped: true) - 34) <= 0.5, "\(height(grouped: true))")
     }
 
     @Test("A day takes 36 pt in both densities")

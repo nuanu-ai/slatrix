@@ -792,6 +792,73 @@ struct WindowHostedTests {
     }
 
     // capability: app.themes
+    @Test("The wallpaper fills what messages leave empty and never runs under them, once the reader has scrolled too")
+    func wallpaperMakesWay() async throws {
+        let saved = UserDefaults.standard.object(forKey: "appearance.chatWallpaper")
+        defer { UserDefaults.standard.set(saved, forKey: "appearance.chatWallpaper") }
+        let harness = Harness()
+        defer { harness.close() }
+        harness.appearance.chatWallpaper = true
+        #expect(await harness.settle())
+        let scroll = try #require(try harness.newest().enclosingScrollView)
+
+        func compare() async throws {
+            let shown = scroll.convert(scroll.contentView.frame, to: nil).insetBy(dx: 0, dy: 120)
+            let texts = harness.shown().compactMap { view -> CGRect? in
+                guard let text = view as? MessageTextView else { return nil }
+                let frame = text.convert(text.usedFrame, to: nil)
+                return shown.contains(frame) ? frame : nil
+            }
+            #expect(texts.count > 2)
+            harness.appearance.chatWallpaper = true
+            var with: NSBitmapImageRep?
+            _ = await eventually {
+                with = harness.compositedBitmap()
+                return texts.allSatisfy { !$0.isEmpty }
+            }
+            harness.appearance.chatWallpaper = false
+            /// How many of a rect's points the wallpaper changes.
+            func drawn(_ rect: CGRect, _ without: NSBitmapImageRep) -> Int {
+                guard let with else { return 0 }
+                var count = 0
+                for x in stride(from: rect.minX, to: rect.maxX, by: 1) {
+                    for y in stride(from: rect.minY, to: rect.maxY, by: 1) {
+                        let point = CGPoint(x: x, y: y)
+                        guard let a = harness.compositedColor(in: with, at: point),
+                            let b = harness.compositedColor(in: without, at: point)
+                        else { continue }
+                        if abs(a.redComponent - b.redComponent) > 0.012 { count += 1 }
+                    }
+                }
+                return count
+            }
+            // Past the end of the shorter messages the column is empty.
+            let empty = texts.filter { $0.width < 350 }.map {
+                CGRect(x: $0.maxX + 60, y: $0.midY - 8, width: 200, height: 16)
+            }
+            #expect(!empty.isEmpty)
+            var (under, past) = (0, 0)
+            #expect(
+                await eventually {
+                    guard let without = harness.compositedBitmap() else { return false }
+                    under = texts.reduce(0) { $0 + drawn($1.insetBy(dx: -8, dy: -2), without) }
+                    past = empty.reduce(0) { $0 + drawn($1, without) }
+                    return under == 0 && past > 40
+                }, "\(under) points under text, \(past) past it")
+            harness.appearance.chatWallpaper = true
+        }
+
+        try await compare()
+        for _ in 0..<12 {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY - 300))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            harness.hosting.layoutSubtreeIfNeeded()
+            await drainMainActor()
+        }
+        try await compare()
+    }
+
+    // capability: app.themes
     @Test("Switching to a workspace with a theme override updates the sidebar without shifting layout")
     func perWorkspaceThemeSwitch() async throws {
         let saved = [

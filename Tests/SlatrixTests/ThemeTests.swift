@@ -88,14 +88,14 @@ struct ThemeTests {
                 contrast(colors.fileGlyph(kind), tile) >= 3.0,
                 "\(theme) dark=\(dark) hc=\(highContrast) fileGlyph \(kind)")
         }
-        // Every theme defines subtle doodles at ~2.5% opacity; text and links stay readable across them.
+        // The doodles fill empty canvas in every theme and stay faint there. Messages have clean ground; the line under
+        // a thread's composer lies on them.
         let doodleAlpha = NSColor(colors.wallpaperDoodle).usingColorSpace(.sRGB)!.alphaComponent
         #expect(
-            (0.02...0.03).contains(doodleAlpha),
+            (0.03...0.05).contains(doodleAlpha),
             "\(theme) dark=\(dark) hc=\(highContrast) wallpaperDoodle alpha=\(doodleAlpha)")
         let doodled = over(colors.wallpaperDoodle, colors.canvas)
         #expect(contrast(colors.textSecondary, over(colors.hover, doodled)) >= 4.5)
-        #expect(contrast(colors.accent, doodled) >= 4.5)
     }
 
     // capability: app.themes
@@ -242,13 +242,12 @@ struct ThemeTests {
             let colors = AppColors(
                 dark: dark, accent: AppColors.resolve(systemAccent, dark: dark), theme: theme,
                 highContrast: highContrast)
-            let doodled = over(colors.wallpaperDoodle, colors.canvas)
             #expect(
                 contrast(colors.onAccent, colors.accentFill) >= 4.5,
                 "\(theme) \(variant) accent=\(name) onAccent/accentFill")
             #expect(
-                contrast(colors.accent, doodled) >= 4.5,
-                "\(theme) \(variant) accent=\(name) accent/doodled")
+                contrast(colors.accent, colors.canvas) >= 4.5,
+                "\(theme) \(variant) accent=\(name) accent/canvas")
             #expect(
                 contrast(colors.mentionText, over(colors.mentionFill, colors.canvas)) >= 4.5,
                 "\(theme) \(variant) accent=\(name) mentionText")

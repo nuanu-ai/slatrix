@@ -13,30 +13,28 @@ extension NSAttributedString.Key {
 /// line up past its marker, and a code block sits on a padded, rounded fill. Sizes follow the font, so zoom scales
 /// them.
 enum MessageBlocks {
-    static func listIndent(_ fontSize: CGFloat) -> CGFloat { fontSize * 1.6 }
+    static func listIndent(_ fontSize: CGFloat) -> CGFloat { fontSize * 1.8 }
     static func quoteIndent(_ fontSize: CGFloat) -> CGFloat { fontSize }
     static func barWidth(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.145 }
     static func codePadding(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.5 }
-    /// Line spacing for reading text, shared by timeline and composer: lines of one and a half times the font, on whole
-    /// points, so they sit evenly on the pixel grid.
+    /// Line spacing for reading text, shared by timeline and composer: the reading role's line, on whole points, so
+    /// lines sit evenly on the pixel grid.
     static func readingLineSpacing(_ fontSize: CGFloat) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: fontSize)
-        return (fontSize * TextRole.reading.lineHeight / TextRole.reading.points).rounded()
-            - (font.ascender - font.descender + font.leading).rounded(.up)
+        (fontSize * TextRole.reading.lineHeight / TextRole.reading.points).rounded()
+            - NSLayoutManager().defaultLineHeight(for: .systemFont(ofSize: fontSize))
     }
     /// Space after a heading, less than before it, so it belongs to what it heads.
     static func headingSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.2 }
-    /// Space around a list and at a quote's edge.
+    /// Space around a list.
     static func blockSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.5 }
-    /// Space between a list's items, less than around the list, so it holds together.
-    static func itemSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.14 }
-    /// Space after a line break (`\n`) in prose: enough to tell the next line from a wrapped one at a glance.
+    /// Space after a line break (`\n`) in prose and between a list's items: enough to tell the next line from a wrapped
+    /// one at a glance.
     static func lineBreakSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.2 }
     /// Height of the blank line between two paragraphs of prose, which with the line break before it leaves less room
     /// than there is between two messages.
-    static func blankLine(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.5 }
+    static func blankLine(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.3 }
 
-    /// h1 and h2 on the macOS title sizes, and h3 to h6 a step above the reading size, scaled from `fontSize`, the
+    /// Three steps above the reading size, h3 to h6 sharing the last, scaled from `fontSize`, the
     /// reading size at the current zoom.
     static func headingSize(_ level: Int, _ fontSize: CGFloat) -> CGFloat {
         fontSize * (level == 1 ? 22 : level == 2 ? 18 : 16) / TextRole.reading.points
@@ -91,12 +89,12 @@ enum MessageBlocks {
         let attributes = text.attributes(at: index, effectiveRange: nil)
         let indent = (attributes[.paragraphStyle] as? NSParagraphStyle)?.headIndent ?? 0
         return attributes[.codeBlock] == nil && indent == (attributes[.quoteBar] == nil ? 0 : quoteIndent(fontSize))
-            // Only a heading's text is larger than the reading size.
-            && ((attributes[.font] as? NSFont)?.pointSize ?? 0) <= fontSize
+            && !isHeading(text, at: index, fontSize: fontSize)
     }
 
     /// Sets how far apart the lines in `range` sit, leaving code to `padCodeBlocks`. In prose a line break is a small
-    /// step past a wrapped line and a paragraph a larger one; lists, headings and a quote's edges have `blockSpacing`.
+    /// step past a wrapped line and a paragraph a larger one. A list's items sit closer to each other than to the text
+    /// around them, and a heading closer to what it heads.
     static func spaceLines(_ text: NSMutableAttributedString, in range: NSRange, fontSize: CGFloat) {
         let string = text.string as NSString
         string.enumerateSubstrings(
@@ -117,7 +115,7 @@ enum MessageBlocks {
             }
             let spacing =
                 if isItem(line.location), next < text.length, isItem(next) {
-                    itemSpacing(fontSize)
+                    lineBreakSpacing(fontSize)
                 } else if isHeading(text, at: line.location, fontSize: fontSize) {
                     headingSpacing(fontSize)
                 } else if !isProse(text, at: line.location, fontSize: fontSize)

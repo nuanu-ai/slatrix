@@ -681,7 +681,7 @@ struct TimelineTable: NSViewRepresentable {
         let m = context.metrics
         return (
             PhotoGridLayout(m), Self.textWidth(rowWidth: rowWidth, m, compact: false, isThread: context.isThread),
-            row.joined.count + 1, MessageRow.bottomInset(m)
+            row.joined.count + 1, MessageRow.bottomInset(m, compact: false)
         )
     }
 
@@ -734,7 +734,7 @@ struct TimelineTable: NSViewRepresentable {
 
     // MARK: Heights
 
-    /// The width a row lays out at: both conversations and threads span their pane cleanly.
+    /// The width a row lays out at: the conversation's column, or its pane where that is narrower.
     private var rowWidth: CGFloat {
         min(width, (configuration?.context.metrics ?? Metrics())(ConversationGrid.rowWidth))
     }
@@ -809,7 +809,7 @@ struct TimelineTable: NSViewRepresentable {
             let overhead =
                 MessageRow.topInset(
                     m, grouped: row.grouped, compact: compact, followsAttachment: row.followsAttachment)
-                + MessageRow.bottomInset(m) - m.lineSpacing(.reading) + (compact || row.grouped ? 0 : m(21))
+                + MessageRow.bottomInset(m, compact: compact) - m.lineSpacing(.reading) + (compact || row.grouped ? 0 : m(18))
             var height = overhead + lines * line + breaks * MessageBlocks.lineBreakSpacing(m.size(.reading))
             if !row.message.isRedacted {
                 if !row.message.reactions.isEmpty { height += m(30) }
@@ -2807,7 +2807,7 @@ struct TimelineRow: View, Equatable {
         case .welcome(let welcome):
             TimelineWelcomeRow(welcome: welcome).conversationRow(metrics, isThread: context.isThread)
         case .day(let label):
-            TimelineDayDivider(label: label, isThread: context.isThread, part: dayFloats ? .rules : nil)
+            TimelineDayDivider(label: label, isThread: context.isThread, part: dayFloats ? .place : nil)
                 .conversationRow(metrics, isThread: context.isThread)
         case .unread: TimelineUnreadDivider().conversationRow(metrics, isThread: context.isThread)
         case .replies(let count): TimelineRepliesDivider(count: count)
@@ -2923,14 +2923,14 @@ private struct TimelineWelcomeRow: View {
 }
 
 struct TimelineDayDivider: View {
-    enum Part { case rules, pill }
+    enum Part { case place, pill }
     /// The space over the pill in its row.
     static let gap: CGFloat = 18
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
     let label: String
     let isThread: Bool
-    /// The one part to draw, each in its place in the whole.
+    /// The capsule that floats, or the empty place it left; nil draws the word in its row.
     var part: Part? = nil
     var body: some View {
         let colors = appearance.colors
@@ -2941,7 +2941,7 @@ struct TimelineDayDivider: View {
             .background { if part == .pill { Capsule().fill(colors.surfaceCard) } }
             .elevation(part == .pill ? .floating : nil, cornerRadius: m(9))
             .rowPart()
-            .opacity(part == .rules ? 0 : 1)
+            .opacity(part == .place ? 0 : 1)
             .frame(maxWidth: .infinity)
             // 18 above the 18 pt capsule: 36 pt in all.
             .frame(height: m(18)).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m(Self.gap))
