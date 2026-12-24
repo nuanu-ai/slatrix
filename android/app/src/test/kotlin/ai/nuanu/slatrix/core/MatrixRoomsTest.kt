@@ -1343,8 +1343,8 @@ private class RoomsClient(var cached: List<Room>) : Client(NoHandle) {
     var onSend: () -> Unit = {}
     override suspend fun enableAllSendQueues(enable: Boolean) {
         resumeSending()
-        sendQueuesEnabled.value = enable
-        if (enable) CoroutineScope(Dispatchers.Default).launch { onSend() }
+        // Told to run again while they run, they don't send a second time.
+        if (!sendQueuesEnabled.getAndUpdate { enable } && enable) CoroutineScope(Dispatchers.Default).launch { onSend() }
     }
     var spaces: SpaceService = RoomsSpaces()
     override suspend fun spaceService(): SpaceService = spaces

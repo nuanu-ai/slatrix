@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.Manifest
 import ai.nuanu.slatrix.core.MatrixActivity
 import ai.nuanu.slatrix.core.MatrixMedia
+import ai.nuanu.slatrix.core.MatrixRooms
+import ai.nuanu.slatrix.core.roomInfo
 import ai.nuanu.slatrix.core.MatrixWorkspace
 import ai.nuanu.slatrix.core.conversationItem
 import ai.nuanu.slatrix.core.Trip
@@ -567,6 +569,24 @@ class LiveWorkspaceTest {
         channel.settle { channel.reads.last() == "\$two" && PushNotifications.watched == channel.room.id to null }
     }
 
+    // capability: message.forward
+    @Test fun aForwardThatWentThroughClosesThePageAndSaysWhere() = withChannel { channel ->
+        val sent = java.util.concurrent.atomic.AtomicInteger()
+        val rooms = MatrixRooms(channel.scope, ForwardingClient(sent))
+        compose.setContent { SlatrixTheme { channel.Show(rooms = rooms) } }
+        channel.settle { channel.conversation?.state?.value?.rows?.isNotEmpty() == true && rooms.state.value.rooms.isNotEmpty() }
+
+        compose.onNodeWithText("Hello").performTouchInput { longClick() }
+        compose.onNodeWithText("Forward").performScrollTo().performClick()
+        channel.settle { compose.onAllNodesWithText("general").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("general").performClick()
+        compose.onNodeWithText("Forward").performClick()
+        channel.settle { sent.get() > 0 }
+        channel.settle { compose.onAllNodesWithText("Forward message").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Forwarded to #general.").assertIsDisplayed()
+        assertEquals(1, sent.get())
+    }
+
     // capability: notifications.alert
     @Test fun aThreadThatCouldNotLoadIsNeitherWatchedNorRead() = withChannel(opens = false, inThread = true) { channel ->
         val activity = MatrixActivity("@alex:example.org", channel.scope) { _, _ -> null }
@@ -657,16 +677,47 @@ class LiveWorkspaceTest {
         fun settle(ready: () -> Boolean) = compose.waitUntil(10_000) { scheduler.runCurrent(); shadowOf(android.os.Looper.getMainLooper()).idle(); ready() }
 
         /** [live] or as it shows before its conversation attaches, from the rows of an earlier visit. */
-        @Composable fun Show(activity: MatrixActivity? = null, live: Boolean = true) {
+        @Composable fun Show(activity: MatrixActivity? = null, live: Boolean = true, rooms: MatrixRooms? = null) {
             workspace.selected.collectAsState().value?.let { selected ->
                 val rows = selected.conversation?.state?.collectAsState()?.value?.rows.orEmpty()
                 val open = if (live) selected else selected.copy(conversation = null, composer = null, cachedRows = rows)
-                LiveConversation(open, workspace, workspace, { _, id, _ -> jumps += id }, null, media, emptyList(), { _, _, _ -> }, null, { _, _ -> },
+                LiveConversation(open, workspace, workspace, { _, id, _ -> jumps += id }, rooms, media, emptyList(), { _, _, _ -> }, null, { _, _ -> },
                     activity = activity) { root, row, openedWith, replying ->
                     threads.open(open.room, root, root = row, openedWith = openedWith, replying = replying)
                 }
             }
         }
+    }
+
+    /** A signed-in client with one other channel, "general", that counts what is sent there. */
+    private class ForwardingClient(private val sent: java.util.concurrent.atomic.AtomicInteger) : Client(NoHandle) {
+        private class Handle : TaskHandle(NoHandle) { override fun cancel() = Unit }
+        private class Content : RoomMessageEventContentWithoutRelation(NoHandle) {
+            override fun withMentions(mentions: Mentions): RoomMessageEventContentWithoutRelation = this
+        }
+        private inner class Channel(private val id: String) : Room(NoHandle) {
+            override fun id(): String = id
+            override fun ownUserId(): String = "@alex:example.org"
+            override fun membership(): Membership = Membership.JOINED
+            override suspend fun roomInfo(): RoomInfo = roomInfo(id, "general")
+            override suspend fun latestEvent(): LatestEventValue = LatestEventValue.None
+            override fun subscribeToRoomInfoUpdates(listener: RoomInfoListener): TaskHandle = Handle()
+            override fun subscribeToTypingNotifications(listener: TypingNotificationsListener): TaskHandle = Handle()
+            override suspend fun latestEncryptionState() = uniffi.matrix_sdk_base.EncryptionState.NOT_ENCRYPTED
+            override suspend fun getPowerLevels(): RoomPowerLevels = object : RoomPowerLevels(NoHandle) {
+                override fun canOwnUserSendMessage(message: uniffi.ruma_events.MessageLikeEventType): Boolean = true
+            }
+            override suspend fun timeline(): Timeline = object : Timeline(NoHandle) {
+                override fun createMessageContent(msgType: MessageType): RoomMessageEventContentWithoutRelation = Content()
+                override suspend fun send(msg: RoomMessageEventContentWithoutRelation): SendHandle {
+                    sent.incrementAndGet()
+                    return object : SendHandle(NoHandle) {}
+                }
+            }
+        }
+        override fun userId(): String = "@alex:example.org"
+        override fun rooms(): List<Room> = listOf(Channel("!general:example.org"))
+        override fun getRoom(roomId: String): Room = Channel(roomId)
     }
 
     private fun notification(id: String, at: Long, threadRoot: String? = null) = NotificationItem(

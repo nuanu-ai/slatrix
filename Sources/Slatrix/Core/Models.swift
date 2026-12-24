@@ -140,6 +140,7 @@ struct ChatMessage: Identifiable, Hashable {
     /// Who has read up to this message, from their read receipts.
     var readBy: [String] = []
     var attachment: MessageAttachment? = nil
+    var linkCard: LinkCard? = nil
     var replyToID: String? = nil
     /// A thread reply also sent to the channel: `replyToID` is the reply, in its thread.
     var repliedToThread = false
@@ -239,6 +240,8 @@ struct MessageAttachment: Hashable {
     /// Pixel dimensions from the event, so the image's box is reserved before its thumbnail loads.
     var width: UInt64? = nil
     var height: UInt64? = nil
+    /// Its blurred colors, which fill the box while it loads.
+    var blurhash: String? = nil
     /// A GIF or another animated image, which plays inline.
     var animated = false
     /// A video's or audio clip's length.

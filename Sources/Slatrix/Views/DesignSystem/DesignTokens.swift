@@ -204,7 +204,10 @@ enum Motion {
     /// Marks and edited text fading in over a message, under Reduce Motion too.
     static let markDuration: TimeInterval = 0.18
     /// Photos fading in over initials.
-    static var content: Animation? { reduced ? nil : ease(0.18) }
+    static var content: Animation? { reduced ? nil : ease(contentDuration) }
+    private static let contentDuration: TimeInterval = 0.18
+    /// What `content` faded in over, going once it is covered, so nothing behind both shows through.
+    static var uncovered: Animation? { reduced ? nil : ease(contentDuration).delay(contentDuration) }
     /// A picture that was waited on since `start`: a late one fades in, a quick one is simply there.
     static func arrival(since start: ContinuousClock.Instant) -> Animation? {
         LoadingPresentation.fadesIn(waited: .now - start) ? content : nil

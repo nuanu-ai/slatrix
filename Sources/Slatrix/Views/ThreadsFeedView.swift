@@ -279,24 +279,29 @@ struct ThreadFeedRow: View {
     ) -> some View {
         let spacing = MessageBlocks.readingLineSpacing(m.size(role))
         let minLine = ceil(m.size(role) + 3)
+        let text = { (message: ChatMessage) in
+            NativeMessageBody(
+                body: Self.preview(message), formattedBody: message.formattedBody, showsSpoilerControl: false,
+                largeEmoji: false, role: role, textColor: color)
+        }
         Group {
             switch state {
             case .ready where message.isRedacted:
                 Text(ChatMessage.deletedBody).italic().font(m.font(role)).lineSpacing(spacing)
                     .foregroundStyle(colors.textSecondary)
             case .ready:
-                NativeMessageBody(
-                    body: Self.preview(message), formattedBody: message.formattedBody, showsSpoilerControl: false,
-                    largeEmoji: false, role: role, textColor: color
-                ).allowsHitTesting(false)
+                text(message).allowsHitTesting(false)
             case .failed:
                 Text("Preview unavailable").italic().font(m.font(role)).lineSpacing(spacing)
                     .foregroundStyle(colors.textSecondary)
                     .help(root.error ?? latest?.error ?? "Right-click to retry")
             case .snapshot, .loading:
-                Text(Self.plainPreview(shape)).font(m.font(role)).lineSpacing(spacing)
-                    .foregroundStyle(color)
-                    .redacted(reason: .placeholder).accessibilityHidden(true)
+                // The message itself holds the place, so it lands at the same height, line breaks and any script included.
+                text(shape).hidden()
+                    .overlay(alignment: .topLeading) {
+                        Text(Self.preview(shape)).font(m.font(role)).lineSpacing(spacing).foregroundStyle(color)
+                            .redacted(reason: .placeholder).accessibilityHidden(true)
+                    }
             }
         }
         .lineLimit(limit)

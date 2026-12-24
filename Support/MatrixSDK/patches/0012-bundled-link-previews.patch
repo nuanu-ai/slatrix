@@ -1,0 +1,199 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 05833d5..bf4d11d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -85,6 +85,7 @@ ruma = { git = "https://github.com/ruma/ruma", rev = "f5e5e1c885f598036fd4326c56
+     "unstable-msc3488",
+     "unstable-msc3489",
+     "unstable-msc4075",
++    "unstable-msc4095",
+     "unstable-msc4140",
+     "unstable-msc4143",
+     "unstable-msc4171",
+diff --git a/bindings/matrix-sdk-ffi/src/ruma.rs b/bindings/matrix-sdk-ffi/src/ruma.rs
+index 9ca4464..43b8402 100644
+--- a/bindings/matrix-sdk-ffi/src/ruma.rs
++++ b/bindings/matrix-sdk-ffi/src/ruma.rs
+@@ -53,10 +53,11 @@ use ruma::{
+                 MessageType as RumaMessageType,
+                 NoticeMessageEventContent as RumaNoticeMessageEventContent,
+                 RoomMessageEventContentWithoutRelation,
++                PreviewImage, PreviewImageSource,
+                 TextMessageEventContent as RumaTextMessageEventContent, UnstableAmplitude,
+                 UnstableAudioDetailsContentBlock as RumaUnstableAudioDetailsContentBlock,
+                 UnstableVoiceContentBlock as RumaUnstableVoiceContentBlock,
+-                VideoInfo as RumaVideoInfo,
++                UrlPreview as RumaUrlPreview, VideoInfo as RumaVideoInfo,
+                 VideoMessageEventContent as RumaVideoMessageEventContent,
+             },
+         },
+@@ -491,8 +492,11 @@ impl TryFrom<MessageType> for RumaMessageType {
+                 }))
+             }
+             MessageType::Text { content } => {
++                let url_previews: Vec<_> =
++                    content.url_previews.into_iter().map(Into::into).collect();
+                 Self::Text(assign!(RumaTextMessageEventContent::plain(content.body), {
+                     formatted: content.formatted.map(Into::into),
++                    url_previews: (!url_previews.is_empty()).then_some(url_previews),
+                 }))
+             }
+             MessageType::Location { content } => {
+@@ -532,6 +536,12 @@ impl TryFrom<RumaMessageType> for MessageType {
+                 content: TextMessageContent {
+                     body: c.body.clone(),
+                     formatted: c.formatted.as_ref().map(Into::into),
++                    url_previews: c
++                        .url_previews
++                        .into_iter()
++                        .flatten()
++                        .filter_map(UrlPreview::from_ruma)
++                        .collect(),
+                 },
+             },
+             RumaMessageType::Location(c) => {
+@@ -1000,6 +1010,46 @@ pub struct NoticeMessageContent {
+ pub struct TextMessageContent {
+     pub body: String,
+     pub formatted: Option<FormattedBody>,
++    /// Previews of links in the body that the sender put in the message, as
++    /// MSC4095 has it.
++    #[uniffi(default = [])]
++    pub url_previews: Vec<UrlPreview>,
++}
++
++/// A preview of a link that the sender of a message put in it.
++#[derive(Clone, uniffi::Record)]
++pub struct UrlPreview {
++    /// The link as the body has it.
++    pub matched_url: String,
++    pub title: Option<String>,
++    pub description: Option<String>,
++    /// The `mxc` address of its picture. An encrypted picture is left out.
++    pub image_url: Option<String>,
++}
++
++impl UrlPreview {
++    /// `None` for one that doesn't say which link it is of.
++    fn from_ruma(value: RumaUrlPreview) -> Option<Self> {
++        Some(Self {
++            matched_url: value.matched_url?,
++            title: value.title,
++            description: value.description,
++            image_url: value.image.and_then(|image| match image.source {
++                PreviewImageSource::Url(url) => Some(url.to_string()),
++                PreviewImageSource::EncryptedImage(_) => None,
++            }),
++        })
++    }
++}
++
++impl From<UrlPreview> for RumaUrlPreview {
++    fn from(value: UrlPreview) -> Self {
++        assign!(Self::matched_url(value.matched_url), {
++            title: value.title,
++            description: value.description,
++            image: value.image_url.map(|url| PreviewImage::plain(url.into())),
++        })
++    }
+ }
+ 
+ #[derive(Clone, uniffi::Record)]
+diff --git a/crates/matrix-sdk-common/src/deserialized_responses.rs b/crates/matrix-sdk-common/src/deserialized_responses.rs
+index ef9e2b0..b74bdd4 100644
+--- a/crates/matrix-sdk-common/src/deserialized_responses.rs
++++ b/crates/matrix-sdk-common/src/deserialized_responses.rs
+@@ -19,7 +19,8 @@ use ruma::{
+     OwnedUserId,
+     events::{
+         AnySyncMessageLikeEvent, AnySyncTimelineEvent, AnyTimelineEvent, AnyToDeviceEvent,
+-        MessageLikeEventType, room::encrypted::EncryptedEventScheme,
++        MessageLikeEventType,
++        room::{encrypted::EncryptedEventScheme, message::UrlPreview},
+     },
+     push::Action,
+     serde::{
+@@ -580,6 +581,7 @@ impl TimelineEvent {
+         push_actions: Option<Vec<Action>>,
+         max_timestamp: MilliSecondsSinceUnixEpoch,
+     ) -> Self {
++        let kind = kind.without_unreadable_previews();
+         let raw = kind.raw();
+ 
+         let timestamp = extract_timestamp(raw, max_timestamp);
+@@ -604,7 +606,7 @@ impl TimelineEvent {
+             "`TimelineEvent::to_decrypted` has been called on an already decrypted `TimelineEvent`."
+         );
+ 
+-        let kind = TimelineEventKind::Decrypted(decrypted);
++        let kind = TimelineEventKind::Decrypted(decrypted).without_unreadable_previews();
+ 
+         Self {
+             // We could clone `self.event_id`, but we prefer to re-parse the
+@@ -953,6 +955,57 @@ pub enum TimelineEventKind {
+ }
+ 
+ impl TimelineEventKind {
++    /// Leaves out the link previews of a message, or of an edit bundled with
++    /// it, when they can't be read. They would otherwise keep all of it from
++    /// being read.
++    fn without_unreadable_previews(mut self) -> Self {
++        fn clean<T>(event: &mut Raw<T>) {
++            const FIELDS: [&str; 2] = ["com.beeper.linkpreviews", "m.url_previews"];
++
++            let json = event.json().get();
++            if !FIELDS.iter().any(|field| json.contains(field)) {
++                return;
++            }
++            let Ok(mut value) = event.deserialize_as_unchecked::<serde_json::Value>() else {
++                return;
++            };
++
++            let mut cleaned = false;
++            for content in [
++                "/content",
++                "/content/m.new_content",
++                "/unsigned/m.relations/m.replace/content",
++                "/unsigned/m.relations/m.replace/content/m.new_content",
++            ] {
++                let Some(content) = value.pointer_mut(content).and_then(|c| c.as_object_mut())
++                else {
++                    continue;
++                };
++                // The two names are of one field, which can be there only once.
++                let mut found = false;
++                content.retain(|field, previews| {
++                    if !FIELDS.contains(&field.as_str()) {
++                        return true;
++                    }
++                    let keep = !found && Option::<Vec<UrlPreview>>::deserialize(&*previews).is_ok();
++                    found |= keep;
++                    cleaned |= !keep;
++                    keep
++                });
++            }
++            if cleaned && let Ok(value) = Raw::new(&value) {
++                *event = value.cast_unchecked();
++            }
++        }
++
++        match &mut self {
++            Self::Decrypted(decrypted) => clean(&mut decrypted.event),
++            Self::PlainText { event } => clean(event),
++            Self::UnableToDecrypt { .. } => {}
++        }
++        self
++    }
++
+     /// Returns a reference to the (potentially decrypted) Matrix event inside
+     /// this `TimelineEvent`.
+     pub fn raw(&self) -> &Raw<AnySyncTimelineEvent> {
+@@ -1352,6 +1405,8 @@ struct SyncTimelineEventDeserializationHelperV1 {
+ impl From<SyncTimelineEventDeserializationHelperV1> for TimelineEvent {
+     fn from(value: SyncTimelineEventDeserializationHelperV1) -> Self {
+         let SyncTimelineEventDeserializationHelperV1 { kind, timestamp, push_actions } = value;
++        // It may have been stored before previews were read.
++        let kind = kind.without_unreadable_previews();
+ 
+         // If `timestamp` is `None`, it is very likely that the event was
+         // serialised before the addition of the `timestamp` field. We _could_

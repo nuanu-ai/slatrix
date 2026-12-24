@@ -1496,6 +1496,139 @@ struct Snapshots {
         try write(await settledImage(hosting), "everyday-\(theme.rawValue)")
     }
 
+    @Test("Links with their cards, in messages and over the composer", arguments: Theme.allCases, [360, 900])
+    func linkCards(theme: Theme, width: CGFloat) async throws {
+        let matrix = MatrixService.scratch()
+        let context = try #require(
+            CGContext(
+                data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        for band in 0..<8 {
+            context.setFillColor(
+                NSColor(hue: 0.55, saturation: 0.5, brightness: 0.4 + CGFloat(band) * 0.07, alpha: 1).cgColor)
+            context.fill(CGRect(x: 0, y: band * 32, width: 256, height: 32))
+        }
+        matrix.avatarImages.store(try #require(context.makeImage()), for: "mxc://harbor.example/pic#card")
+        func card(_ path: String, _ title: String, _ detail: String?, image: String? = nil) throws -> LinkCard {
+            let link = try #require(URL(string: "https://www.harbor.example/" + path))
+            return try #require(LinkCard(link: link, title: title, detail: detail, image: image))
+        }
+        let full = try card(
+            "rollouts", "Rollouts without surprises",
+            "How to split traffic, what to watch in the first ten minutes, and when to roll back before anyone complains.",
+            image: "mxc://harbor.example/pic")
+        func row(_ who: String, _ body: String, _ card: LinkCard, likes: Int = 0) -> MessageRow {
+            var message = ChatMessage(
+                id: "$" + body, roomID: "!r", senderID: "@\(who.lowercased()):harbor.example", senderName: who,
+                body: body, timestamp: Date(timeIntervalSince1970: 1_800_000_000))
+            if likes > 0 { message.reactions = [.init(key: "👍", count: likes, mine: true)] }
+            return MessageRow(message: message, linkCard: LinkCardView(matrix: matrix, card: card))
+        }
+        let links = LinkCardDraft(asks: false) { _, _ in full }
+        let offer = LinkCardDraft(asks: true) { _, _ in nil }
+        links.follow("https://harbor.example/rollouts")
+        offer.follow("https://harbor.example/rollouts")
+        #expect(await eventually { links.card != nil })
+        func composer(_ links: LinkCardDraft) -> some View {
+            MessageComposer(
+                text: .constant("Before the call: https://harbor.example/rollouts"), placeholder: "Message #design",
+                members: [], onTyping: { _ in }, linkCards: { links }, matrix: matrix
+            ).padding(.horizontal, 16)
+        }
+        let short = try card("a", "Tide tables", nil)
+        let long = try card(
+            "b",
+            "A title that goes on for much longer than anyone would like a title to, over two lines and then some more words",
+            "Short words.")
+        let (window, hosting) = try themedWindow(
+            VStack(alignment: .leading, spacing: 0) {
+                row("Robin", "Read this before the call https://harbor.example/rollouts", full, likes: 3)
+                row("Julia", "https://harbor.example/a", short)
+                row(
+                    "Sam", "https://harbor.example/b",
+                    long)
+                Spacer(minLength: 160)
+                composer(links)
+                Spacer(minLength: 60)
+                composer(offer)
+            }.padding(.vertical, 16).frame(width: width, height: 860),
+            theme: theme)
+        defer { window.close() }
+        try write(await settledImage(hosting), "link-cards-\(Int(width))-\(theme.rawValue)")
+    }
+
+    @Test("Pictures sent one after another, one hovered", arguments: Theme.allCases, [360, 900])
+    func photoGrid(theme: Theme, width: CGFloat) async throws {
+        let matrix = MatrixService.scratch()
+        matrix.enterPreview()
+        let room = try #require(matrix.selectedRoom)
+        matrix.isPreview = false
+        matrix.configureMessageActionsForChecks(
+            client: FakeClient(rooms: [FakeRoom(roomInfo(id: room.id))]), main: StartOfTimeline(), thread: nil,
+            rootID: nil, sessionID: UUID(), selectionID: UUID(), threadID: UUID())
+        let now = Date()
+        func message(_ id: String, _ who: String, _ minutes: Double, _ body: String) -> ChatMessage {
+            ChatMessage(
+                id: id, roomID: room.id, senderID: "@\(who.lowercased()):harbor.example", senderName: who, body: body,
+                timestamp: now.addingTimeInterval(-minutes * 60))
+        }
+        func photo(_ index: Int, _ who: String, _ minutes: Double) throws -> ChatMessage {
+            var photo = message("$photo\(index)", who, minutes, "harbor-\(index).jpg")
+            photo.kind = "m.image"
+            // Pictures still on their way are kept by their ID, which lets this put them there.
+            photo.sendState = "sending"
+            let size = index % 3 == 1 ? CGSize(width: 600, height: 900) : CGSize(width: 960, height: 640)
+            photo.attachment = MessageAttachment(
+                name: photo.body, url: "", mimeType: "image/jpeg", size: 90_000, width: UInt64(size.width),
+                height: UInt64(size.height))
+            let context = try #require(
+                CGContext(
+                    data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            let hue = CGFloat(index) * 0.13
+            for band in 0..<8 {
+                let color = NSColor(
+                    hue: (hue + CGFloat(band) * 0.02).truncatingRemainder(dividingBy: 1), saturation: 0.45,
+                    brightness: 0.45 + CGFloat(band) * 0.06, alpha: 1)
+                context.setFillColor(color.cgColor)
+                context.fill(
+                    CGRect(x: 0, y: CGFloat(band) * size.height / 8, width: size.width, height: size.height / 8 + 1))
+            }
+            context.setFillColor(NSColor(white: 1, alpha: 0.85).cgColor)
+            context.fillEllipse(in: CGRect(x: size.width * 0.55, y: size.height * 0.6, width: 130, height: 130))
+            let key = try #require(matrix.mediaImageKey(photo))
+            matrix.mediaImages.setObject(try #require(context.makeImage()), forKey: key)
+            return photo
+        }
+        var photos = try (0..<5).map { try photo($0, "Robin", 40 - Double($0) * 0.1) }
+        photos[1].reactions = [.init(key: "👍", count: 3, mine: true), .init(key: "😍", count: 1, mine: false)]
+        photos[3].replyCount = 2
+        photos[4].reactions = ["🎉", "❤️", "👀", "🙌", "🔥", "😍", "👏", "🚢"].enumerated().map {
+            .init(key: $1, count: $0 + 1, mine: $0 == 2)
+        }
+        matrix.messages =
+            [message("$a", "Julia", 60, "How does the pier look this morning?")] + photos + [
+                message("$b", "Julia", 30, "Lovely. The second one goes on the poster."),
+                try photo(7, "Sam", 20), try photo(8, "Sam", 19.9),
+            ]
+        let (window, hosting) = try themedWindow(
+            TimelineView(
+                matrix: matrix, room: room, savedIDs: [], onThread: { _ in }, onReply: { _ in }, onEdit: { _ in },
+                onSave: { _ in }, onForward: { _ in }
+            ).environment(Popovers()).frame(width: width, height: 900),
+            theme: theme)
+        defer { window.close() }
+        _ = try await settledImage(hosting)
+        let scroll = try #require(Self.views(in: hosting).compactMap { $0 as? TimelineScrollView }.first)
+        let cell = try #require(
+            Self.views(in: hosting).compactMap { $0 as? TimelineCell }.first { $0.entry?.id == "$photo0" })
+        let tile = try #require(cell.row?.context.photoFrames["$photo2"])
+        let frame = cell.content.convert(tile, to: nil)
+        scroll.onPointer?(NSPoint(x: frame.midX, y: frame.midY))
+        try write(await settledImage(hosting), "photo-grid-\(Int(width))-\(theme.rawValue)")
+    }
+
     @Test("A hovered message's toolbar, reactions, replies and (edited)", arguments: Theme.allCases)
     func hoveredRow(theme: Theme) async throws {
         let matrix = MatrixService.scratch()

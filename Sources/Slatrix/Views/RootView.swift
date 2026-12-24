@@ -545,6 +545,7 @@ struct RootView: View {
         notificationAwareContent
             .onAppear {
                 SlatrixTermination.flush = {
+                    await sendsUnderway()
                     try await flushLocalData()
                     await attachmentDrafts.close()
                 }
@@ -1453,10 +1454,6 @@ struct RootView: View {
                                         matrix.messages.reversed().filter { !$0.isSystem }.map(\.senderID)
                                     },
                                     canMentionRoom: matrix.canMentionRoom,
-                                    onSend: {
-                                        [context = composerContext, reply = scopedReply(roomID: room.id)] body, files in
-                                        try await send(body, files: files, room: room, context: context, reply: reply)
-                                    },
                                     onTyping: { [context = composerContext] typing in
                                         guard isCurrentComposer(context), !context.identity.isPreview else { return }
                                         Task {
@@ -1466,8 +1463,9 @@ struct RootView: View {
                                         }
                                     },
                                     onSendText: {
-                                        [context = composerContext, reply = scopedReply(roomID: room.id)] body in
-                                        try await sendText(body, room: room, context: context, reply: reply)
+                                        [context = composerContext, reply = scopedReply(roomID: room.id)] body, card in
+                                        try await sendText(
+                                            body, card: card, room: room, context: context, reply: reply)
                                     },
                                     onSendFile: {
                                         [context = composerContext, reply = scopedReply(roomID: room.id)]
@@ -1483,6 +1481,7 @@ struct RootView: View {
                                     },
                                     queuedFiles: attachmentBinding(AttachmentDraftAddress(roomID: room.id)),
                                     sendingState: sendingBinding(room.id),
+                                    linkCards: { drafts.linkCard(room.id) { linkCards(room) } }, matrix: matrix,
                                     onError: { [context = composerContext] error in
                                         guard isCurrentComposer(context) else { return }
                                         matrix.errorMessage = error
@@ -1636,27 +1635,17 @@ struct RootView: View {
                             members: matrix.members,
                             recentSenders: { [matrix] in matrix.threadMessages.reversed().map(\.senderID) },
                             canMentionRoom: matrix.canMentionRoom,
-                            onSend: {
-                                [
-                                    context = composerContext,
-                                    reply = scopedReply(roomID: room.id, threadID: root.eventID)
-                                ]
-                                body, files
-                                in
-                                try await send(
-                                    body, files: files, room: room, threadID: root.eventID, context: context,
-                                    reply: reply)
-                            },
                             onTyping: { _ in },
                             onSendText: {
                                 [
                                     context = composerContext,
                                     reply = scopedReply(roomID: room.id, threadID: root.eventID)
                                 ]
-                                body
+                                body, card
                                 in
                                 try await sendText(
-                                    body, room: room, threadID: root.eventID, context: context, reply: reply)
+                                    body, card: card, room: room, threadID: root.eventID, context: context,
+                                    reply: reply)
                             },
                             onSendFile: {
                                 [
@@ -1679,6 +1668,11 @@ struct RootView: View {
                             queuedFiles: attachmentBinding(
                                 AttachmentDraftAddress(roomID: room.id, threadRootID: root.eventID)),
                             sendingState: sendingBinding("thread:" + root.eventID),
+                            linkCards: {
+                                drafts.linkCard(ThreadDraftAddress(roomID: room.id, rootID: root.eventID).id) {
+                                    linkCards(room)
+                                }
+                            }, matrix: matrix,
                             onError: { [context = composerContext] error in
                                 guard isCurrentComposer(context) else { return }
                                 matrix.errorMessage = error
@@ -2791,18 +2785,21 @@ struct RootView: View {
                         .map(\.senderID)
                 },
                 canMentionRoom: matrix.canMentionRoom, isEditing: true,
-                onSend: { body, files in
-                    guard files.isEmpty, isCurrentEdit(target, context: context), let action = editActionTarget else {
-                        throw CancellationError()
-                    }
-                    try await matrix.editMessage(action, body: body)
-                }, onTyping: { _ in },
+                onTyping: { _ in },
                 onCancelEdit: {
                     guard isCurrentEdit(target, context: context) else { return }
                     if target.finish(current: &editTarget, context: editContext, text: &editText) {
                         editActionTarget = nil
                     }
                 },
+                onSendText: { body, card in
+                    guard isCurrentEdit(target, context: context), let action = editActionTarget else {
+                        throw CancellationError()
+                    }
+                    try await matrix.editMessage(action, body: body, card: card)
+                },
+                sendingState: sendingBinding("edit:\(target.id)"),
+                linkCards: { linkCards(room, editing: target.message) }, matrix: matrix,
                 onError: { error in
                     guard isCurrentEdit(target, context: context) else { return }
                     matrix.errorMessage = error
@@ -2861,12 +2858,12 @@ struct RootView: View {
                 }
             })
     }
-    private func send(
-        _ body: String, files: [URL], room: ChatRoom, threadID: String? = nil, context: ComposerContext,
-        reply: MessageReplyTarget?
-    ) async throws {
-        try await sendText(body, room: room, threadID: threadID, context: context, reply: reply)
-        for file in files { try await sendFile(file, room: room, threadID: threadID, context: context) }
+    private func linkCards(_ room: ChatRoom, editing message: ChatMessage? = nil) -> LinkCardDraft {
+        LinkCardDraft(
+            asks: matrix.rooms.first { $0.id == room.id }?.isEncrypted ?? room.isEncrypted, editing: message
+        ) { [matrix] link, asked in
+            await matrix.linkCard(for: link, roomID: room.id, asked: asked)
+        }
     }
     private func hasQueuedFiles(roomID: String, threadID: String?) -> Bool {
         attachmentDrafts.queues[AttachmentDraftAddress(roomID: roomID, threadRootID: threadID)]?.isEmpty == false
@@ -2878,7 +2875,8 @@ struct RootView: View {
             hasFiles: hasQueuedFiles(roomID: roomID, threadID: threadID))
     }
     private func sendText(
-        _ body: String, room: ChatRoom, threadID: String? = nil, context: ComposerContext, reply: MessageReplyTarget?
+        _ body: String, card: () async -> LinkCard?, room: ChatRoom, threadID: String? = nil, context: ComposerContext,
+        reply: MessageReplyTarget?
     ) async throws {
         try assertComposerContext(context)
         guard !matrix.isPreview else { throw MatrixServiceError.preview }
@@ -2898,7 +2896,7 @@ struct RootView: View {
         }
         let alsoToChannel = copiesToChannel(roomID: room.id, threadID: threadID)
         try await matrix.sendMessage(
-            body, threadRootID: threadID, replyToID: reply?.message.eventID, roomID: room.id,
+            body, card: card, threadRootID: threadID, replyToID: reply?.message.eventID, roomID: room.id,
             alsoToChannel: alsoToChannel)
         // Slack unchecks "Also send to #channel" once a reply goes.
         if threadID != nil, isCurrentComposer(context), channelCopyRootID == threadID { channelCopyRootID = nil }
@@ -3227,6 +3225,13 @@ struct RootView: View {
         }
     }
 
+    /// A message that waits for its link's card goes before the app quits.
+    private func sendsUnderway() async {
+        let limit = ContinuousClock.now + .seconds(2)
+        while sendingComposers.values.contains(true), .now < limit {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
     private func flushLocalData() async throws {
         localSaveTask?.cancel()
         await localTransitionTask?.value
@@ -3249,14 +3254,13 @@ struct RootView: View {
         localLoadIdentity = nil
         localReady = false
         localError = nil
-        drafts.conversations = [:]
+        drafts.clear()
         recentSearches = []
         searchBar.text = ""
         searchBar.submitted = nil
         searchBar.close()
         composerGeneration = UUID()
         composerStateIdentity = composerIdentity
-        drafts.threads = [:]
         sendingComposers = [:]
         invitationResponseID = nil
         navigationNotice = nil

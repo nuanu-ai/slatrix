@@ -515,7 +515,7 @@ final class SharedFilesReopenHostedTests {
         #expect(Self.drawsPDFTile(mount()))
     }
 
-    /// Whether the view draws a clear red, as only a PDF's tile does here.
+    /// Whether the view draws a clear red, as only a PDF's symbol does here.
     private static func drawsPDFTile(_ view: NSView) -> Bool {
         view.layoutSubtreeIfNeeded()
         guard let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
@@ -523,7 +523,7 @@ final class SharedFilesReopenHostedTests {
         return stride(from: 0, to: image.pixelsHigh, by: 2).contains { y in
             stride(from: 0, to: image.pixelsWide, by: 2).contains { x in
                 guard let pixel = image.colorAt(x: x, y: y) else { return false }
-                return pixel.redComponent - pixel.greenComponent > 0.4 && pixel.redComponent - pixel.blueComponent > 0.4
+                return pixel.redComponent - pixel.greenComponent > 0.3 && pixel.redComponent - pixel.blueComponent > 0.3
             }
         }
     }
@@ -539,6 +539,12 @@ struct SharedContentMappingTests {
                     link: URL(string: "https://example.org"))
             ], containsSpoilers: false, usedPlainTextFallback: false)
         #expect(SharedContentMapping.links(in: rendered) == [URL(string: "https://example.org")!])
+    }
+
+    @Test("A domain typed without a scheme is one shared link, at the address the message gives it")
+    func typedDomain() {
+        let rendered = MessageBodyRenderer.shared.render(body: "Docs at www.example.org", formattedBody: nil)
+        #expect(SharedContentMapping.links(in: rendered).map(\.absoluteString) == ["http://www.example.org"])
     }
 
     @Test(

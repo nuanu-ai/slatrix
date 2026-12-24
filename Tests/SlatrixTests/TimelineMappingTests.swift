@@ -88,19 +88,20 @@ struct TimelineMappingTests {
     }
 
     // capability: message.image
-    @Test("An image carries its pixel size, so its box is reserved before the thumbnail loads")
+    @Test("An image carries its pixel size and blurred colors, so its box is reserved and filled before it loads")
     func imageDimensions() throws {
         let image = ImageMessageContent(
             filename: "beach.jpg", caption: nil, formattedCaption: nil, source: try encryptedSource(),
             info: ImageInfo(
                 height: 900, width: 1_600, mimetype: "image/jpeg", size: 1_000, thumbnailInfo: nil,
-                thumbnailSource: nil, blurhash: nil, isAnimated: nil))
+                thumbnailSource: nil, blurhash: "00TI:j", isAnimated: nil))
         let kind = MsgLikeKind.message(
             content: MessageContent(msgType: .image(content: image), body: "beach.jpg", isEdited: false, mentions: nil))
         let message = try #require(
             MatrixMapping.message(
                 event(.eventId(eventId: "$image"), remote: true, kind: kind), roomID: "!r:example.org", ownUserID: nil))
         #expect(message.attachment?.width == 1_600 && message.attachment?.height == 900)
+        #expect(message.attachment?.blurhash == "00TI:j")
     }
 
     private func mapped(_ type: MessageType, body: String) throws -> MessageAttachment {

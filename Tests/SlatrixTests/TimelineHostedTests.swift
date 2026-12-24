@@ -805,6 +805,369 @@ struct TimelineHostedTests {
         #expect(edges().top == before && edges().bottom > 100)
     }
 
+    /// Pictures someone sent one after another, from "$photo-0" on, a second apart.
+    private static func photos(_ range: Range<Int>, after message: ChatMessage) -> [ChatMessage] {
+        range.map { index in
+            var photo = ChatMessage(
+                id: "photo-\(index)", roomID: room.id, senderID: "@alice:example.org", senderName: "Alice",
+                body: "photo-\(index).jpg", timestamp: message.timestamp.addingTimeInterval(60 + Double(index)),
+                kind: "m.image",
+                attachment: MessageAttachment(
+                    name: "photo-\(index).jpg", url: "", mimeType: "image/jpeg", size: 90_000, width: 1_600,
+                    height: 1_200, blurhash: "LEHV6nWB2yk8pyo0adR*.7kCMdnj"))
+            photo.timelineEventID = "$photo-\(index)"
+            return photo
+        }
+    }
+
+    /// Where each picture of the grid that starts at `first` is, in the window, by its message's ID.
+    private func tiles(_ harness: Harness, _ first: String = "$photo-0") -> [String: NSRect] {
+        guard let cell = harness.cell(showing: first), let frames = cell.row?.context.photoFrames,
+            case .message(let entry)? = cell.entry?.kind
+        else { return [:] }
+        return Dictionary(
+            uniqueKeysWithValues: entry.all.compactMap { photo in
+                frames[photo.message.id].map { (photo.message.id, cell.content.convert($0, to: nil)) }
+            })
+    }
+
+    // capability: message.photo-grid
+    @Test("A picture that joins a grid takes the next place, and the others keep theirs")
+    func photosKeepTheirPlaces() async throws {
+        let earlier = Self.messages(0..<6)
+        let harness = Harness(messages: earlier + Self.photos(0..<2, after: earlier[5]), height: 900)
+        defer { harness.close() }
+        await settle(harness)
+        let rows = harness.rowCount
+        #expect(harness.cell(showing: "$photo-1") == nil, "The second picture has a row of its own")
+        let two = tiles(harness)
+        #expect(two.count == 2)
+        harness.service.messages = earlier + Self.photos(0..<4, after: earlier[5])
+        await settle(harness) { tiles(harness).count == 4 }
+        let four = tiles(harness)
+        #expect(harness.rowCount == rows && four.count == 4)
+        func place(_ tiles: [String: NSRect], _ id: String) throws -> NSRect {
+            let origin = try #require(tiles["photo-0"])
+            return try #require(tiles[id]).offsetBy(dx: -origin.minX, dy: -origin.maxY)
+        }
+        for id in ["photo-0", "photo-1"] { #expect(try place(two, id) == place(four, id)) }
+        let all = four.values.sorted { ($0.maxY, -$0.minX) > ($1.maxY, -$1.minX) }
+        for (index, tile) in all.enumerated() {
+            #expect(all.dropFirst(index + 1).allSatisfy { !$0.intersects(tile) }, "Pictures overlap")
+        }
+    }
+
+    // capability: message.photo-grid
+    @Test("A row's buttons and menu act on the picture the pointer came to, on the way to them too")
+    func buttonsActOnThePointedPhoto() async throws {
+        let earlier = Self.messages(0..<6)
+        var room = Self.room
+        room.pinnedEventIDs = ["$photo-1"]
+        let harness = Harness(
+            messages: earlier + Self.photos(0..<3, after: earlier[5]), room: room, width: 900, height: 900)
+        defer { harness.close() }
+        var fixture = harness.fixture(room)
+        fixture.onTogglePin = { _ in }
+        harness.hosting.rootView = fixture
+        await settle(harness)
+        let tile = try #require(tiles(harness)["photo-1"])
+        harness.point(at: NSPoint(x: tile.midX, y: tile.midY))
+        harness.layout()
+        let toolbar = try await shownToolbar(harness)
+        func target() -> String? { (toolbar.rootView ?? nil)?.entry.message.id }
+        #expect(target() == "photo-1")
+        let buttons = try frame(toolbar)
+        harness.point(at: NSPoint(x: buttons.midX, y: buttons.midY))
+        harness.layout()
+        #expect(target() == "photo-1")
+        let aim = try #require(harness.cell(showing: "$photo-0")?.row).context.photoAim
+        #expect(aim.id == "photo-1", "The picture they act on isn't outlined")
+
+        func menu(_ id: String) throws -> [String] {
+            let tile = try #require(tiles(harness)[id])
+            let event = try #require(
+                NSEvent.mouseEvent(
+                    with: .rightMouseDown, location: NSPoint(x: tile.midX, y: tile.midY), modifierFlags: [],
+                    timestamp: 0, windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0,
+                    clickCount: 1, pressure: 1))
+            return try #require(harness.cell(showing: "$photo-0")?.menu(for: event)).items.map(\.title)
+        }
+        #expect(try menu("photo-1").contains("Unpin from conversation"))
+        #expect(try menu("photo-2").contains("Pin to conversation"))
+    }
+
+    // capability: message.photo-grid
+    @Test("Every picture of a grid counts: as new below, and as read once on screen")
+    func photosCountOneByOne() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let earlier = Self.messages(0..<60)
+        let harness = try await conversation(earlier)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.messages = earlier + Self.photos(0..<2, after: earlier[59])
+        #expect(await shows(harness, "2 new messages"))
+        harness.service.messages = earlier + Self.photos(0..<3, after: earlier[59])
+        #expect(await shows(harness, "3 new messages"))
+        try press("3 new messages", harness)
+        #expect(await shows(harness))
+        #expect(await eventually { harness.reports.last?.newestInView == "$photo-2" })
+    }
+
+    // capability: message.photo-grid
+    @Test("Of a grid taller than what shows, only the pictures that came on screen are read")
+    func photosAreReadAsTheyShow() async throws {
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let earlier = Self.messages(0..<40)
+        let harness = try await conversation(earlier)
+        defer { harness.close() }
+        harness.scroll(toTop: harness.clip.bounds.minY - 300)
+        harness.service.messages = earlier + Self.photos(0..<12, after: earlier[39])
+        #expect(await shows(harness, "12 new messages"))
+        // Their sender and the first line of three.
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        let top = table.rect(ofRow: harness.rowCount - 2).minY
+        harness.scroll(toTop: top + 150 + Self.insets.bottom - harness.clip.bounds.height)
+        #expect(await shows(harness, "9 new messages"))
+        #expect(await eventually { harness.reports.last?.newestInView == "$photo-2" })
+    }
+
+    // capability: message.photo-grid
+    @Test("A link to a picture lands on it, however far down its grid it is")
+    func jumpToPicture() async throws {
+        let earlier = Self.messages(0..<40)
+        let harness = try await conversation(
+            Self.photos(0..<18, after: earlier[0]) + earlier.dropFirst())
+        defer { harness.close() }
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "$photo-16")
+        #expect(
+            await eventually {
+                harness.layout()
+                guard let tile = tiles(harness)["photo-16"] else { return false }
+                return tile.minY >= harness.composerTop && tile.maxY <= harness.headerBottom
+            })
+    }
+
+    /// Whether all of a picture shows between the header and the composer.
+    private func isWhole(_ photo: String, in harness: Harness) -> Bool {
+        harness.layout()
+        guard let tile = tiles(harness)[photo] else { return false }
+        return tile.minY >= harness.composerTop && tile.maxY <= harness.headerBottom
+    }
+
+    // capability: message.photo-grid
+    @Test("A wider or narrower pane keeps the pictures one is looking at, and links to the others still land")
+    func gridInAnotherWidth() async throws {
+        let earlier = Self.messages(0..<40)
+        let messages = earlier + Self.photos(0..<60, after: earlier[39]) + Self.messages(40..<80)
+        let harness = Harness(messages: messages, width: 900, height: 700)
+        defer { harness.close() }
+        await settle(harness)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "$photo-30")
+        #expect(await eventually { isWhole("photo-30", in: harness) })
+        harness.window.setContentSize(NSSize(width: 500, height: 700))
+        await settle(harness)
+        await drainMainActor()
+        #expect(isWhole("photo-30", in: harness))
+        // Away from the grid, which keeps the height it had in the narrow pane until it is measured again.
+        harness.scroll(toTop: harness.scrollView?.documentView?.frame.height ?? 0)
+        await settle(harness)
+        harness.window.setContentSize(NSSize(width: 900, height: 700))
+        await settle(harness)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "$photo-1")
+        #expect(await eventually { isWhole("photo-1", in: harness) })
+    }
+
+    // capability: message.photo-grid
+    @Test("A link to a picture lands on it when its grid, out of view, still has the height of a narrower pane")
+    func jumpToGridOfAnotherWidth() async throws {
+        let earlier = Self.messages(0..<60)
+        let messages = earlier + Self.photos(0..<60, after: earlier[59]) + Self.messages(60..<80)
+        let harness = Harness(messages: messages, width: 480, height: 700)
+        defer { harness.close() }
+        await settle(harness)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "$photo-1")
+        #expect(await eventually { isWhole("photo-1", in: harness) })
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        let row = try #require(harness.cell(showing: "$photo-0").map(table.row(for:)))
+        harness.scroll(toTop: table.rect(ofRow: row).minY - 1_250)
+        harness.window.setContentSize(NSSize(width: 900, height: 700))
+        harness.layout()
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "$photo-1")
+        #expect(await eventually { isWhole("photo-1", in: harness) })
+    }
+
+    // capability: message.photo-grid
+    @Test("Another text size keeps the pictures one is looking at on screen")
+    func gridInAnotherSize() async throws {
+        let earlier = Self.messages(0..<20)
+        let messages = earlier + Self.photos(0..<30, after: earlier[19]) + Self.messages(20..<40)
+        let harness = Harness(messages: messages, width: 900, height: 700)
+        defer { harness.close() }
+        var fixture = harness.fixture(Self.room)
+        fixture.zoom = 1.5
+        harness.hosting.rootView = fixture
+        await settle(harness)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "$photo-16")
+        #expect(await eventually { isWhole("photo-16", in: harness) })
+        fixture.zoom = 1
+        harness.hosting.rootView = fixture
+        await settle(harness)
+        await drainMainActor()
+        #expect(isWhole("photo-16", in: harness))
+    }
+
+    // capability: message.photo-grid
+    @Test("A picture that leaves the end of a grid moves none of the ones above it")
+    func lastPhotoLeaves() async throws {
+        let earlier = Self.messages(0..<10)
+        let later = Self.messages(10..<40)
+        var photos = Self.photos(0..<6, after: earlier[9])
+        let harness = Harness(messages: earlier + photos + later, height: 700)
+        defer { harness.close() }
+        await settle(harness)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "$photo-3")
+        #expect(await eventually { isWhole("photo-3", in: harness) })
+        // Its line a little past the header, the one above it out of view.
+        let tile = try #require(tiles(harness)["photo-3"])
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.headerBottom - tile.maxY + 10)
+        let before = try #require(tiles(harness)["photo-3"])
+        photos[5].mediaCaption = "The pier"
+        photos[5].body = "The pier"
+        let rows = harness.rowCount
+        harness.service.messages = earlier + photos + later
+        await settle(harness) { harness.rowCount == rows + 1 }
+        await drainMainActor()
+        harness.layout()
+        let after = try #require(tiles(harness)["photo-3"])
+        #expect(abs(after.maxY - before.maxY) < 1, "It moved from \(before.maxY) to \(after.maxY)")
+    }
+
+    // capability: message.photo-grid
+    @Test("The buttons never pass to another picture when the one they were for leaves the grid")
+    func pointedPhotoLeaves() async throws {
+        let earlier = Self.messages(0..<2)
+        let later = Self.messages(2..<40)
+        var photos = Self.photos(0..<3, after: earlier[1])
+        let harness = Harness(messages: earlier + photos + later, width: 900, height: 900)
+        defer { harness.close() }
+        await settle(harness)
+        // Up here nothing below moves the grid.
+        harness.scroll(toTop: 0)
+        await settle(harness) { harness.cell(showing: "$photo-0") != nil }
+        let tile = try #require(tiles(harness)["photo-2"])
+        harness.point(at: NSPoint(x: tile.midX, y: tile.midY))
+        harness.layout()
+        let shown = try await shownToolbar(harness)
+        let buttons = try frame(shown)
+        harness.point(at: NSPoint(x: buttons.midX, y: buttons.midY))
+        harness.layout()
+        #expect((shown.rootView ?? nil)?.entry.message.id == "photo-2")
+        let rows = harness.rowCount
+        photos[2].mediaCaption = "The pier"
+        photos[2].body = "The pier"
+        harness.service.messages = earlier + photos + later
+        await settle(harness) { harness.rowCount == rows + 1 }
+        #expect(toolbar(harness) == nil)
+        // The one the pointer goes to next has them.
+        let next = try #require(tiles(harness)["photo-1"])
+        harness.point(at: NSPoint(x: next.midX, y: next.midY))
+        #expect((try await shownToolbar(harness).rootView ?? nil)?.entry.message.id == "photo-1")
+    }
+
+    // capability: message.photo-grid
+    @Test("A picture that joins a hidden grid stays hidden with it")
+    func photoJoinsHiddenGrid() async throws {
+        let earlier = Self.messages(0..<6)
+        let photos = Self.photos(0..<4, after: earlier[5])
+        let harness = Harness(messages: earlier + photos.prefix(3), height: 900)
+        defer { harness.close() }
+        harness.service.collapsedMedia = ["$photo-0", "$photo-1", "$photo-2"]
+        await settle(harness)
+        let height = try rowFrame(harness, "$photo-0").height
+        harness.service.messages = earlier + photos
+        await settle(harness) {
+            guard case .message(let entry)? = harness.cell(showing: "$photo-0")?.entry?.kind else { return false }
+            return entry.joined.count == 3
+        }
+        #expect(try rowFrame(harness, "$photo-0").height == height)
+    }
+
+    // capability: message.photo-grid
+    @Test("Earlier pictures that join a grid at its start leave the ones on screen where they are")
+    func earlierPhotosKeepThePlace() async throws {
+        let later = Self.messages(1..<20)
+        let photos = Self.photos(0..<18, after: Self.messages(0..<1)[0])
+        let harness = Harness(messages: Array(photos[6...]) + later, height: 700)
+        defer { harness.close() }
+        await settle(harness)
+        let table = try #require(harness.scrollView?.documentView as? NSTableView)
+        harness.scroll(toTop: 0)
+        await settle(harness) { harness.cell(showing: "$photo-6") != nil }
+        let row = try #require(harness.cell(showing: "$photo-6").map(table.row(for:)))
+        harness.scroll(toTop: table.rect(ofRow: row).minY + 100 - Self.insets.top)
+        await settle(harness)
+        let before = try #require(tiles(harness, "$photo-6")["photo-12"])
+        harness.service.messages = photos + later
+        await settle(harness) { harness.cell(showing: "$photo-0") != nil }
+        await drainMainActor()
+        harness.layout()
+        let after = try #require(tiles(harness)["photo-12"])
+        #expect(abs(after.minY - before.minY) < 1, "It moved from \(before.minY) to \(after.minY)")
+    }
+
+    // capability: message.photo-grid
+    @Test("A pointer that crosses other pictures on its way to the buttons keeps the one it came from")
+    func pointerCrossesPhotos() async throws {
+        let earlier = Self.messages(0..<6)
+        let harness = Harness(messages: earlier + Self.photos(0..<6, after: earlier[5]), width: 900, height: 900)
+        defer { harness.close() }
+        await settle(harness)
+        let start = try #require(tiles(harness)["photo-3"])
+        harness.point(at: NSPoint(x: start.midX, y: start.midY))
+        harness.layout()
+        let toolbar = try await shownToolbar(harness)
+        let buttons = try frame(toolbar)
+        func target() -> String? { (toolbar.rootView ?? nil)?.entry.message.id }
+        func move(from: NSRect, to: NSRect) -> [String?] {
+            (1...16).map { step in
+                let part = CGFloat(step) / 16
+                harness.point(
+                    at: NSPoint(
+                        x: from.midX + (to.midX - from.midX) * part, y: from.midY + (to.midY - from.midY) * part))
+                harness.layout()
+                return target()
+            }
+        }
+        #expect(move(from: start, to: buttons).allSatisfy { $0 == "photo-3" })
+        // One it stops on has them.
+        let stop = try #require(tiles(harness)["photo-1"])
+        harness.point(at: NSPoint(x: start.midX, y: start.midY))
+        #expect(await eventually { target() == "photo-3" })
+        _ = move(from: start, to: stop)
+        #expect(await eventually { target() == "photo-1" })
+    }
+
+    // capability: message.photo-grid
+    @Test("A picture you send brings the conversation to it when it joins the ones you sent before")
+    func sendingIntoGridBringsToBottom() async throws {
+        let earlier = Self.messages(0..<60)
+        var mine = Self.photos(0..<4, after: earlier[59])
+        for index in mine.indices { mine[index].senderID = Self.user }
+        mine[3].timelineEventID = "transaction-3"
+        mine[3].sendState = "sending"
+        let harness = Harness(messages: earlier + mine.prefix(3), height: 700)
+        defer { harness.close() }
+        await settle(harness)
+        let rows = harness.rowCount
+        harness.scroll(toTop: harness.clip.bounds.minY - 1_500)
+        harness.service.messages = earlier + mine
+        await settle(harness) { tiles(harness).count == 4 }
+        #expect(harness.rowCount == rows)
+        #expect(abs(harness.distanceFromBottom) <= TimelineScrollPolicy.bottomTolerance)
+    }
+
     @Test("Sending files brings the conversation to them, from wherever you were reading")
     func sendingBringsToBottom() async throws {
         let earlier = Self.messages(0..<60)

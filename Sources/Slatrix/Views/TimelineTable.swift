@@ -52,6 +52,14 @@ struct TimelineMessageEntry: Hashable {
     var unreadReplies = false
     /// For a thread's root, the day its "Last reply" is counted to: a new day redraws the row.
     var repliesDay: Date? = nil
+    /// The pictures after this one that show with it as one grid.
+    var joined: [TimelineMessageEntry] = []
+    /// Every message the row shows, from the oldest.
+    var all: [TimelineMessageEntry] { [self] + joined }
+    /// Whether the row hides its pictures. One that joins those the reader hid is hidden with them.
+    var hidesMedia: Bool { mediaCollapsed || joined.contains(where: \.mediaCollapsed) }
+    /// Whether the row itself is outlined for a jump; in an open grid the picture is.
+    var marksRow: Bool { joined.isEmpty || hidesMedia ? all.contains(where: \.highlighted) : false }
 }
 
 /// Isolated pin-permission state read only by the active hover toolbar and menus, never by resting rows.
@@ -63,6 +71,7 @@ struct TimelineMessageEntry: Hashable {
 @MainActor final class TimelineRowContext {
     var matrix = MatrixService?.none
     var isThread = false
+    var isEncrypted = false
     var threadRootID: String?
     /// Live pin permission, read lazily when a row's menu opens or the hover toolbar updates, never by resting rows.
     let pinPermission = PinPermissionState()
@@ -106,6 +115,9 @@ struct TimelineMessageEntry: Hashable {
     var onReactionFrame: (String, String, CGRect) -> Void = { _, _, _ in }
     /// Where a row's parts besides its text sit in its cell, while it reports them.
     var onPartFrames: (String, [CGRect]) -> Void = { _, _ in }
+    /// Where each picture of a grid sits in its cell, by its message.
+    var photoFrames: [String: CGRect] = [:]
+    let photoAim = PhotoAim()
 }
 
 /// Lets the SwiftUI shell move the list without owning it.
@@ -263,7 +275,9 @@ struct TimelineTable: NSViewRepresentable {
     /// The rows of the day dividers.
     private var days: [Int] = []
     private let toolbar = TimelineToolbarView(rootView: nil)
-    private var toolbarEntry: TimelineEntry?
+    private var toolbarEntry: TimelineMessageEntry?
+    /// The picture the pointer came to last, which its row's buttons and menu act on.
+    private var pointedPhoto: String?
     private let tooltip = TooltipPresenter()
     /// The hovered row's reactions, by key, in its cell's coordinates.
     private var reactionFrames: [String: CGRect] = [:]
@@ -280,6 +294,12 @@ struct TimelineTable: NSViewRepresentable {
     /// The column width each cached height in `known` was measured at, so a resize re-measures only visible rows
     /// immediately and lets offscreen rows refresh lazily without evicting cells or flashing selections.
     private var knownWidth: [String: CGFloat] = [:]
+    /// How each open grid was laid out when the table took its row's height, by row ID: its lines are where that puts
+    /// them until the table takes another.
+    private var grids: [String: (layout: PhotoGridLayout, across: CGFloat, count: Int, below: CGFloat)] = [:]
+    /// The row and place of each picture of a grid, by `picture(_:)`.
+    private var pictures: [String: (row: Int, place: Int)] = [:]
+    private static func picture(_ id: String) -> String { "picture " + id }
     private var prefetching = false
     private var scrollingUp = true
     private var lastTop: CGFloat = 0
@@ -296,6 +316,8 @@ struct TimelineTable: NSViewRepresentable {
     private var recent: Int?
     /// What the reader has seen, once the table shows the newest messages, and whether rows changed since.
     private var place: ReadingPlace?
+    /// What `place` counts, a grid's pictures one by one, and where each row's begin.
+    private var readings: (messages: [ReadingPlace.Message?], starts: [Int]) = ([], [])
     private var placeIsStale = false
     /// The jump this table landed on.
     private var landedJump: UUID?
@@ -381,7 +403,7 @@ struct TimelineTable: NSViewRepresentable {
         }
         configuration.scroller.anchor = { [weak self] in self?.screenAnchor() }
         configuration.scroller.place = { [weak self] id in
-            guard let self, let row = rows.last(where: { $0.persistentAnchorEventID == id }), let frame = frame(row.id)
+            guard let self, let shown = self.id(showing: id), savedEventID(shown) == id, let frame = frame(shown)
             else { return nil }
             return TimelineMemory.Anchor(eventID: id, offset: frame.top - viewport.top)
         }
@@ -445,12 +467,18 @@ struct TimelineTable: NSViewRepresentable {
         // As in Slack, what you send brings a live conversation to it, wherever you were reading.
         let sent =
             configuration.live
-            && difference.insertions.contains {
-                guard case .insert(let offset, _, _) = $0, case .message(let entry) = next[offset].kind else {
-                    return false
+            && {
+                var offsets = difference.insertions.map { if case .insert(let offset, _, _) = $0 { offset } else { 0 } }
+                // A picture joins the grid that ends the conversation instead of adding a row.
+                offsets.append(next.count - 2)
+                return offsets.contains { offset in
+                    guard case .message(let entry) = next[offset].kind else { return false }
+                    return entry.all.contains {
+                        $0.message.sendState != "sent" && $0.message.senderID == me && index[$0.message.id] == nil
+                            && pictures[Self.picture($0.message.id)] == nil
+                    }
                 }
-                return entry.message.senderID == me && entry.message.sendState != "sent"
-            }
+            }()
         let soloOlderInsert =
             difference.removals.isEmpty && difference.insertions.count == 1
             && {
@@ -473,7 +501,7 @@ struct TimelineTable: NSViewRepresentable {
             }
         if settingsChanged { stopTravel() }
         // A jump that lands with the change shows the way itself.
-        let jumps = pendingFocus != nil && next.contains { $0.anchorEventID == pendingFocus }
+        let jumps = pendingFocus.map { focus in next.contains { $0.shows(focus) } } ?? false
         let before =
             !settingsChanged && !jumps && (keeping == nil || position() == .bottom) && watched(difference, next)
             ? places() : nil
@@ -510,7 +538,9 @@ struct TimelineTable: NSViewRepresentable {
                 knownWidth = [:]
                 toolbarEntry = nil
             }
+            var regrouped = false
             for row in rows.indices where rows[row] != next[row] || settingsChanged {
+                regrouped = regrouped || rows[row].isGrid || next[row].isGrid
                 if rows[row].loses(to: next[row]) {
                     cell(ofRow: row)?.endFade()
                 } else if before != nil, rows[row].crosses(to: next[row]) {
@@ -523,6 +553,7 @@ struct TimelineTable: NSViewRepresentable {
                 knownWidth[rows[row].id] = nil
                 changed.insert(row)
             }
+            if regrouped { reindex() }
             if !changed.isEmpty {
                 noteHeights(changed)
                 for row in changed { refresh(row, watched: before != nil) }
@@ -549,6 +580,11 @@ struct TimelineTable: NSViewRepresentable {
 
     private func reindex() {
         index = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($1.id, $0) })
+        pictures = [:]
+        for (row, entry) in rows.enumerated() where entry.isGrid {
+            guard case .message(let entry) = entry.kind else { continue }
+            for (place, photo) in entry.all.enumerated() { pictures[Self.picture(photo.message.id)] = (row, place) }
+        }
         days = rows.indices.filter { if case .day = rows[$0].kind { true } else { false } }
     }
 
@@ -568,13 +604,17 @@ struct TimelineTable: NSViewRepresentable {
             watched: watched, dayFloats: entry.id == floatingDayID,
             context: configuration?.context ?? TimelineRowContext())
         guard row != cell.row else { return }
-        let commands: ((Bool) -> [MessageMenuCommand])? =
+        let commands: ((NSPoint?) -> [MessageMenuCommand])? =
             if case .message(let row) = entry.kind, let context = configuration?.context {
-                { accessibility in
-                    let target = context.actionTarget(for: row.message)
-                    return accessibility
-                        ? context.accessibilityCommands(for: row, target: target)
-                        : context.actions(for: row, target: target).menu()
+                { [weak cell] point in
+                    guard let point else {
+                        // Each picture of a grid offers its own.
+                        guard row.joined.isEmpty else { return [] }
+                        let actions = context.actions(for: row, target: context.actionTarget(for: row.message))
+                        return context.accessibilityCommands(for: row, actions: actions)
+                    }
+                    let row = cell?.photo(at: point) ?? row
+                    return context.actions(for: row, target: context.actionTarget(for: row.message)).menu()
                 }
             } else { nil }
         cell.show(row, commands: commands)
@@ -618,8 +658,22 @@ struct TimelineTable: NSViewRepresentable {
             return context.isThread ? context.metrics.sp8 : context.metrics.conversationEnd
         default: break
         }
-        if let height = known[entry.id] { return height }
-        return estimate(entry)
+        let height = known[entry.id]
+        grids[entry.id] = grid(entry, width: height == nil ? width : knownWidth[entry.id] ?? width)
+        return height ?? estimate(entry)
+    }
+
+    private func grid(_ entry: TimelineEntry, width: CGFloat) -> (
+        layout: PhotoGridLayout, across: CGFloat, count: Int, below: CGFloat
+    )? {
+        guard case .message(let row) = entry.kind, !row.joined.isEmpty, !row.hidesMedia,
+            let context = configuration?.context
+        else { return nil }
+        let m = context.metrics
+        return (
+            PhotoGridLayout(m), Self.textWidth(rowWidth: width, m, compact: false, isThread: context.isThread),
+            row.joined.count + 1, MessageRow.bottomInset(m)
+        )
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -669,6 +723,11 @@ struct TimelineTable: NSViewRepresentable {
             isThread: configuration?.context.isThread == true)
     }
 
+    private static func textWidth(rowWidth: CGFloat, _ m: Metrics, compact: Bool, isThread: Bool) -> CGFloat {
+        let beside = compact ? m(52) + m.sp8 : m.conversationText(thread: isThread)
+        return max(m(120), rowWidth - 2 * m.conversationInset(thread: isThread) - beside)
+    }
+
     static func estimateHeight(
         for entry: TimelineEntry, rowWidth: CGFloat, metrics m: Metrics, compact: Bool, isThread: Bool
     ) -> CGFloat {
@@ -680,9 +739,7 @@ struct TimelineTable: NSViewRepresentable {
         case .system: return compact ? m(22) : m(28)
         case .message(let row):
             let line = m.lineHeight(.reading)
-            let inset = m.conversationInset(thread: isThread)
-            let chrome: CGFloat = compact ? m(52) + m.sp8 : m.avatar + m.sp12
-            let textWidth = max(m(120), rowWidth - 2 * inset - chrome)
+            let textWidth = textWidth(rowWidth: rowWidth, m, compact: compact, isThread: isThread)
             let perLine = max(20, textWidth / (m.size(.reading) * 0.5))
             // Characters counted as UTF-8 lead bytes: a whole room is estimated at once, and grapheme breaking costs
             // more than this guess is worth. In compact mode the sender name flows inline on the first line.
@@ -707,7 +764,11 @@ struct TimelineTable: NSViewRepresentable {
             var height = overhead + lines * line + breaks * MessageBlocks.lineBreakSpacing(m.size(.reading))
             if !row.message.isRedacted {
                 if !row.message.reactions.isEmpty { height += m(30) }
-                if row.message.attachment != nil { height += m(300) }
+                if !row.joined.isEmpty {
+                    height += PhotoGridLayout(m).size(of: row.joined.count + 1, across: textWidth).height
+                } else if row.message.attachment != nil {
+                    height += m(300)
+                }
                 if row.message.replyPreview != nil { height += m(48) }
                 if (row.message.replyCount ?? 0) > 0 { height += m(28) }
             }
@@ -879,7 +940,8 @@ struct TimelineTable: NSViewRepresentable {
 
     private func report(_ inView: [Int]) -> PaneReport {
         PaneReport(
-            newestInView: inView.last { rows[$0].messageEventID != nil }.flatMap { rows[$0].messageEventID },
+            newestInView: inView.reversed().lazy.filter { self.rows[$0].messageEventID != nil }
+                .compactMap { self.seen(self.rows[$0].anchorEventIDs, inRow: $0).last }.first,
             laidOut: rows.last { $0.messageEventID != nil }?.messageEventID)
     }
 
@@ -888,7 +950,15 @@ struct TimelineTable: NSViewRepresentable {
         guard opened, let configuration, configuration.live else { return }
         let matrix = configuration.context.matrix
         let me = matrix?.user?.id
-        let messages = rows.lazy.map { $0.readingMessage(me: me) }
+        if place == nil || placeIsStale {
+            readings = ([], [])
+            for row in rows {
+                readings.starts.append(readings.messages.count)
+                readings.messages += row.readings(me: me)
+            }
+            readings.starts.append(readings.messages.count)
+        }
+        let messages = readings.messages
         if place == nil {
             // The replies of a thread that shows only its root may still be loading, which doesn't make them new.
             guard !startsAtTop else { return }
@@ -901,7 +971,9 @@ struct TimelineTable: NSViewRepresentable {
         }
         placeIsStale = false
         if configuration.isRead, let first = inView.first, let last = inView.last {
-            place?.show(first...last, atEnd: viewport.isAtBottom, of: messages)
+            let from = readings.starts[first] + seen(inRow: first).lowerBound
+            let to = readings.starts[last] + seen(inRow: last).upperBound - 1
+            if from <= to { place?.show(from...to, atEnd: viewport.isAtBottom, of: messages) }
         }
         if let key = configuration.memoryKey { matrix?.saw(place?.seen, in: key) }
     }
@@ -914,9 +986,10 @@ struct TimelineTable: NSViewRepresentable {
         // The service hears that this jump landed after this.
         let landing = jump.id == landedJump && !jump.landed.contains(nil)
         let back = landing ? WayBack.opened(jump.way, jump.back) : jump.back
-        let shown = Set(inView.compactMap { rows[$0].anchorEventID })
+        let shown = Set(inView.flatMap { seen(rows[$0].anchorEventIDs, inRow: $0) })
         let newest =
-            configuration.live && rows.last { $0.anchorEventID != nil }?.anchorEventID.map(shown.contains) == true
+            configuration.live
+            && rows.last { $0.anchorEventID != nil }?.anchorEventIDs.last.map(shown.contains) == true
         guard WayBack.showed(back, onScreen: shown, newest: newest) != back else { return }
         // SwiftUI state; never changed from inside its own update or layout.
         DispatchQueue.main.async { matrix.showed(shown, newest: newest, since: jump.id) }
@@ -958,10 +1031,64 @@ struct TimelineTable: NSViewRepresentable {
         table.convert(floatingDay.frame, from: scrollView).minY - scrollView.contentView.bounds.minY
     }
 
+    /// Where a row is, or for `picture(_:)` its line in the grid that shows it.
     private func frame(_ id: String) -> Policy.RowFrame? {
+        if let picture = pictures[id] {
+            guard let grid = grid(inRow: picture.row) else { return nil }
+            let line = grid.layout.line(of: picture.place, across: grid.across)
+            return Policy.RowFrame(id: id, top: grid.top + line.top, height: line.height)
+        }
         guard let row = index[id] else { return nil }
         let rect = table.rect(ofRow: row)
         return Policy.RowFrame(id: id, top: rect.minY, height: rect.height)
+    }
+
+    /// The open grid a row shows, and where in the table it begins. The grid ends its row.
+    private func grid(inRow row: Int) -> (layout: PhotoGridLayout, across: CGFloat, count: Int, top: CGFloat)? {
+        // The table may take the row's height only now.
+        let end = table.rect(ofRow: row).maxY
+        guard let grid = grids[rows[row].id] else { return nil }
+        let height = grid.layout.size(of: grid.count, across: grid.across).height
+        return (grid.layout, grid.across, grid.count, end - grid.below - height)
+    }
+
+    /// The places of the pictures of a grid that are on screen, for a row that is; everything in any other.
+    private func seen(inRow row: Int) -> Range<Int> {
+        guard case .message(let entry) = rows[row].kind, !entry.joined.isEmpty else { return 0..<1 }
+        guard let grid = grid(inRow: row) else { return 0..<entry.joined.count + 1 }
+        let (top, bottom) = (visible.minY - grid.top, visible.maxY - grid.top)
+        let places = 0..<grid.count
+        let first =
+            places.first {
+                let line = grid.layout.line(of: $0, across: grid.across)
+                return line.top + line.height > top
+            } ?? grid.count
+        let end = places[first...].first { grid.layout.line(of: $0, across: grid.across).top >= bottom } ?? grid.count
+        return first..<end
+    }
+
+    private func seen(_ ids: [String], inRow row: Int) -> ArraySlice<String> {
+        let places = seen(inRow: row)
+        return ids.dropFirst(places.lowerBound).prefix(places.count)
+    }
+
+    /// The row that shows an event, or its picture in an open grid.
+    private func id(showing eventID: String) -> String? {
+        guard let row = rows.firstIndex(where: { $0.shows(eventID) }) else { return nil }
+        guard grid(inRow: row) != nil, case .message(let entry) = rows[row].kind,
+            let picture = entry.all.first(where: { $0.message.eventID == eventID })
+        else { return rows[row].id }
+        return Self.picture(picture.message.id)
+    }
+
+    /// The event by which `id(showing:)` finds a row or a picture again, once the server has it.
+    private func savedEventID(_ id: String) -> String? {
+        if let picture = pictures[id], case .message(let entry) = rows[picture.row].kind {
+            let message = entry.all[picture.place].message
+            return message.sendState == "sent" ? message.eventID : nil
+        }
+        guard let row = index[id], grid(inRow: row) == nil else { return nil }
+        return rows[row].persistentAnchorEventID
     }
 
     /// The rows on screen that hold the view still: the first message, which unlike a day divider never moves among
@@ -1003,7 +1130,23 @@ struct TimelineTable: NSViewRepresentable {
     ) -> Policy.Position {
         Policy.position(
             of: viewport, live: live ?? configuration?.live ?? true,
-            visibleRows: visibleRows(excluding: excluded).prefix(standIns ? .max : 1).compactMap { frame(rows[$0].id) })
+            visibleRows: visibleRows(excluding: excluded).prefix(standIns ? .max : 1).flatMap(frames(ofRow:)))
+    }
+
+    /// What of a row holds the view still: the row, or in an open grid a picture of each line on screen, as the lines
+    /// move in their row when it is laid out for another width or pictures join and leave.
+    private func frames(ofRow row: Int) -> [Policy.RowFrame] {
+        guard let grid = grid(inRow: row), case .message(let entry) = rows[row].kind else {
+            return [frame(rows[row].id)].compactMap(\.self)
+        }
+        var lines: [Policy.RowFrame] = []
+        let all = entry.all
+        for place in seen(inRow: row) {
+            let top = grid.top + grid.layout.line(of: place, across: grid.across).top
+            guard top != lines.last?.top, let line = frame(Self.picture(all[place].message.id)) else { continue }
+            lines.append(line)
+        }
+        return lines.isEmpty ? [frame(rows[row].id)].compactMap(\.self) : lines
     }
 
     /// Applies a change to rows or heights and puts the viewport back where the policy says, before display: where
@@ -1126,13 +1269,13 @@ struct TimelineTable: NSViewRepresentable {
             return settle(keeping: fallback)
         }
         opened = true
-        let focused = pendingFocus.flatMap { focus in rows.first { $0.anchorEventID == focus }?.id }
+        let focused = pendingFocus.flatMap(id(showing:))
         if focused != nil { landed() }
         let remembered = configuration.live || restoresReadingPosition ? rememberedPosition : nil
         var opening = Policy.opening(
             focusedRowID: restoresReadingPosition ? nil : focused, unreadRowID: index["unread"] == nil ? nil : "unread",
             startsAtUnread: configuration.startsAtUnread, remembered: remembered, startsAtTop: openAtTop,
-            contains: { index[$0] != nil })
+            contains: { index[$0] != nil || pictures[$0] != nil })
         let held = known.count
         if let offset = configuration.jumpOffset, case .centered(let id) = opening {
             measureAnchor(id)
@@ -1215,7 +1358,8 @@ struct TimelineTable: NSViewRepresentable {
 
     /// The next settle may never see the original anchor after it changes height.
     private func measureAnchor(_ id: String) {
-        guard known[id] == nil || knownWidth[id] != width, let row = index[id] else { return }
+        guard let row = index[id] ?? pictures[id]?.row, known[rows[row].id] == nil || knownWidth[rows[row].id] != width
+        else { return }
         prepare(row)
         noteHeights([row])
     }
@@ -1602,9 +1746,9 @@ struct TimelineTable: NSViewRepresentable {
     private func afterScroll() {
         guard let configuration else { return }
         closeGap()
-        if let pendingFocus, let row = rows.first(where: { $0.anchorEventID == pendingFocus }) {
+        if let shown = pendingFocus.flatMap(id(showing:)) {
             landed()
-            if let frame = frame(row.id),
+            if let frame = frame(shown),
                 let position = Policy.landing(on: frame, in: viewport, offset: configuration.jumpOffset)
             {
                 scrolledByReader = false
@@ -1724,12 +1868,10 @@ struct TimelineTable: NSViewRepresentable {
         }
         guard opened else { return }
         if case .anchored(let id, let offset, let next) = position(standIns: true) {
-            if let row = index[id], let eventID = rows[row].persistentAnchorEventID {
+            if let eventID = savedEventID(id) {
                 TimelineMemory.positions[key] = TimelineMemory.Anchor(eventID: eventID, offset: offset)
-            } else if let fallback = next.first(where: {
-                index[$0.rowID].flatMap { rows[$0].persistentAnchorEventID } != nil
-            }),
-                let row = index[fallback.rowID], let eventID = rows[row].persistentAnchorEventID
+            } else if let fallback = next.first(where: { savedEventID($0.rowID) != nil }),
+                let eventID = savedEventID(fallback.rowID)
             {
                 TimelineMemory.positions[key] = TimelineMemory.Anchor(eventID: eventID, offset: fallback.offset)
             } else {
@@ -1803,9 +1945,9 @@ struct TimelineTable: NSViewRepresentable {
 
     private var rememberedPosition: Policy.Position? {
         guard let key = configuration?.memoryKey, let anchor = TimelineMemory.positions[key],
-            let row = rows.first(where: { $0.anchorEventID == anchor.eventID })
+            let id = id(showing: anchor.eventID)
         else { return nil }
-        return .anchored(rowID: row.id, offset: anchor.offset)
+        return .anchored(rowID: id, offset: anchor.offset)
     }
 
     // MARK: Hover
@@ -1839,6 +1981,7 @@ struct TimelineTable: NSViewRepresentable {
             to: place, at: CACurrentMediaTime(), row: hoveredID.flatMap { index[$0] }.map(frame(ofRow:)),
             buttons: toolbar.isHidden ? nil : toolbar.columns, reach: context.metrics(ToolbarCorridor.reach))
         toolbar.point(at: toolbar.isHidden ? nil : place, reaching: verdict == .keep)
+        aimPhoto()
         var row = table.row(at: table.convert(point, from: nil))
         lookUnder(verdict == .keep && rows.indices.contains(row) ? rows[row].id : nil)
         guard verdict == .follow else {
@@ -1852,9 +1995,23 @@ struct TimelineTable: NSViewRepresentable {
         while rows.indices.contains(row), rows[row].isDivider { row += 1 }
         if rows.indices.contains(row), case .message = rows[row].kind {
             hover(rows[row].id, fading: fading)
+            if let photo = cell(ofRow: row)?.photo(at: point)?.message.id, photo != pointedPhoto {
+                // On its way to the buttons the pointer may cross other pictures; one it stops on has them.
+                if !toolbar.isHidden, corridor.approaches(toolbar.buttons) {
+                    wait(ToolbarCorridor.patience) { [weak self] in self?.point(at: photo) }
+                } else {
+                    self.point(at: photo)
+                }
+            }
         } else {
             hover(nil, fading: fading)
         }
+    }
+
+    private func point(at photo: String) {
+        pointedPhoto = photo
+        placeToolbar()
+        if toolbar.isHidden, hoverWait == nil { wait(ToolbarCorridor.settle) { [weak self] in self?.showToolbar() } }
     }
 
     /// Has the row under a kept pointer say what it holds there.
@@ -1895,6 +2052,7 @@ struct TimelineTable: NSViewRepresentable {
         guard id != hoveredID else { return }
         let previous = hoveredID.flatMap { index[$0] }
         hoveredID = id
+        toolbarEntry = nil
         reactionFrames = [:]
         hideToolbar(fading: fading)
         if let previous { refresh(previous) }
@@ -1955,7 +2113,25 @@ struct TimelineTable: NSViewRepresentable {
         }
         toolbar.isHidden = true
         toolbar.point(at: nil, reaching: false)
+        aimPhoto()
         lookUnder(nil)
+    }
+
+    /// The message of a row that the pointer means: a grid's picture under it, or the last one it came to there.
+    private func pointed(in entry: TimelineMessageEntry) -> TimelineMessageEntry {
+        entry.joined.first { $0.message.id == pointedPhoto } ?? entry
+    }
+
+    /// Outlines the picture of a grid that the buttons act on while the pointer is on them.
+    private func aimPhoto() {
+        let onButtons = !toolbar.isHidden && toolbar.aim.column != nil
+        let entry: TimelineMessageEntry? =
+            if onButtons, let id = hoveredID, let row = index[id], case .message(let entry) = rows[row].kind,
+                !entry.joined.isEmpty
+            {
+                pointed(in: entry)
+            } else { nil }
+        configuration?.context.photoAim.aim(at: entry?.message.id)
     }
 
     private func showToolbar() {
@@ -1984,7 +2160,13 @@ struct TimelineTable: NSViewRepresentable {
         cell.layoutSubtreeIfNeeded()
         let m = context.metrics
         let reach = m(ToolbarCorridor.reach)
-        var content = HoveredMessageToolbar(entry: entry, context: context, reach: reach, aim: toolbar.aim)
+        let target = pointed(in: entry)
+        if let was = toolbarEntry?.message.id, was != target.message.id, target.message.id != pointedPhoto {
+            // The picture they were for left the grid; the one the pointer goes to next has them.
+            pointedPhoto = nil
+            return hideToolbar()
+        }
+        var content = HoveredMessageToolbar(entry: target, context: context, reach: reach, aim: toolbar.aim)
         let width = CGFloat(content.toolbar?.columns ?? 0) * m(MessageToolbar.column)
         let compact = context.appearance?.density == .compact
         // The band the row draws, and the space in it above the first line.
@@ -2020,8 +2202,8 @@ struct TimelineTable: NSViewRepresentable {
                 y: min(max(top, visible.minY + m.sp4), visible.maxY - size.height), width: size.width,
                 height: size.height)
         }
-        if toolbarEntry != rows[row] || toolbar.rootView?.band != content.band {
-            toolbarEntry = rows[row]
+        if toolbarEntry != target || toolbar.rootView?.band != content.band {
+            toolbarEntry = target
             toolbar.rootView = content
         }
         if toolbar.superview == nil {
@@ -2034,6 +2216,7 @@ struct TimelineTable: NSViewRepresentable {
         if let layer = toolbar.layer { Self.follow(cell.superview?.layer, with: layer) }
         // They may have come to a pointer that isn't moving.
         toolbar.point(at: pointer.map { scrollView.convert($0, from: nil) }, reaching: toolbar.aim.reaching)
+        aimPhoto()
     }
 
     /// Whether the row holds anything in `area`, from what it has laid out: its parts' frames and its text's lines.
@@ -2072,7 +2255,7 @@ extension TimelineEntry {
     /// a tall notice never marks offscreen messages above it as read.
     fileprivate var messageEventID: String? {
         switch kind {
-        case .message(let entry): entry.message.eventID
+        case .message(let entry): (entry.joined.last ?? entry).message.eventID
         default: nil
         }
     }
@@ -2086,6 +2269,18 @@ extension TimelineEntry {
         }
     }
 
+    /// `anchorEventID`, with those of the pictures that joined it.
+    fileprivate var anchorEventIDs: [String] {
+        if case .message(let entry) = kind { return entry.all.map(\.message.eventID) }
+        return anchorEventID.map { [$0] } ?? []
+    }
+
+    fileprivate func shows(_ eventID: String) -> Bool {
+        if anchorEventID == eventID { return true }
+        guard case .message(let entry) = kind else { return false }
+        return entry.joined.contains { $0.message.eventID == eventID }
+    }
+
     /// Confirmed event ID safe to persist in `TimelineMemory` (excludes unsent local-echo transaction IDs).
     fileprivate var persistentAnchorEventID: String? {
         switch kind {
@@ -2095,11 +2290,16 @@ extension TimelineEntry {
         }
     }
 
-    /// What the row holds of what the reader has seen: a message or notice the server has.
-    fileprivate func readingMessage(me: String?) -> ReadingPlace.Message? {
-        guard let id = persistentAnchorEventID else { return nil }
-        guard case .message(let entry) = kind else { return ReadingPlace.Message(id: id, counts: false) }
-        return ReadingPlace.Message(id: id, counts: entry.message.senderID != me && !entry.message.isRedacted)
+    /// What the row holds of what the reader has seen, at least one: a message or notice the server has, or nil.
+    fileprivate func readings(me: String?) -> [ReadingPlace.Message?] {
+        guard case .message(let entry) = kind else {
+            return [persistentAnchorEventID.map { ReadingPlace.Message(id: $0, counts: false) }]
+        }
+        return entry.all.map { entry in
+            let message = entry.message
+            guard message.sendState == "sent" else { return nil }
+            return ReadingPlace.Message(id: message.eventID, counts: message.senderID != me && !message.isRedacted)
+        }
     }
 
     /// When a message or notice was sent; nil for other rows.
@@ -2113,12 +2313,17 @@ extension TimelineEntry {
 
     /// Whether something besides what animates by itself, the reactions and the highlight, differs in a message's row.
     fileprivate func crosses(to next: TimelineEntry) -> Bool {
-        guard case .message(var old) = kind, case .message(let new) = next.kind else { return false }
-        old.message.reactions = new.message.reactions
-        // The row shows them only as `seenBy`.
-        old.message.readBy = new.message.readBy
-        old.highlighted = new.highlighted
-        return old != new
+        guard case .message(let old) = kind, case .message(let new) = next.kind else { return false }
+        guard old.joined.count == new.joined.count else { return true }
+        return zip(old.all, new.all).contains { old, new in
+            var old = old
+            old.message.reactions = new.message.reactions
+            // The row shows them only as `seenBy`.
+            old.message.readBy = new.message.readBy
+            old.highlighted = new.highlighted
+            old.joined = new.joined
+            return old != new
+        }
     }
 
     /// Whether words in a message's row, its own or a quote, were deleted. They are gone at once, never drawn under the
@@ -2131,6 +2336,10 @@ extension TimelineEntry {
 
     fileprivate var hasReplies: Bool {
         if case .message(let entry) = kind { (entry.message.replyCount ?? 0) > 0 } else { false }
+    }
+
+    fileprivate var isGrid: Bool {
+        if case .message(let entry) = kind { !entry.joined.isEmpty } else { false }
     }
 
     /// The space at a conversation's ends has no place of its own.
@@ -2306,8 +2515,8 @@ final class TimelineCell: NSView {
     /// What the cell shows, so showing the same row again is free.
     var row: TimelineRow? { host.rootView }
     var entry: TimelineEntry? { host.rootView?.entry }
-    /// A message's menu, or with `true` its VoiceOver actions; nil for other rows.
-    private var commands: ((Bool) -> [MessageMenuCommand])?
+    /// A message's menu at a point in the window, or without one its VoiceOver actions; nil for other rows.
+    private var commands: ((NSPoint?) -> [MessageMenuCommand])?
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -2327,7 +2536,14 @@ final class TimelineCell: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    func show(_ row: TimelineRow, commands: ((Bool) -> [MessageMenuCommand])?) {
+    /// The picture of a grid at `point` in the window.
+    func photo(at point: NSPoint) -> TimelineMessageEntry? {
+        guard let row, case .message(let entry) = row.entry.kind, !entry.joined.isEmpty else { return nil }
+        let place = content.convert(point, from: nil)
+        return entry.all.first { row.context.photoFrames[$0.message.id]?.contains(place) == true }
+    }
+
+    func show(_ row: TimelineRow, commands: ((NSPoint?) -> [MessageMenuCommand])?) {
         host.rootView = row
         self.commands = commands
     }
@@ -2354,7 +2570,8 @@ final class TimelineCell: NSView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let commands else { return super.menu(for: event) }
-        let items = NativeMessageMenu.commands(commands(false), selection: NativeMessageMenu.selectedText(in: self))
+        let items = NativeMessageMenu.commands(
+            commands(event.locationInWindow), selection: NativeMessageMenu.selectedText(in: self))
         let menu = NativeMessageMenu.make(commands: items)
         // As SwiftUI's context menu drew them: a destructive item is not red here.
         for item in menu.items { item.attributedTitle = nil }
@@ -2366,7 +2583,7 @@ final class TimelineCell: NSView {
 
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
         guard let commands else { return super.accessibilityCustomActions() }
-        return commands(true).filter { $0.isEnabled && !$0.isSeparator }.map { command in
+        return commands(nil).filter { $0.isEnabled && !$0.isSeparator }.map { command in
             NSAccessibilityCustomAction(name: command.title) {
                 command.perform()
                 return true
@@ -2462,12 +2679,16 @@ struct TimelineRow: View, Equatable {
             if let matrix = context.matrix {
                 let message = row.message
                 let own = message.senderID == matrix.user?.id
+                let waiting = row.all.first { $0.sendWaitStatus != nil }
                 MessageRow(
                     message: message, grouped: row.grouped, followsAttachment: row.followsAttachment,
                     isThread: context.isThread,
-                    own: own, highlighted: row.highlighted, isSaved: row.saved,
-                    isPinned: row.pinned, hasUnreadReplies: row.unreadReplies, sendFailure: row.sendFailure,
-                    sendWaitStatus: row.sendWaitStatus,
+                    own: own, highlighted: row.marksRow,
+                    isSaved: row.all.contains(where: \.saved),
+                    isPinned: row.all.contains(where: \.pinned), hasUnreadReplies: row.unreadReplies,
+                    sendFailure: row.sendFailure,
+                    sendWaitStatus: waiting?.sendWaitStatus,
+                    waitingSince: waiting?.message.timestamp,
                     sendBusy: row.sendBusy, hovered: hovered, watched: watched,
                     timeLabel: row.time,
                     seen: row.seenBy.map { readers in
@@ -2498,6 +2719,12 @@ struct TimelineRow: View, Equatable {
                             pendingSend: own && message.sendState != "sent",
                             actions: context.rowAttachmentActions(for: message))
                     },
+                    linkCard: message.linkCard.map {
+                        LinkCardView(matrix: matrix, card: context.isEncrypted ? $0.withoutImage : $0)
+                    },
+                    photos: row.joined.isEmpty
+                        ? nil
+                        : PhotoGrid(photos: row.all, matrix: matrix, context: context),
                     actions: context.rowActions(for: row),
                     reactionFrame: { context.onReactionFrame(entry.id, $0, $1) })
             }

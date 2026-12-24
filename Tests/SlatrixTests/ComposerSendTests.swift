@@ -121,6 +121,31 @@ struct ComposerSendTests {
         #expect(room.notices.all.isEmpty && service.errorMessage == nil)
     }
 
+    // capability: message.link-cards
+    @Test("A message waiting for its link's card goes where it was written, even if the reader opens another channel")
+    func waitsForCardInItsRoom() async throws {
+        let page = Gate()
+        page.arm()
+        let sent = Task {
+            try await service.sendMessage(
+                "https://example.org/a",
+                card: {
+                    await page.wait()
+                    return nil
+                }, roomID: roomID)
+        }
+        #expect(await eventually { page.isWaiting })
+        let elsewhere = SendTimeline(noHandle: .init())
+        service.configureMessageActionsForChecks(
+            client: client, main: elsewhere, thread: nil, rootID: nil, sessionID: session, selectionID: UUID(),
+            threadID: UUID())
+        service.selectedRoomID = otherID
+        page.release()
+        try await sent.value
+        #expect(main.sends.all == ["send"])
+        #expect(elsewhere.sends.all.isEmpty)
+    }
+
     // capability: composer.attachments
     @Test(
         "An uploaded image carries its size as it displays, so every client reserves its shape before it loads",

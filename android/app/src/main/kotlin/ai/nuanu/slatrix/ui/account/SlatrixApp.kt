@@ -700,8 +700,8 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
                     forwarding = latest to fresh
                     return@ForwardScreen "The message changed. Check it, then forward."
                 }
-                rooms?.client?.let { MatrixForward(it).forward(fresh, open.room.id, destination.id, note) }
-                    ?: "Couldn’t forward this message."
+                val client = rooms?.client ?: return@ForwardScreen "Couldn’t forward this message."
+                MatrixForward(client).forward(fresh, open.room.id, destination.id, note)
             }, { destination ->
                 forwarding = null
                 notice = if (destination.direct) "Forwarded to ${destination.name}." else "Forwarded to #${destination.name}."
