@@ -144,9 +144,8 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 guard let fill = value as? NSColor,
                     let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
                 else { return }
-                // 5 pt radius at the 14 pt reading size, scaled with the font, with breathing room inside 21 pt lines.
+                // 5 pt radius at the 14 pt reading size, scaled with the font. As tall as the letters' font, so no line's edge cuts it.
                 let radius = font.pointSize * 5 / TextRole.reading.points
-                let bleed = font.pointSize * 0.11
                 let foreground =
                     storage.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor
                 let border = key == .mentionPill ? nil : (foreground ?? fill).withAlphaComponent(0.11)
@@ -199,8 +198,8 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                     // From the baseline, so taller glyphs elsewhere on the line or line spacing never stretch it.
                     let baseline = fragment.minY + location(forGlyphAt: part.location).y
                     let rect = NSRect(
-                        x: minX, y: baseline - font.ascender - bleed, width: maxX - minX,
-                        height: font.ascender - font.descender + 2 * bleed)
+                        x: minX, y: baseline - font.ascender, width: maxX - minX,
+                        height: font.ascender - font.descender)
                     pills.append(Pill(rect: rect, radius: radius, fill: fill, border: border))
                 }
             }
@@ -602,6 +601,16 @@ class MessageTextView: NSTextView {
         guard !copied.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(copied, forType: .string)
+    }
+
+    /// What its lines take up of it. A reused view's `usedRect` can still be as wide as the text it showed before.
+    var usedFrame: NSRect {
+        guard let layoutManager, let textContainer else { return .zero }
+        var lines = NSRect.null
+        layoutManager.enumerateLineFragments(forGlyphRange: layoutManager.glyphRange(for: textContainer)) {
+            _, used, _, _, _ in lines = lines.union(used)
+        }
+        return lines.isNull ? .zero : lines.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
     }
 
     /// Whether any laid-out line reaches into `rect`, asking only for the lines level with it.

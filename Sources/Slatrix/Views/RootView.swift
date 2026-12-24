@@ -1505,7 +1505,9 @@ struct RootView: View {
                         }
                     }
                     .animation(Motion.content, value: editTarget?.id)
-                    .conversationColumn(m, isThread: false).scrollEdge(.bottom, colors.canvas)
+                    .conversationColumn(m, isThread: false).scrollEdge(
+                        .bottom, colors.canvas, wallpaper: appearance.chatWallpaper ? colors.wallpaperDoodle : nil
+                    )
                     .covered(coverage.pane)
                 }
             }
@@ -1715,7 +1717,8 @@ struct RootView: View {
                 }
             }
             .animation(Motion.content, value: editTarget?.id)
-            .conversationColumn(m, isThread: true).scrollEdge(.bottom, colors.canvas)
+            .conversationColumn(m, isThread: true).scrollEdge(
+                .bottom, colors.canvas, wallpaper: appearance.chatWallpaper ? colors.wallpaperDoodle : nil)
         }
         // Its notice floats under its header, as the conversation's banners do, so showing it moves no row.
         .overlay(alignment: .top) { if !threadCovers { threadNotice.padding(.top, m.paneHeader) } }
@@ -3775,7 +3778,8 @@ private struct ToolbarGrid: Layout {
         // The title keeps to the messages' column, the buttons to the window's corner.
         let leading =
             grid
-            ? ConversationGrid.column(width: bounds.width / zoom, thread: false, chrome: chromeEnd / zoom).leading * zoom
+            ? ConversationGrid.column(width: bounds.width / zoom, thread: false, chrome: chromeEnd / zoom).leading
+                * zoom
             : max(margin, chromeEnd)
         rest.place(
             at: CGPoint(x: bounds.minX + leading, y: bounds.midY), anchor: .leading,

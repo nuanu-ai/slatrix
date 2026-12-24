@@ -235,6 +235,8 @@ struct TimelineTable: NSViewRepresentable {
         var displayScale: CGFloat
         var density: MessageDensity
         var showAvatars: Bool
+        /// What the wallpaper makes way in for the rows, nil without one.
+        var ground: Int?
     }
     /// How far ahead of the reader rows are measured, in screens, and how long one pass between frames may take.
     private static let ahead: CGFloat = 2
@@ -256,6 +258,8 @@ struct TimelineTable: NSViewRepresentable {
     private var index: [String: Int] = [:]
     private let scrollView = TimelineScrollView()
     private let table = TimelineTableView()
+    /// Under the rows, the patches of canvas where the wallpaper makes way for them.
+    private let clearings = TimelineClearingsView()
     /// Cells built and measured ahead of the reader, by row ID, and cells to build the next ones in.
     private var prepared: [String: TimelineCell] = [:]
     private var spares: [TimelineCell] = []
@@ -343,6 +347,8 @@ struct TimelineTable: NSViewRepresentable {
         table.dataSource = self
         table.delegate = self
         scrollView.documentView = table
+        clearings.place = { [weak self] in self?.clearGround() }
+        scrollView.contentView.addSubview(clearings, positioned: .below, relativeTo: table)
         floatingDay.isHidden = true
         scrollView.addSubview(floatingDay, positioned: .above, relativeTo: scrollView.contentView)
         scrollView.drawsBackground = false
@@ -393,6 +399,7 @@ struct TimelineTable: NSViewRepresentable {
         configuration.context.onPartFrames = { [weak self] id, frames in
             guard let self else { return }
             partFrames[id] = frames.isEmpty ? nil : frames
+            groundChanged()
             guard id == hoveredID else { return }
             // Reported from inside the row's layout.
             DispatchQueue.main.async { [weak self] in self?.placeToolbar() }
@@ -440,7 +447,8 @@ struct TimelineTable: NSViewRepresentable {
         let settings = Settings(
             zoom: configuration.context.metrics.zoom, displayScale: configuration.context.displayScale,
             density: configuration.context.appearance?.density ?? .comfortable,
-            showAvatars: configuration.context.appearance?.showAvatars ?? true)
+            showAvatars: configuration.context.appearance?.showAvatars ?? true,
+            ground: ground?.hashValue)
         let settingsChanged = settings != self.settings
         self.settings = settings
         // The timeline hands back the same array while nothing in it changed, which makes this check instant.
@@ -600,7 +608,7 @@ struct TimelineTable: NSViewRepresentable {
         if cell.identifier != id { cell.identifier = id }
         let hovered = entry.id == hoveredID
         let row = TimelineRow(
-            entry: entry, hovered: hovered, reportsParts: hovered || entry.id == underID,
+            entry: entry, hovered: hovered, reportsParts: ground != nil || hovered || entry.id == underID,
             watched: watched, dayFloats: entry.id == floatingDayID,
             context: configuration?.context ?? TimelineRowContext())
         guard row != cell.row else { return }
@@ -618,6 +626,7 @@ struct TimelineTable: NSViewRepresentable {
                 }
             } else { nil }
         cell.show(row, commands: commands)
+        groundChanged()
     }
 
     private func dequeue(for entry: TimelineEntry) -> TimelineCell {
@@ -683,12 +692,52 @@ struct TimelineTable: NSViewRepresentable {
         return cell
     }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let id = NSUserInterfaceItemIdentifier("timeline-row")
+        if let rowView = table.makeView(withIdentifier: id, owner: nil) as? TimelineRowView { return rowView }
+        let rowView = TimelineRowView(clearings: clearings)
+        rowView.identifier = id
+        return rowView
+    }
+
+    private var ground: NSColor? {
+        configuration?.context.appearance.flatMap { $0.chatWallpaper ? NSColor($0.colors.canvas) : nil }
+    }
+
+    /// Has the wallpaper make way for what the rows show, once this change to them is laid out.
+    private func groundChanged() {
+        if clearings.frame != table.frame { clearings.frame = table.frame }
+        clearings.needsDisplay = true
+    }
+
+    /// Keeps the wallpaper from running under what each row shows.
+    private func clearGround() {
+        guard let context = configuration?.context else { return }
+        let m = context.metrics
+        let patch = ground.flatMap {
+            WallpaperClearing.patch(canvas: $0, zoom: m.zoom, scale: context.displayScale)
+        }
+        let margin = CGSize(
+            width: m(WallpaperClearing.reach.width + WallpaperClearing.fade / 2),
+            height: m(WallpaperClearing.reach.height + WallpaperClearing.fade / 2))
+        table.enumerateAvailableRowViews { rowView, _ in
+            guard let rowView = rowView as? TimelineRowView, let cell = rowView.view(atColumn: 0) as? TimelineCell
+            else { return }
+            let parts = patch == nil ? [] : (cell.entry.flatMap { self.partFrames[$0.id] } ?? []) + cell.textFrames
+            rowView.clear(
+                parts.map { $0.insetBy(dx: -margin.width, dy: -margin.height) }, with: patch,
+                scale: context.displayScale)
+        }
+    }
+
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
 
     // MARK: Heights
 
     /// The width a row lays out at: both conversations and threads span their pane cleanly.
-    private var rowWidth: CGFloat { min(width, (configuration?.context.metrics ?? Metrics())(ConversationGrid.rowWidth)) }
+    private var rowWidth: CGFloat {
+        min(width, (configuration?.context.metrics ?? Metrics())(ConversationGrid.rowWidth))
+    }
 
     /// Builds and measures the row ahead of display. Returns whether its measured height changed.
     @discardableResult private func prepare(_ row: Int) -> Bool {
@@ -1574,6 +1623,7 @@ struct TimelineTable: NSViewRepresentable {
             guard way != 0 else { return }
             rowView.wantsLayer = true
             slide(way, rowView.layer)
+            slide(way, (rowView as? TimelineRowView)?.clearing)
         }
         let first = ways.keys.min() ?? 0
         for row in others where row > first { join(row, from: -1) }
@@ -1588,7 +1638,10 @@ struct TimelineTable: NSViewRepresentable {
         guard let rowView = table.rowView(atRow: row, makeIfNecessary: false) else { return }
         rowView.wantsLayer = true
         guard let layer = rowView.layer else { return }
-        if let neighbor = shown(from: row, side) { Self.follow(neighbor.layer, with: layer) }
+        if let neighbor = shown(from: row, side) {
+            Self.follow(neighbor.layer, with: layer)
+            if let clearing = (rowView as? TimelineRowView)?.clearing { Self.follow(neighbor.layer, with: clearing) }
+        }
         guard rows.indices.contains(row), arriving.remove(rows[row].id) != nil else { return }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0
@@ -1631,6 +1684,7 @@ struct TimelineTable: NSViewRepresentable {
             follow(nil, with: layer)
             layer.removeAnimation(forKey: fadeKey)
         }
+        if let clearing = (rowView as? TimelineRowView)?.clearing { follow(nil, with: clearing) }
         (rowView.view(atColumn: 0) as? TimelineCell)?.endFade()
     }
 
@@ -1641,6 +1695,7 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
+        groundChanged()
         guard table.travel != 0...0 || !arriving.isEmpty else { return }
         join(row, from: shown(from: row, -1) == nil ? 1 : -1)
     }
@@ -2506,6 +2561,84 @@ final class TimelineTableView: NSTableView {
     }
 }
 
+/// Holds the rows' clearings under the table, in its coordinates.
+final class TimelineClearingsView: NSView {
+    /// Places them, after the layout of the rows they are for and before the same frame shows both.
+    var place: () -> Void = {}
+    override var isFlipped: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    override func updateLayer() { place() }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// A row, with the ground it keeps clear of the wallpaper: under every row, since it reaches past this one's edges.
+final class TimelineRowView: NSTableRowView {
+    let clearing = CALayer()
+    private weak var clearings: TimelineClearingsView?
+    private var cleared: [CGRect] = []
+    private var patch: CGImage?
+
+    init(clearings: TimelineClearingsView) {
+        self.clearings = clearings
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func clear(_ frames: [CGRect], with patch: CGImage?, scale: CGFloat) {
+        guard frames != cleared || patch !== self.patch else { return }
+        cleared = frames
+        self.patch = patch
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        var layers = clearing.sublayers ?? []
+        while layers.count > frames.count { layers.removeLast().removeFromSuperlayer() }
+        while layers.count < frames.count {
+            let layer = CALayer()
+            layer.contentsCenter = CGRect(x: 0.5, y: 0.5, width: 0, height: 0)
+            clearing.addSublayer(layer)
+            layers.append(layer)
+        }
+        for (layer, frame) in zip(layers, frames) {
+            layer.contents = patch
+            layer.contentsScale = scale
+            layer.frame = frame
+        }
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        guard superview != nil, let ground = clearings?.layer else { return clearing.removeFromSuperlayer() }
+        ground.addSublayer(clearing)
+        follow()
+    }
+
+    override func setFrameOrigin(_ origin: NSPoint) {
+        super.setFrameOrigin(origin)
+        follow()
+    }
+
+    private func follow() {
+        guard clearing.position != frame.origin else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        clearing.position = frame.origin
+        CATransaction.commit()
+        clearings?.needsDisplay = true
+    }
+}
+
 /// A row's cell. It answers for the row's context menu and VoiceOver actions, as SwiftUI's own modifiers would, without
 /// every row at rest carrying them.
 final class TimelineCell: NSView {
@@ -2515,6 +2648,14 @@ final class TimelineCell: NSView {
     /// What the cell shows, so showing the same row again is free.
     var row: TimelineRow? { host.rootView }
     var entry: TimelineEntry? { host.rootView?.entry }
+    /// Where its texts' lines are, in `content`'s coordinates.
+    var textFrames: [CGRect] {
+        func frames(in view: NSView) -> [CGRect] {
+            if let text = view as? MessageTextView { return [text.convert(text.usedFrame, to: host.view)] }
+            return view.subviews.flatMap(frames)
+        }
+        return frames(in: host.view)
+    }
     /// A message's menu at a point in the window, or without one its VoiceOver actions; nil for other rows.
     private var commands: ((NSPoint?) -> [MessageMenuCommand])?
 
@@ -2763,7 +2904,7 @@ private struct TimelineWelcomeRow: View {
         let colors = appearance.colors
         VStack(alignment: .leading, spacing: m.sp8) {
             Text(welcome.name)
-                .font(m.font(.largeTitle, .bold)).foregroundStyle(colors.textPrimary)
+                .font(m.font(.largeTitle, .bold)).foregroundStyle(colors.textPrimary).rowPart()
             Text(
                 !welcome.topic.isEmpty
                     ? welcome.topic
@@ -2771,9 +2912,10 @@ private struct TimelineWelcomeRow: View {
                         ? "This is the beginning of your conversation with \(welcome.name)."
                         : "This is the beginning of the \(welcome.name) channel."
             ).font(m.font(.reading)).foregroundStyle(colors.textSecondary).lineSpacing(m.lineSpacing(.reading))
+                .rowPart()
             if welcome.isEncrypted {
                 Label("End-to-end encrypted", systemImage: "lock.shield")
-                    .font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+                    .font(m.font(.caption)).foregroundStyle(colors.textSecondary).rowPart()
             }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, m.sp20).padding(.top, m.sp40)
             .padding(.bottom, m.sp12)
@@ -2795,16 +2937,17 @@ struct TimelineDayDivider: View {
         Text(label).font(m.font(.subheadline, .medium)).foregroundStyle(colors.textTertiary)
             .padding(.horizontal, m(10))
             .frame(height: m(18))
-            .background(colors.canvas, in: Capsule())
-            // Over messages it needs an edge; in its own row it is a word on the page.
+            // Over messages it needs a ground and an edge; in its own row it is a word on the page.
+            .background { if part == .pill { Capsule().fill(colors.canvas) } }
             .overlay { if part == .pill { Capsule().strokeBorder(colors.border, lineWidth: 1) } }
+            .rowPart()
             .opacity(part == .rules ? 0 : 1)
             .frame(maxWidth: .infinity)
-        // 18 above the 18 pt capsule: 36 pt in all.
-        .frame(height: m(18)).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m(Self.gap))
-        // The divider says its day wherever its pill is drawn.
-        .accessibilityElement(children: .ignore).accessibilityLabel(label)
-        .accessibilityAddTraits([.isHeader, .isStaticText])
+            // 18 above the 18 pt capsule: 36 pt in all.
+            .frame(height: m(18)).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m(Self.gap))
+            // The divider says its day wherever its pill is drawn.
+            .accessibilityElement(children: .ignore).accessibilityLabel(label)
+            .accessibilityAddTraits([.isHeader, .isStaticText])
     }
 }
 
@@ -2855,7 +2998,7 @@ private struct TimelineRepliesDivider: View {
         let colors = appearance.colors
         HStack(spacing: m.sp8) {
             Text("\(count) \(count == 1 ? "reply" : "replies")").font(m.font(.subheadline, .semibold))
-                .foregroundStyle(colors.textSecondary)
+                .foregroundStyle(colors.textSecondary).rowPart()
             Rectangle().fill(colors.border).frame(height: 1)
         }
         .frame(height: m.sp16).padding(.horizontal, m.conversationInset(thread: true)).padding(.top, m.sp12)
@@ -2871,7 +3014,7 @@ private struct TimelineUnreadDivider: View {
         let colors = appearance.colors
         HStack(spacing: m.sp4) {
             Rectangle().fill(colors.accentLine).frame(height: 1)
-            Text("New").font(m.font(.subheadline, .semibold)).foregroundStyle(colors.accent)
+            Text("New").font(m.font(.subheadline, .semibold)).foregroundStyle(colors.accent).rowPart()
         }
         // As tall as the day's pill, which floats over its middle when a conversation opens here.
         .frame(height: m(18)).padding(.horizontal, m.sp20).padding(.vertical, m.sp8)

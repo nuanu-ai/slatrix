@@ -983,7 +983,7 @@ struct MessageRow: View {
                         avatar ?? AvatarView(name: message.senderName, size: m.avatar)
                     }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help(
                         "View \(message.senderName)’s profile"
-                    ).padding(.top, m.sp2)
+                    ).rowPart().padding(.top, m.sp2)
                 }
                 VStack(alignment: .leading, spacing: m.sp2) {
                     if !grouped {
@@ -2030,6 +2030,7 @@ struct TimelineUnderBars<Timeline: View, Header: View, Footer: View>: View {
             ZStack(alignment: .bottom) { footer }
                 .onPreferenceChange(ComposerAccessoryHeightKey.self) { accessoryHeight = $0 }
         }
+        .coordinateSpace(.named(WallpaperBackground.pane))
     }
 
     private func measured(_ new: EdgeInsets) {
