@@ -20,6 +20,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -50,8 +51,6 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
     val accentTint = roles.getValue("accentTint")
     val accentFill = roles.getValue("accentFill")
     val onAccent = roles.getValue("onAccent")
-    /** Initials and icons on the shared avatar and file colors, whatever the accent. */
-    val onAvatar = roles.getValue("onAvatar")
     val destructive = roles.getValue("destructive")
     val destructiveFill = roles.getValue("destructiveFill")
     val warning = roles.getValue("warning")
@@ -133,6 +132,17 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
 
     /** A person's color, from the shared avatar colors; in dark it is lightened so their name reads on a dark bubble. */
     fun person(colorIndex: Int): Color = DesignTokens.avatarColors[colorIndex].let { if (dark) lerp(it, Color.White, PersonLift) else it }
+
+    /** What a person's or workspace's initials stand on: a light tint of their color, or a deep one in dark. */
+    fun avatarFill(colorIndex: Int): Color = tint(colorIndex, if (dark) 0.42f else 0.22f, if (dark) 0.36f else 0.92f)
+
+    /** Initials, in the same hue as the [avatarFill] under them. */
+    fun avatarInk(colorIndex: Int): Color = tint(colorIndex, if (dark) 0.28f else 0.65f, if (dark) 0.92f else 0.42f)
+
+    private fun tint(colorIndex: Int, saturation: Float, value: Float): Color {
+        val hsv = FloatArray(3).also { android.graphics.Color.colorToHSV(DesignTokens.avatarColors[colorIndex].toArgb(), it) }
+        return Color.hsv(hsv[0], saturation, value)
+    }
 
     /** Soft tinted container behind a file-type icon; on your own bubble uses the translucent bubble rule for contrast. */
     fun fileTileFill(color: Color): Color = if (underlineLinks) accentTint else color.copy(alpha = FileTileTintAlpha)
@@ -232,7 +242,7 @@ private fun wallpaperRoles(dark: Boolean, scheme: ColorScheme): Map<String, Colo
         "reaction" to scheme.surfaceContainerHighest,
         "onDateChip" to if (dark) scheme.onSurface else scheme.onSurfaceVariant,
         "glass" to (if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainerLowest).copy(alpha = if (dark) 0.58f else 0.66f),
-        "glassHeader" to (if (dark) scheme.surface else scheme.surfaceContainerLowest).copy(alpha = if (dark) 0.66f else 0.76f),
+        "glassHeader" to (if (dark) scheme.surface else scheme.surfaceContainerLowest).copy(alpha = 0.92f),
         "glassEdge" to scheme.onSurface.copy(alpha = if (dark) 0.07f else 0.09f),
     )
 }
@@ -263,7 +273,6 @@ private fun applyHighContrast(base: Map<String, Color>, dark: Boolean): Map<Stri
             "borderStrong" to lerp(base.getValue("borderStrong"), Color.White, 0.52f),
             "glassEdge" to Color.White.copy(alpha = 0.3f),
             "glass" to base.getValue("glass").copy(alpha = maxOf(base.getValue("glass").alpha, 0.8f)),
-            "glassHeader" to base.getValue("glassHeader").copy(alpha = maxOf(base.getValue("glassHeader").alpha, 0.86f)),
             "wallpaper" to lerp(base.getValue("wallpaper"), Color.Black, 0.75f),
             "bubbleIn" to lerp(base.getValue("bubbleIn"), Color.Black, 0.1f),
             "reaction" to lerp(base.getValue("reaction"), Color.White, 0.06f),
@@ -294,7 +303,6 @@ private fun applyHighContrast(base: Map<String, Color>, dark: Boolean): Map<Stri
             "borderStrong" to lerp(base.getValue("borderStrong"), Color.Black, 0.52f),
             "glassEdge" to Color.Black.copy(alpha = 0.28f),
             "glass" to base.getValue("glass").copy(alpha = maxOf(base.getValue("glass").alpha, 0.86f)),
-            "glassHeader" to base.getValue("glassHeader").copy(alpha = maxOf(base.getValue("glassHeader").alpha, 0.9f)),
             "wallpaper" to lerp(base.getValue("wallpaper"), Color.Black, 0.07f),
             "bubbleIn" to Color.White,
             "reaction" to lerp(base.getValue("reaction"), Color.Black, 0.05f),

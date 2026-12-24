@@ -509,17 +509,6 @@ class LiveHomeScreenTest {
         assertEquals(expected!!.color, style.color)
     }
 
-    @Test fun anAvatarWithoutAPictureShadesItsColorDownward() {
-        compose.setContent { SlatrixTheme { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.testTag("avatar")) { ai.nuanu.slatrix.ui.account.LiveAvatar("", 0, UiMetrics.RowAvatar) } } }
-        val avatar = compose.onNodeWithTag("avatar").fetchSemanticsNode().boundsInWindow
-        compose.runOnIdle {
-            val window = compose.activity.window.decorView
-            val image = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888).also { window.draw(Canvas(it)) }
-            fun lightness(y: Float) = Color(image.getPixel(avatar.center.x.toInt(), y.toInt())).let { it.red + it.green + it.blue }
-            assertTrue(lightness(avatar.top + avatar.height / 8) > lightness(avatar.bottom - avatar.height / 8))
-        }
-    }
-
     @Test fun directMessageNamesLineUpWhateverTheirInitials() {
         val rooms = listOf(direct("!wm:example.org", "Wanda Moss"), direct("!n:example.org", "Nina"))
         compose.setContent { SlatrixTheme { LiveHomeScreen("@alex:example.org", RoomListState(rooms, loading = false, spacesKnown = true), {}, {}, {}) } }

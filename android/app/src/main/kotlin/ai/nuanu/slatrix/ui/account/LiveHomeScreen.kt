@@ -17,7 +17,6 @@ import ai.nuanu.slatrix.core.WorkspaceRail
 import ai.nuanu.slatrix.ui.designsystem.FadingImage
 import ai.nuanu.slatrix.ui.designsystem.ListHeading
 import ai.nuanu.slatrix.ui.designsystem.AvatarStyle
-import ai.nuanu.slatrix.ui.designsystem.DesignTokens
 import ai.nuanu.slatrix.ui.designsystem.SlackIcons
 import ai.nuanu.slatrix.ui.designsystem.BottomSheet
 import ai.nuanu.slatrix.ui.designsystem.MenuItem
@@ -59,6 +58,7 @@ import ai.nuanu.slatrix.ui.designsystem.isMotionReduced
 import ai.nuanu.slatrix.ui.designsystem.isSystemMotionReduced
 import ai.nuanu.slatrix.ui.designsystem.pageEdgeShadow
 import ai.nuanu.slatrix.ui.designsystem.pageScrim
+import ai.nuanu.slatrix.ui.designsystem.time
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -75,7 +75,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -594,11 +593,11 @@ private fun WorkspaceSwitcher(state: RoomListState, selectedSpaceId: String?, on
 @Composable
 private fun WorkspaceIcon(space: SpaceSummary?, size: Dp, loading: Boolean = false) {
     val colors = SlatrixTheme.colors
-    val fill = if (space != null) AvatarStyle.fill(DesignTokens.avatarColors[space.colorIndex]) else SolidColor(colors.accentTint)
+    val fill = if (space != null) colors.avatarFill(space.colorIndex) else colors.accentTint
     Box(Modifier.size(size).clip(MaterialTheme.shapes.medium).background(fill), contentAlignment = Alignment.Center) {
         if (space == null && !loading) Icon(SlackIcons.Tray, null, Modifier.size(UiMetrics.Icon), tint = colors.accent)
         else if (space != null) Text(space.initials, Modifier.padding(horizontal = UiMetrics.GapTiny), style = AvatarStyle.label,
-            color = colors.onAvatar, maxLines = 1, softWrap = false, autoSize = AvatarStyle.fit)
+            color = colors.avatarInk(space.colorIndex), maxLines = 1, softWrap = false, autoSize = AvatarStyle.fit)
         Picture(space?.avatarUrl, size)
     }
 }
@@ -769,7 +768,7 @@ private fun ConversationRow(room: RoomSummary, onRoom: (String) -> Unit, onActio
                 Text(room.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
                     fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 room.latest?.let {
-                    Text(latestTime(it.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
+                    Text(latestTime(it.timestamp), style = MaterialTheme.typography.time, color = colors.textSecondary, maxLines = 1)
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall)) {
@@ -888,9 +887,9 @@ internal fun LiveAvatar(name: String, size: Dp = UiMetrics.Avatar, url: String? 
 internal fun LiveAvatar(initials: String, colorIndex: Int, size: Dp = UiMetrics.Avatar, url: String? = null, presence: Presence? = null) {
     Box(Modifier.size(size)) {
         // People are round, as in every messenger; workspaces and channels are rounded squares.
-        Box(Modifier.matchParentSize().clip(CircleShape).background(AvatarStyle.fill(DesignTokens.avatarColors[colorIndex])), contentAlignment = Alignment.Center) {
+        Box(Modifier.matchParentSize().clip(CircleShape).background(SlatrixTheme.colors.avatarFill(colorIndex)), contentAlignment = Alignment.Center) {
             // Two letters shrink to fit, so every avatar in a list has the same width.
-            Text(initials, Modifier.padding(horizontal = UiMetrics.GapTiny), style = AvatarStyle.label, color = SlatrixTheme.colors.onAvatar,
+            Text(initials, Modifier.padding(horizontal = UiMetrics.GapTiny), style = AvatarStyle.label, color = SlatrixTheme.colors.avatarInk(colorIndex),
                 maxLines = 1, softWrap = false, autoSize = AvatarStyle.fit)
             Picture(url, size)
         }
