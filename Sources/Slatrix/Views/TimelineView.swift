@@ -990,7 +990,7 @@ struct MessageRow: View {
                             Button {
                                 actions.openProfile?()
                             } label: {
-                                Text(message.senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
+                                Text(message.senderName).font(m.font(.reading, .semibold))
                                     .foregroundStyle(colors.textPrimary).lineLimit(1)
                             }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor()
                                 .help("View \(message.senderName)’s profile").accessibilityLabel(message.senderName)
@@ -1025,7 +1025,7 @@ struct MessageRow: View {
             Button {
                 actions.openProfile?()
             } label: {
-                Text(message.senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
+                Text(message.senderName).font(m.font(.reading, .semibold))
                     .foregroundStyle(colors.textPrimary).lineLimit(1).truncationMode(.tail)
             }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor().help("View profile").rowPart()
             if message.isRedacted || message.kind == "m.room.encrypted" || message.isEdited {

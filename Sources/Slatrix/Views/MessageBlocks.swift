@@ -17,15 +17,23 @@ enum MessageBlocks {
     static func quoteIndent(_ fontSize: CGFloat) -> CGFloat { fontSize }
     static func barWidth(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.145 }
     static func codePadding(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.5 }
-    /// Line spacing for reading text (~21 pt lines at the 14 pt reading size), shared by timeline and composer.
-    static func readingLineSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.27 }
-    /// Space after a list item, a heading, or the last line before one or before a quote's edge.
-    static func blockSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.32 }
+    /// Line spacing for reading text, shared by timeline and composer: lines of one and a half times the font, on whole
+    /// points, so they sit evenly on the pixel grid.
+    static func readingLineSpacing(_ fontSize: CGFloat) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: fontSize)
+        return (fontSize * 1.5).rounded() - (font.ascender - font.descender + font.leading).rounded(.up)
+    }
+    /// Space after a heading, less than before it, so it belongs to what it heads.
+    static func headingSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.2 }
+    /// Space around a list and at a quote's edge.
+    static func blockSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.43 }
+    /// Space between a list's items, less than around the list, so it holds together.
+    static func itemSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.14 }
     /// Space after a line break (`\n`) in prose: enough to tell the next line from a wrapped one at a glance.
     static func lineBreakSpacing(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.2 }
     /// Height of the blank line between two paragraphs of prose, which with the line break before it leaves less room
     /// than there is between two messages.
-    static func blankLine(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.25 }
+    static func blankLine(_ fontSize: CGFloat) -> CGFloat { fontSize * 0.37 }
 
     /// h1 and h2 on the macOS title sizes, and h3 to h6 a step above the reading size, scaled from `fontSize`, the
     /// reading size at the current zoom.
@@ -42,6 +50,10 @@ enum MessageBlocks {
             marker.addAttribute(
                 .font, value: NSFont.systemFont(ofSize: font.pointSize, weight: .heavy),
                 range: NSRange(location: 0, length: 1))
+        }
+        if let font = attributes[.font] as? NSFont, text.hasSuffix(" ") {
+            marker.addAttribute(
+                .kern, value: font.pointSize * 0.15, range: NSRange(location: marker.length - 1, length: 1))
         }
         return marker
     }
@@ -65,8 +77,13 @@ enum MessageBlocks {
         style.firstLineHeadIndent = indent - min(marker, listIndent(fontSize))
         style.headIndent = max(indent, style.firstLineHeadIndent + marker)
         if code { style.tailIndent = -codePadding(fontSize) }
-        if heading { style.paragraphSpacingBefore = fontSize * Metrics().sp8 / TextRole.reading.points }
+        if heading { style.paragraphSpacingBefore = fontSize * Metrics().sp12 / TextRole.reading.points }
         return style
+    }
+
+    /// Only a heading's text is larger than the reading size.
+    private static func isHeading(_ text: NSAttributedString, at index: Int, fontSize: CGFloat) -> Bool {
+        ((text.attribute(.font, at: index, effectiveRange: nil) as? NSFont)?.pointSize ?? 0) > fontSize
     }
 
     /// Whether the line starting at `index` is prose, in a quote or not, rather than a list item, heading or code.
@@ -92,8 +109,18 @@ enum MessageBlocks {
             else { return }
             let next = NSMaxRange(line)
             let quoted = { text.attribute(.quoteBar, at: $0, effectiveRange: nil) != nil }
+            let isItem = { (index: Int) -> Bool in
+                let attributes = text.attributes(at: index, effectiveRange: nil)
+                let indent = (attributes[.paragraphStyle] as? NSParagraphStyle)?.headIndent ?? 0
+                return attributes[.codeBlock] == nil
+                    && indent > (attributes[.quoteBar] == nil ? 0 : quoteIndent(fontSize))
+            }
             let spacing =
-                if !isProse(text, at: line.location, fontSize: fontSize)
+                if isItem(line.location), next < text.length, isItem(next) {
+                    itemSpacing(fontSize)
+                } else if isHeading(text, at: line.location, fontSize: fontSize) {
+                    headingSpacing(fontSize)
+                } else if !isProse(text, at: line.location, fontSize: fontSize)
                     || next < text.length && !isProse(text, at: next, fontSize: fontSize)
                 {
                     blockSpacing(fontSize)

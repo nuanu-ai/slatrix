@@ -83,7 +83,7 @@ struct ChannelHeader: View {
                                 Image(systemName: room.channelSymbol).font(m.font(.body, .medium))
                                     .foregroundStyle(colors.textSecondary)
                             }
-                            Text(room.name).font(m.font(.title3, .semibold)).tracking(-0.2)
+                            Text(room.name).font(m.font(.title3, .semibold))
                                 .foregroundStyle(colors.textPrimary)
                             Image(systemName: "chevron.down").font(m.font(.subheadline, .semibold))
                                 .foregroundStyle(colors.textSecondary)

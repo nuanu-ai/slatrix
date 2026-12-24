@@ -105,7 +105,7 @@ struct NativeMessageBody: View {
                 Button {
                     onOpenSender?()
                 } label: {
-                    Text(senderName).font(m.font(.reading, .semibold)).tracking(-0.2)
+                    Text(senderName).font(m.font(.reading, .semibold))
                         .foregroundStyle(colors.textPrimary).lineLimit(1).truncationMode(.tail)
                 }.buttonStyle(.row).disabled(onOpenSender == nil).linkCursor().help("View profile").rowPart()
             }

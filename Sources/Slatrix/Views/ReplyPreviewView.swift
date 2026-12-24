@@ -69,7 +69,7 @@ struct ReplyPreviewView: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
                 .loadingInterval(.replyLoading, while: preview.state == .pending)
-        }.padding(.vertical, m.sp4).padding(.horizontal, m.sp4)
+        }.frame(maxWidth: m.measure).padding(.vertical, m.sp4).padding(.horizontal, m.sp4)
             .background(
                 hovering && interactive ? appearance.colors.hover : .clear,
                 in: RoundedRectangle(cornerRadius: m.radiusSmall)

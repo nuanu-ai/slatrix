@@ -78,6 +78,9 @@ struct Metrics: Equatable {
         max(0, lineHeight(role) - naturalLine(role))
     }
 
+    /// The longest line a message is set in, about 90 characters: past that the eye loses the next line's start.
+    var measure: CGFloat { 640 * zoom }
+
     // 4-pt spacing scale (2 is the hairline half-step).
     var sp2: CGFloat { 2 * zoom }
     var sp4: CGFloat { 4 * zoom }

@@ -36,8 +36,50 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     {
         guard let storage = textStorage, charIndex > 0, charIndex < storage.length else { return true }
         var mention = NSRange()
-        return storage.attribute(.mentionPill, at: charIndex, effectiveRange: &mention) == nil
-            || mention.location == charIndex
+        if storage.attribute(.mentionPill, at: charIndex, effectiveRange: &mention) != nil,
+            mention.location != charIndex
+        {
+            return false
+        }
+        guard let tied = Self.tied(storage.string as NSString, around: charIndex),
+            let container = textContainers.first,
+            let style = storage.attribute(.paragraphStyle, at: charIndex, effectiveRange: nil) as? NSParagraphStyle
+        else { return true }
+        // Words that can't share a line would be torn in the middle instead.
+        return storage.attributedSubstring(from: tied).size().width > container.size.width - style.headIndent
+    }
+
+    /// The words that stay on one line with the one starting at `index`; nil when a line may start there.
+    private static func tied(_ text: NSString, around index: Int) -> NSRange? {
+        guard joins(text, before: index) else { return nil }
+        var (start, end) = (index, index)
+        while end < text.length, ![0x20, 0x0A].contains(text.character(at: end)) {
+            end += 1
+            // Longer than any word: a link or a hash, which breaks where it can.
+            if end - index > 60 { return nil }
+        }
+        repeat {
+            start -= 1
+            while start > 0, ![0x20, 0x0A].contains(text.character(at: start - 1)) { start -= 1 }
+            if end - start > 120 { return nil }
+        } while joins(text, before: start)
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// Whether the space before `index` ties its words together, as Russian is set: a preposition or conjunction of one
+    /// or two letters stays with the next word, and a dash with the one before it. In any language a short last word
+    /// brings the one before it along, so it's never alone on the last line.
+    static func joins(_ text: NSString, before index: Int) -> Bool {
+        guard index >= 2, text.character(at: index - 1) == 0x20 else { return false }
+        if [0x2013, 0x2014].contains(text.character(at: index)) { return true }
+        var end = index
+        while end < text.length, end - index <= 8, ![0x20, 0x0A].contains(text.character(at: end)) { end += 1 }
+        if end - index <= 8, end == text.length || text.character(at: end) == 0x0A { return true }
+        var start = index - 1
+        while start > 0, index - 1 - start < 3, (0x0400...0x04FF).contains(text.character(at: start - 1)) { start -= 1 }
+        guard (1...2).contains(index - 1 - start) else { return false }
+        guard start == 0 || [0x20, 0x0A, 0x28, 0xAB].contains(text.character(at: start - 1)) else { return false }
+        return !["же", "ли", "бы"].contains(text.substring(with: NSRange(location: start, length: index - 1 - start)))
     }
 
     struct Pill {
@@ -211,6 +253,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
     var menuCommands: () -> [MessageMenuCommand]
     var onOpenURL: (URL) -> Void
     @Environment(\.lineLimit) private var lineLimit
+    @Environment(\.metrics) private var metrics
 
     /// `make` puts a text view on the container it gets.
     static func textView<View: MessageTextView>(_ make: (NSTextContainer) -> View) -> View {
@@ -270,6 +313,11 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         context.coordinator.onOpenURL = onOpenURL
         context.coordinator.onOpenSender = onOpenSender
         view.menuCommands = menuCommands
+        if view.measure != metrics.measure {
+            view.measure = metrics.measure
+            context.coordinator.sizes = [:]
+            context.coordinator.singleLine = nil
+        }
         view.isCovered = context.environment.isCovered
         if limitChanged {
             view.textContainer?.maximumNumberOfLines = maxLines
@@ -344,7 +392,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageTextView, context: Context) -> CGSize? {
         let isProbe = proposal.width == nil
         let width = max(1, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? Self.fallbackWidth)
-        let layoutWidth = floor(width)
+        let layoutWidth = floor(min(width, nsView.measure))
         let line = CGFloat(ceil(fontSize + 3))
         // Stacks probe with a zero width; laying text out a glyph per line would be the costliest layout of all.
         guard layoutWidth >= fontSize * 2 else { return CGSize(width: width, height: line) }
@@ -362,7 +410,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             return CGSize(width: width, height: fontSize + 4)
         }
         let previousWidth = container.containerSize.width
-        let liveWidth = floor(nsView.bounds.width)
+        let liveWidth = floor(min(nsView.bounds.width, nsView.measure))
         let restoreLive = isProbe && liveWidth > 0 && previousWidth == liveWidth && liveWidth != layoutWidth
         if previousWidth != layoutWidth {
             nsView.isMeasuring = true
@@ -458,7 +506,6 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             }
             var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor]
             if run.block.heading > 0 {
-                attributes[.kern] = -base * 0.02
                 if let headingColor { attributes[.foregroundColor] = headingColor }
             }
             if run.block.quote > 0, let quoteColor {
@@ -595,6 +642,10 @@ class MessageTextView: NSTextView {
 
     /// True while `sizeThatFits` temporarily adjusts the text container width, preventing re-entrant frame syncs.
     var isMeasuring = false
+    /// The longest its lines get, however wide the view.
+    var measure = CGFloat.greatestFiniteMagnitude {
+        didSet { if measure != oldValue { needsLayout = true } }
+    }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
@@ -608,7 +659,7 @@ class MessageTextView: NSTextView {
 
     private func syncContainerWidth() {
         guard !isMeasuring, let container = textContainer, !container.widthTracksTextView else { return }
-        let target = floor(bounds.width)
+        let target = floor(min(bounds.width, measure))
         guard target > 0, container.containerSize.width != target else { return }
         container.containerSize = NSSize(width: target, height: CGFloat.greatestFiniteMagnitude)
     }

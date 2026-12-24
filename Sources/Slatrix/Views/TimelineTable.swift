@@ -740,7 +740,7 @@ struct TimelineTable: NSViewRepresentable {
         case .message(let row):
             let line = m.lineHeight(.reading)
             let textWidth = textWidth(rowWidth: rowWidth, m, compact: compact, isThread: isThread)
-            let perLine = max(20, textWidth / (m.size(.reading) * 0.5))
+            let perLine = max(20, min(textWidth, m.measure) / (m.size(.reading) * 0.5))
             // Characters counted as UTF-8 lead bytes: a whole room is estimated at once, and grapheme breaking costs
             // more than this guess is worth. In compact mode the sender name flows inline on the first line.
             var lines: CGFloat = 0
