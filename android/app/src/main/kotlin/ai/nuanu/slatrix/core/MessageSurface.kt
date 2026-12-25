@@ -4,13 +4,11 @@ package ai.nuanu.slatrix.core
 enum class MessageSurface(val sheet: Boolean = false, val warm: Boolean = false) {
     Bubble, WarmBubble(warm = true), ReadSheet(sheet = true), NewSheet(sheet = true), WarmSheet(sheet = true, warm = true);
 
-    val read get() = if (sheet) ReadSheet else Bubble
-
     companion object {
-        /** Null while [message] has no words to go by. It keeps the shape it already has, if [sheet] gives one. */
-        fun of(message: ConversationMessage, new: Boolean, me: String?, sheet: Boolean? = null): MessageSurface? {
+        /** Null while [message] has no words to go by. */
+        fun of(message: ConversationMessage, new: Boolean, me: String?): MessageSurface? {
             if (!message.hasWords) return null
-            val long = sheet ?: (!message.own && isLong(message.runs))
+            val long = !message.own && isLong(message.runs)
             val names = new && !message.own && message.runs.any { it.mention != null && (it.mention == me || it.mention == "@room") }
             return when {
                 names -> if (long) WarmSheet else WarmBubble

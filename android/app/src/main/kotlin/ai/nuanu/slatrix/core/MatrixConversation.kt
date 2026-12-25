@@ -243,7 +243,7 @@ private fun ConversationMessage.asThreadRoot() = copy(id = ROOT_KEY, grouped = f
 
 /** It as the channel shows it, deleted, or with an edit the server refused and the channel took back. */
 private fun ConversationMessage.withEdit(channel: ConversationMessage) = copy(kind = channel.kind, body = channel.body,
-    formattedBody = channel.formattedBody, edited = channel.edited, attachment = channel.attachment)
+    formattedBody = channel.formattedBody, edited = channel.edited, attachment = channel.attachment, laid = laid ?: channel.asThreadRoot().laid)
 
 /**
  * What a conversation shows before its timeline loads: a thread's [root] at once (or [cachedRows] from an earlier
@@ -252,17 +252,15 @@ private fun ConversationMessage.withEdit(channel: ConversationMessage) = copy(ki
 internal fun opening(root: ConversationMessage?, error: String? = null, openedWith: Int? = null,
     cachedRows: List<ConversationRow> = emptyList(), ownUserId: String? = null, listedRoot: Boolean = false): ConversationState {
     val threadRootRow = root?.asThreadRoot()
-    // What was new on the last visit is read by now.
-    val lastRows = cachedRows.map { if (it is ConversationMessage) it.copy(laid = it.laid?.read) else it }
     val rows = when {
-        lastRows.isEmpty() -> listOfNotNull(threadRootRow)
-        threadRootRow == null -> lastRows
+        cachedRows.isEmpty() -> listOfNotNull(threadRootRow)
+        threadRootRow == null -> cachedRows
         else -> {
-            val first = lastRows.firstOrNull() as? ConversationMessage
+            val first = cachedRows.firstOrNull() as? ConversationMessage
             if (first?.id == ROOT_KEY) {
                 val head = if (!listedRoot) first.withEdit(threadRootRow) else first
-                if (head == first) lastRows else listOf(head) + lastRows.drop(1)
-            } else listOf(threadRootRow) + lastRows
+                if (head == first) cachedRows else listOf(head) + cachedRows.drop(1)
+            } else listOf(threadRootRow) + cachedRows
         }
     }
     return ConversationState(rows = rows, ownUserId = ownUserId, loading = threadRootRow == null, error = error, failed = error != null,
@@ -306,6 +304,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     listedRoot: Boolean = false,
     /** Cached snapshot rows from a prior visit, held while the live timeline emits its first batch. */
     cachedRows: List<ConversationRow> = emptyList(),
+    /** Loaded before anyone opens it, which [revisit] then does. */
+    ahead: Boolean = false,
     private val written: WrittenThreads = WrittenThreads(),
     private val outbox: Outbox? = null,
     /** What the account's session sends, which goes on when only its screen closes. */
@@ -369,15 +369,22 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
      * What the messages of one visit lie on, by event, so that nothing the reader watches changes it: reading, an edit or
      * what comes next. Only the update loop fills it, mapping included.
      */
-    private class Visit(val since: Long) {
+    private class Visit(val since: Long, shown: List<ConversationRow> = emptyList()) {
         val laid = HashMap<String, MessageSurface>()
         /** Those laid as read before the visit knew where the unread ones start. Each may turn new once it does. */
         val unplaced = HashSet<String>()
         /** The first message that was unread when the visit first knew of one, and its time. */
         var unread: Pair<String, Long>? = null
+
+        init {
+            for (row in shown) if (row is ConversationMessage && row.eventId != null && row.laid != null) {
+                laid[row.eventId] = row.laid
+                if (row.laid == MessageSurface.ReadSheet) unplaced += row.eventId
+            }
+        }
     }
     /** Null while no one shows the conversation, when each batch lays the messages anew. */
-    @Volatile private var visit: Visit? = Visit(System.currentTimeMillis())
+    @Volatile private var visit: Visit? = if (ahead) null else Visit(System.currentTimeMillis(), cachedRows)
     @Volatile private var leaving: Job? = null
     /** Marked unread on this visit, so reading stops; guarded by [readLock]. */
     private var heldUnread = false
@@ -1381,9 +1388,10 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     fun revisit(root: ConversationMessage? = null, openedWith: Int? = null, listedRoot: Boolean = false) {
         target = null
         if (anchor != null) forgetLine()
-        // Back before it was gone, the visit goes on.
-        val stayed = leaving?.isActive == true
-        leaving?.cancel()
+        val left = leaving
+        val next = Visit(System.currentTimeMillis())
+        // Back before it was gone, the visit goes on. On the thread that ends the visit, so they can't cross.
+        operations.launch { if (left?.isActive == true) left.cancel() else layAgain(next) }
         val needsReset = !visitCleared
         visitCleared = false
         val nextRoot = root?.asThreadRoot()
@@ -1408,7 +1416,6 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             } else state.rows
             state.copy(rows = updatedRows, highlight = null, startsAtUnread = false, landed = false, seekingTarget = false).counted()
         }
-        if (!stayed) layAgain(Visit(System.currentTimeMillis()))
         if (needsReset) operations.launch { readLock.withLock { heldUnread = false; lastRead = null } }
         if (threadRoot == null && view == ConversationView.Timeline) updates.trySend(Update.RefreshThreadUnread)
         operations.launch {
@@ -1857,7 +1864,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             // Stored back, so an unchanged row stays the same object in the next batch.
             val current = if (row.grouped == grouped && row.seen == seen && row.thread == ownThread &&
                 row.listedThread == listed && row.replyTo == quote && row.laid == laid) row
-                else row.copy(laid = laid, grouped = grouped, seen = seen, thread = ownThread, listedThread = listed, replyTo = quote).also { items[index] = it }
+                else row.copy(laid = laid, grouped = grouped, seen = seen, thread = ownThread, listedThread = listed, replyTo = quote).also { items[index] = it; it.runs }
             rows.add(current)
             previous = current
         }
@@ -1870,8 +1877,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         val laid = visit.laid[id]
         if (laid != null && (visit.unread == null || !visit.unplaced.remove(id))) return laid
         val new = after || row.timestamp > visit.since
-        // Its paint changes, never its shape.
-        val next = MessageSurface.of(row, new, ownUserId, laid?.sheet) ?: return laid
+        // Once shown, a sheet may brighten; turning warm or into a sheet would break its lines anew.
+        val next = if (laid == null) MessageSurface.of(row, new, ownUserId) ?: return null else if (new && laid.sheet) MessageSurface.NewSheet else laid
         if (!new && visit.unread == null) visit.unplaced += id
         visit.laid[id] = next
         return next

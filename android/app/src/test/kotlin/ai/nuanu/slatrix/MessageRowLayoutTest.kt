@@ -240,7 +240,7 @@ class MessageRowLayoutTest {
         val sheet = message(case).surface.sheet
         val foot = (if (sheet) 10 else 6) * dp
         val side = (if (sheet) 12 else 10) * dp
-        if (sheet && (seen.bubble.width - (minOf(case.width - 16, 600) * dp) > 1 || (if (case.rtl) seen.row.bounds.right - seen.bubble.right else seen.bubble.left - seen.row.bounds.left) != 8 * dp))
+        if (sheet && (abs(seen.bubble.width - minOf(case.width - 16, 600) * dp) > 1 || (if (case.rtl) seen.row.bounds.right - seen.bubble.right else seen.bubble.left - seen.row.bounds.left) != 8 * dp))
             add("the sheet ${seen.bubble} doesn't run from side to side")
         fun end(outer: Rect, inner: Rect) = if (case.rtl) inner.left - outer.left else outer.right - inner.right
         fun Rect.holds(other: Rect) = other.left >= left - 1 && other.right <= right + 1 && other.top >= top - 1 && other.bottom <= bottom + 1

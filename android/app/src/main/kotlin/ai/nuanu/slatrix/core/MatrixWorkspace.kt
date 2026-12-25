@@ -269,7 +269,7 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                     runCatching { room.close() }
                     continue
                 }
-                val timeline = MatrixConversation(session, room, written = written, outbox = outbox, sends = sends, work = work, trip = trip)
+                val timeline = MatrixConversation(session, room, ahead = true, written = written, outbox = outbox, sends = sends, work = work, trip = trip)
                 val entry = roomId to (timeline to room)
                 warming = entry
                 var promoted = false
