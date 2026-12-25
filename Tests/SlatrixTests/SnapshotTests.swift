@@ -659,6 +659,22 @@ struct Snapshots {
         }
     }
 
+    /// The sizes of a window on a laptop and on a 32-inch display.
+    @Test(
+        "Channels full of agents' reports",
+        arguments: [NSSize(width: 1_400, height: 860), NSSize(width: 2_560, height: 1_400)],
+        Theme.allCases)
+    func reports(size: NSSize, theme: Theme) async throws {
+        _ = NSApplication.shared
+        for (name, messages) in [("reviews", AgentReports.reviews), ("discussion", AgentReports.discussion)] {
+            let matrix = MatrixService.scratch()
+            matrix.enterPreview()
+            matrix.messages = messages(try #require(matrix.selectedRoomID))
+            try await render(
+                RootView(scratch: matrix), theme: theme, name: "\(name)-\(Int(size.width))", size: size)
+        }
+    }
+
     @Test("Later's In progress tab, with a reminder to come and one overdue", arguments: Theme.allCases)
     func later(theme: Theme) async throws {
         _ = NSApplication.shared

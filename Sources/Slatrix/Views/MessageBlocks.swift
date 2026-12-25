@@ -49,9 +49,10 @@ enum MessageBlocks {
                 .font, value: NSFont.systemFont(ofSize: font.pointSize, weight: .heavy),
                 range: NSRange(location: 0, length: 1))
         }
-        if let font = attributes[.font] as? NSFont, text.hasSuffix(" ") {
+        // Not on the space, whose kerning belongs to the pills beside it.
+        if let font = attributes[.font] as? NSFont, text.hasSuffix(" "), marker.length > 1 {
             marker.addAttribute(
-                .kern, value: font.pointSize * 0.15, range: NSRange(location: marker.length - 1, length: 1))
+                .kern, value: font.pointSize * 0.15, range: NSRange(location: marker.length - 2, length: 1))
         }
         return marker
     }

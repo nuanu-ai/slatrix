@@ -90,8 +90,6 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         var rect: NSRect
         var radius: CGFloat
         var fill: NSColor
-        /// The edge of a code span; a mention is its fill alone.
-        var border: NSColor?
     }
 
     /// How far a fill reaches past its letters into adjacent whitespace, scaled with the font so pills track zoom.
@@ -149,9 +147,6 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 else { return }
                 // 5 pt radius at the 14 pt reading size, scaled with the font. As tall as the letters' font, so no line's edge cuts it.
                 let radius = font.pointSize * 5 / TextRole.reading.points
-                let foreground =
-                    storage.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor
-                let border = key == .mentionPill ? nil : (foreground ?? fill).withAlphaComponent(0.11)
                 let text = storage.string as NSString
                 var glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
                 // One fill per line the pill spans, around its letters there as a selection encloses them, in either
@@ -203,7 +198,7 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                     let rect = NSRect(
                         x: minX, y: baseline - font.ascender, width: maxX - minX,
                         height: font.ascender - font.descender)
-                    pills.append(Pill(rect: rect, radius: radius, fill: fill, border: border))
+                    pills.append(Pill(rect: rect, radius: radius, fill: fill))
                 }
             }
         }
@@ -217,13 +212,6 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             let path = NSBezierPath(roundedRect: rect, xRadius: pill.radius, yRadius: pill.radius)
             pill.fill.setFill()
             path.fill()
-            guard let border = pill.border else { continue }
-            let edge = NSBezierPath(
-                roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, pill.radius - 0.5),
-                yRadius: max(0, pill.radius - 0.5))
-            border.setStroke()
-            edge.lineWidth = 1
-            edge.stroke()
         }
         // After the pills, so a selection highlight covers them.
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
@@ -517,7 +505,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
                 attributes[.codeBlock] = textColor.withAlphaComponent(0.04)
             } else if run.style.contains(.code) {
                 hasPill = true
-                attributes[.codeSpan] = textColor.withAlphaComponent(0.055)
+                attributes[.codeSpan] = textColor.withAlphaComponent(0.09)
             }
             if run.block.quote > 0 { attributes[.quoteBar] = textColor.withAlphaComponent(0.18) }
             if let link = run.link.flatMap({ MessageBodyRenderer.safeLink($0.absoluteString) }) {

@@ -778,8 +778,9 @@ struct TimelineTable: NSViewRepresentable {
         switch entry.kind {
         case .spacer, .end, .loading: return m.sp40
         case .welcome: return m(220)
-        case .day, .replies: return m(36)
-        case .unread: return m(40)
+        case .day: return m(TimelineDayDivider.gap + 18)
+        case .replies: return m(28)
+        case .unread: return m(26)
         case .system: return compact ? m(22) : m(28)
         case .message(let row):
             let line = m.lineHeight(.reading)
@@ -2191,6 +2192,9 @@ struct TimelineTable: NSViewRepresentable {
         guard toolbar.isHidden else { return }
         toolbar.layer?.removeAnimation(forKey: Self.leaveKey)
         toolbar.isHidden = false
+        if let row = hoveredID.flatMap({ index[$0] }) {
+            table.view(atColumn: 0, row: row, makeIfNecessary: false)?.layoutSubtreeIfNeeded()
+        }
         placeToolbar()
         let duration = Motion.overlayDuration
         guard !toolbar.isHidden, duration > 0 else { return }
@@ -2204,13 +2208,16 @@ struct TimelineTable: NSViewRepresentable {
 
     /// Keeps the showing toolbar in the hovered row's band beside its first line, or hung on the row's top edge where
     /// that line has no room for it or is out of view.
+    ///
+    /// Goes by the row as last laid out, and never lays it out itself: this also runs inside SwiftUI's own layout, as
+    /// when a zoom resizes the header and composer, and SwiftUI aborts the app over a layout within a layout. A row that
+    /// changes places the buttons again once it is laid out.
     private func placeToolbar() {
         guard !toolbar.isHidden else { return }
         guard let id = hoveredID, let row = index[id], case .message(let entry) = rows[row].kind,
             !entry.message.isRedacted, let context = configuration?.context,
             let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? TimelineCell
         else { return hideToolbar() }
-        cell.layoutSubtreeIfNeeded()
         let m = context.metrics
         let reach = m(ToolbarCorridor.reach)
         let target = pointed(in: entry)
@@ -2952,7 +2959,7 @@ private struct TimelineWelcomeRow: View {
 struct TimelineDayDivider: View {
     enum Part { case place, pill }
     /// The space over the pill in its row.
-    static let gap: CGFloat = 18
+    static let gap: CGFloat = 12
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
     let label: String
@@ -2970,7 +2977,6 @@ struct TimelineDayDivider: View {
             .rowPart()
             .opacity(part == .place ? 0 : 1)
             .frame(maxWidth: .infinity)
-            // 18 above the 18 pt capsule: 36 pt in all.
             .frame(height: m(18)).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m(Self.gap))
             // The divider says its day wherever its pill is drawn.
             .accessibilityElement(children: .ignore).accessibilityLabel(label)
@@ -3044,7 +3050,7 @@ private struct TimelineUnreadDivider: View {
             Text("New").font(m.font(.subheadline, .semibold)).foregroundStyle(colors.accent).rowPart()
         }
         // As tall as the day's pill, which floats over its middle when a conversation opens here.
-        .frame(height: m(18)).padding(.horizontal, m.sp20).padding(.vertical, m.sp8)
+        .frame(height: m(18)).padding(.horizontal, m.sp20).padding(.top, m.sp8)
         .accessibilityElement(children: .ignore).accessibilityLabel("New messages begin here")
     }
 }

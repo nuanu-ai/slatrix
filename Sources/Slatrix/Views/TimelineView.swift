@@ -900,11 +900,11 @@ struct MessageRow: View {
     /// one message, and more again above a new sender.
     static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
         if compact { return m(7) }
-        return grouped && !followsAttachment ? m.sp8 : m.sp20
+        return m(grouped && !followsAttachment ? 6 : 14)
     }
     /// The same under every row: grouping can change as history arrives, and the text keeps its distance from the
     /// next row.
-    static func bottomInset(_ m: Metrics, compact: Bool) -> CGFloat { m(compact ? 7 : 8) }
+    static func bottomInset(_ m: Metrics, compact: Bool) -> CGFloat { m(compact ? 7 : 6) }
     /// The gap above a row that its hover and jump bands leave out, so they sit evenly around what they mark.
     static func gapAbove(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
         topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
@@ -1432,9 +1432,6 @@ struct ThreadRepliesBar: View {
             FitWidthLayout(max: m(Self.maxWidth)) {
                 HStack(spacing: m.sp8) {
                     if let avatar { avatar }
-                    if isUnread {
-                        Circle().fill(colors.accent).frame(width: m(6), height: m(6))
-                    }
                     Text("\(count) \(replyWord)").font(m.font(.body, .semibold))
                         .foregroundStyle(colors.accent)
                         .lineLimit(1)
@@ -1458,6 +1455,8 @@ struct ThreadRepliesBar: View {
                         }
                         .opacity(hovering ? 1 : 0)
                     }
+                    // Last, so reading the thread takes the dot and moves nothing.
+                    if isUnread { Circle().fill(colors.accent).frame(width: m(6), height: m(6)) }
                 }
                 .lineLimit(1).padding(.horizontal, m.sp8)
                 .frame(minHeight: m(26), alignment: .leading)
