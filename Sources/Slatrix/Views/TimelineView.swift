@@ -866,6 +866,7 @@ struct MessageRow: View {
     var actions = MessageRowActions()
     /// Where each reaction sits while the row is hovered, for the timeline's tooltip naming who reacted.
     var reactionFrame: ((String, CGRect) -> Void)? = nil
+    @State private var lastLine = LastLine()
     @Environment(\.metrics) private var m
     @Environment(\.mentions) private var mentions
     private var colors: AppColors { appearance.colors }
@@ -1061,8 +1062,17 @@ struct MessageRow: View {
                         }.rowPart()
                     }
                     if !message.isRedacted, let replyPreview { replyPreview.id(message.id).rowPart() }
-                    messageText
-                    if !message.isRedacted { messageExtras }
+                    ReactionTrail(
+                        lastLine: endsInText ? lastLine : nil, line: m.lineHeight(.reading), spacing: m.sp4,
+                        gap: m.sp8, above: m(5)
+                    ) {
+                        VStack(alignment: .leading, spacing: m.sp2) {
+                            messageText
+                            if !message.isRedacted { media }
+                        }
+                        if showsReactions { reactions }
+                    }
+                    if !message.isRedacted { underReactions }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -1098,7 +1108,7 @@ struct MessageRow: View {
             } else if message.showsMessageBody {
                 NativeMessageBody(
                     messageID: message.id, body: message.body, formattedBody: message.formattedBody,
-                    edited: message.isEdited, menuCommands: actions.menu
+                    edited: message.isEdited, lastLine: lastLine, menuCommands: actions.menu
                 )
             }
             if message.isEdited && (!message.showsMessageBody || message.kind == "m.room.encrypted") {
@@ -1107,25 +1117,35 @@ struct MessageRow: View {
         }
     }
     @ViewBuilder private var messageExtras: some View {
+        media
+        if showsReactions { WrappingRow(spacing: m.sp4) { reactions }.padding(.top, m(3)) }
+        underReactions
+    }
+    @ViewBuilder private var media: some View {
         // A reused cell shows another message: a download or preview in flight must not carry over.
         if let photos {
             photos.rowPart().padding(.top, m(6)).id(message.id)
         } else {
             if let attachment { attachment.rowPart().padding(.top, m(6)).id(message.id) }
             if let linkCard { linkCard.rowPart().padding(.top, m(6)).id(message.id) }
-            answers
-        }
-        if pendingSend, let failure = sendFailure {
-            undelivered(failure)
         }
     }
-    @ViewBuilder private var answers: some View {
-        if !message.reactions.isEmpty { reactions.padding(.top, m(3)) }
-        if !isThread, let count = message.replyCount, count > 0 {
+    /// A grid's pictures carry their own.
+    private var showsReactions: Bool { !message.isRedacted && photos == nil && !message.reactions.isEmpty }
+    private var endsInText: Bool {
+        showsReactions && attachment == nil && linkCard == nil && message.showsMessageBody
+            && message.kind != "m.room.encrypted"
+            && NativeMessageBody.endsInText(body: message.body, formattedBody: message.formattedBody)
+    }
+    @ViewBuilder private var underReactions: some View {
+        if photos == nil, !isThread, let count = message.replyCount, count > 0 {
             ThreadRepliesBar(
                 count: count, lastReply: message.lastReply, avatar: replierAvatar, isUnread: hasUnreadReplies,
                 prepare: actions.prepareThread, action: actions.openReplies
             ).rowPart().padding(.top, m.sp4)
+        }
+        if pendingSend, let failure = sendFailure {
+            undelivered(failure)
         }
     }
     private func undelivered(_ failure: MessageSendFailure) -> some View {
@@ -1149,8 +1169,9 @@ struct MessageRow: View {
         }.font(m.font(.subheadline)).rowPart().padding(.top, m.sp2)
     }
 
-    private var reactions: some View {
-        WrappingRow(spacing: m.sp4) {
+    @ViewBuilder private var reactions: some View {
+        // A reused cell shows another message: nothing still easing may carry over to it.
+        Group {
             ForEach(message.reactions, id: \.key) { reaction in
                 Button {
                     actions.react?(reaction.key)
@@ -1188,9 +1209,7 @@ struct MessageRow: View {
             }.buttonStyle(.chip).disabled(actions.openReactions == nil).help("Add reaction").rowPart()
                 .opacity(hovered ? 1 : 0).animation(Motion.hover(hovered), value: hovered)
                 .allowsHitTesting(hovered).accessibilityHidden(!hovered)
-        }
-        // A reused cell shows another message: nothing still easing may carry over to it.
-        .id(message.id)
+        }.id(message.id)
     }
 }
 
@@ -1363,7 +1382,8 @@ private struct SendingClock: View {
     }
 }
 
-/// A reaction's pill: 24 pt, gray at rest with a hairline border; yours are tinted with an accent edge.
+/// A reaction's pill: 22 pt, or as tall as the line of text it stands in. Gray at rest; yours are tinted with an accent
+/// edge.
 private struct ReactionChip<Content: View>: View {
     let mine: Bool
     @ViewBuilder let content: Content
@@ -1374,7 +1394,7 @@ private struct ReactionChip<Content: View>: View {
         let colors = appearance.colors
         // The emoji and its count on one baseline: centered frames put the count low, as an emoji's line is taller.
         HStack(alignment: .firstTextBaseline, spacing: m.sp4) { content }.padding(.horizontal, m.sp8)
-            .frame(height: m.sp24)
+            .frame(minHeight: 0, idealHeight: m(22), maxHeight: .infinity)
             .background(mine ? colors.accentTint : colors.sunken, in: Capsule())
             .overlay {
                 Capsule().fill(colors.hover).opacity(hovering ? 1 : 0)
@@ -1430,6 +1450,59 @@ private struct RollingCount: View, Animatable {
     }
 }
 
+/// A message and its reactions, its other views: after the last word where they all fit on that line, or else in lines of
+/// their own under the message.
+private struct ReactionTrail: Layout {
+    /// Nil where what ends the message is no line of text.
+    let lastLine: LastLine?
+    /// How tall a line of the message is, and so a reaction in it: the first one adds no height.
+    let line: CGFloat
+    /// Between reactions, before the first one on the last line, and over them on their own.
+    let spacing, gap, above: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (message, reactions) = frames(proposal, subviews)
+        let bottom = beside(message, reactions) ? message.maxY : reactions.last?.maxY ?? message.maxY
+        return CGSize(width: max(message.width, reactions.map(\.maxX).max() ?? 0), height: bottom)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (message, reactions) = frames(ProposedViewSize(width: bounds.width, height: nil), subviews)
+        for (view, frame) in zip(subviews, [message] + reactions) {
+            view.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    /// The first reaction on a line of its own starts below the message.
+    private func beside(_ message: CGRect, _ reactions: [CGRect]) -> Bool {
+        reactions.first.map { $0.minY < message.maxY } ?? true
+    }
+
+    private func frames(_ proposal: ProposedViewSize, _ subviews: Subviews) -> (message: CGRect, reactions: [CGRect]) {
+        guard let body = subviews.first else { return (.zero, []) }
+        // Measuring the message finds where its last line ends.
+        let message = CGRect(
+            origin: .zero, size: body.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)))
+        let chips = subviews.dropFirst()
+        let width = proposal.width ?? .infinity
+        if !chips.isEmpty, let end = lastLine?[width] {
+            var x = end.x + gap
+            let beside = chips.map { chip in
+                let frame = CGRect(
+                    x: x, y: message.maxY - end.up - line / 2, width: chip.sizeThatFits(.unspecified).width,
+                    height: line)
+                x = frame.maxX + spacing
+                return frame
+            }
+            if x - spacing <= width { return (message, beside) }
+        }
+        let below = WrappingRow(spacing: spacing).frames(width: width, chips).frames
+        return (message, below.map { $0.offsetBy(dx: 0, dy: message.maxY + above) })
+    }
+}
+
 /// Its views in lines as wide as the column, as Slack wraps reactions, so none is ever squeezed.
 struct WrappingRow: Layout {
     let spacing: CGFloat
@@ -1445,7 +1518,9 @@ struct WrappingRow: Layout {
         }
     }
 
-    private func frames(width: CGFloat, _ subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+    fileprivate func frames(
+        width: CGFloat, _ subviews: some Collection<LayoutSubview>
+    ) -> (frames: [CGRect], size: CGSize) {
         var frames: [CGRect] = []
         var origin = CGPoint.zero
         var size = CGSize.zero

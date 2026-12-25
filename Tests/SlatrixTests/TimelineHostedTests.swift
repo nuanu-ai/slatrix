@@ -354,6 +354,10 @@ struct TimelineHostedTests {
         }
     }
 
+    /// A reaction as wide as the column, which takes a line of its own under any message.
+    private static let wideReaction = MessageReaction(
+        key: String(repeating: "W", count: 80), count: 1, mine: false, senders: ["@other:example.org"])
+
     private func settle(_ harness: Harness, until condition: () -> Bool = { true }) async {
         _ = await eventually {
             harness.layout()
@@ -1790,9 +1794,7 @@ struct TimelineHostedTests {
         #expect(await eventually { margins() == [12, 4] })
         #expect((harness.cell(showing: "Message-21")?.superview as? TimelineRowView)?.sheet.isHidden == true)
         let height = try #require(harness.cell(showing: reportID)).frame.height
-        harness.service.messages[20].reactions = [
-            MessageReaction(key: "👍", count: 1, mine: false, senders: ["@alice:example.org"])
-        ]
+        harness.service.messages[20].reactions = [Self.wideReaction]
         #expect(await eventually { harness.cell(showing: reportID)?.frame.height ?? 0 > height })
         #expect(margins() == [12, 4])
         harness.scroll(toTop: harness.clip.bounds.minY - 60)
@@ -1901,9 +1903,7 @@ struct TimelineHostedTests {
 
         switch change {
         case .reaction, .reactionBeforeDay:
-            harness.service.messages[40].reactions = [
-                MessageReaction(key: "👍", count: 1, mine: false, senders: ["@other:example.org"])
-            ]
+            harness.service.messages[40].reactions = [Self.wideReaction]
         case .edit:
             harness.service.messages[40].body = String(repeating: "More text.\n", count: 8)
         case .replies:
@@ -1957,9 +1957,7 @@ struct TimelineHostedTests {
         if addition == .moreLines || addition == .extendParagraph {
             harness.service.messages[25].body += String(repeating: "\nNew line", count: 8)
         } else {
-            harness.service.messages[25].reactions = [
-                MessageReaction(key: "👍", count: 1, mine: false, senders: ["@other:example.org"])
-            ]
+            harness.service.messages[25].reactions = [Self.wideReaction]
         }
         try #require(
             await eventually {
@@ -2103,9 +2101,7 @@ struct TimelineHostedTests {
         let reading = messages[30]
         let before = try #require(harness.top(of: reading.body))
         let mark = performanceMark()
-        harness.service.messages[29].reactions = [
-            MessageReaction(key: "👍", count: 1, mine: false, senders: ["@other:example.org"])
-        ]
+        harness.service.messages[29].reactions = [Self.wideReaction]
         try #require(
             await eventually {
                 harness.layout()
@@ -2632,7 +2628,7 @@ struct TimelineHostedTests {
         case .arrival, .arrivalUnderTables: harness.service.messages += arriving(0..<3)
         case .edit: harness.service.messages[37].body += "\nOne more line"
         case .reactionOverReplies:
-            harness.service.messages[37].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
+            harness.service.messages[37].reactions = [Self.wideReaction]
         // Close enough to glide all the way, with its highlight still above the pane.
         case .jump: harness.service.jump = MessageJump(roomID: Self.room.id, eventID: "Message-27")
         }
@@ -2795,7 +2791,7 @@ struct TimelineHostedTests {
         let height = contentHeight(harness)
         switch change {
         case .reaction:
-            harness.service.messages[37].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
+            harness.service.messages[37].reactions = [Self.wideReaction]
         case .edit: harness.service.messages[37].body += "\nOne more line"
         case .removal: harness.service.messages.remove(at: 37)
         }
@@ -2849,7 +2845,7 @@ struct TimelineHostedTests {
         defer { harness.close() }
         harness.scroll(toTop: try #require(harness.rowFrame(showing: "Message-32")).minY - Self.insets.top - 300)
         let before = try #require(harness.rowFrame(showing: "Message-32")).height
-        harness.service.messages[32].reactions = [MessageReaction(key: "👍", count: 1, mine: false)]
+        harness.service.messages[32].reactions = [Self.wideReaction]
         harness.hold(at: 0)
         let first = harness.travels()
         let grown = try #require(harness.rowFrame(showing: "Message-32")).height - before
@@ -4131,17 +4127,15 @@ extension TimelineHostedTests {
         let table = try #require(harness.scrollView?.documentView as? NSTableView)
         func heights() -> [CGFloat] { (0..<table.numberOfRows).map { table.rect(ofRow: $0).height } }
         let text = try hover(harness, "Message 3")
-        var cell: NSView? = text
-        while let view = cell, !(view is TimelineCell) { cell = view.superview }
-        let row = try #require(cell).convert(try #require(cell).bounds, to: nil)
         harness.layout()
         await drainMainActor()
         let before = heights()
         let top = harness.top(of: "Message 3")
 
-        // The reaction is the row's last line: a 24 pt chip over the row's 4 pt bottom padding, under the text.
+        // The reaction stands after the last word.
         let m = Metrics()
-        let chip = NSPoint(x: text.convert(text.bounds, to: nil).minX + m.sp8, y: row.minY + m.sp4 + m.sp24 / 2)
+        let words = text.convert(text.usedFrame, to: nil)
+        let chip = NSPoint(x: words.maxX + m.sp16, y: words.midY)
         harness.point(at: chip)
         let start = ContinuousClock.now
         #expect(tooltip(harness) == nil, "Nothing shows at once")
@@ -4159,6 +4153,32 @@ extension TimelineHostedTests {
 
         harness.point(at: nil)
         #expect(tooltip(harness) == nil)
+    }
+
+    // capability: message.reactions.toggle
+    @Test("A click on a reaction after the last word adds the reader's, and leaves the message's text alone")
+    func reactionBesideTextTakesClick() async throws {
+        var messages = Self.actionable(0..<4)
+        messages[3].reactions = [MessageReaction(key: "👍", count: 1, mine: false, senders: ["@bea:x"])]
+        let harness = Harness(messages: messages)
+        harness.timeline.gate.arm()
+        defer { harness.close() }
+        // Ordered in, still off every screen: a window that isn't takes no clicks.
+        harness.window.orderFrontRegardless()
+        await settle(harness) { harness.top(of: "Message 3") != nil }
+        let text = try hover(harness, "Message 3")
+        let words = text.convert(text.usedFrame, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            harness.window.sendEvent(
+                try #require(
+                    NSEvent.mouseEvent(
+                        with: type, location: NSPoint(x: words.maxX + 20, y: words.midY), modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: harness.window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+            await drainMainActor()
+        }
+        #expect(await eventually { harness.timeline.reactions.all == ["👍 $Message-3"] })
+        #expect(harness.window.firstResponder !== text)
     }
 
     @Test("The pointer over a day divider or the New line hovers the message below it, as if the line weren't there")

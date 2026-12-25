@@ -62,6 +62,72 @@ struct MessageRowTests {
     }
 
     // capability: message.reactions.show
+    @Test("Reactions stand after the last word, where they add no height")
+    func reactionsAfterLastWord() {
+        let short = message([])
+        #expect(height(message(["🔥", "🚀"]), width: 600) == height(short, width: 600))
+        var item = message([])
+        item.formattedBody = "<p>Staging:</p><ul><li>green</li><li>fast</li></ul>"
+        var reacted = item
+        reacted.reactions = message(["🔥"]).reactions
+        #expect(height(reacted, width: 600) == height(item, width: 600))
+    }
+
+    // capability: message.reactions.show
+    @Test(
+        "Reactions take a line of their own under a card, code, a quote, a heading or big emoji",
+        arguments: [
+            "<p>See</p><pre><code>make test</code></pre>", "<p>He said</p><blockquote>it is out</blockquote>",
+            "<p>Out</p><h3>Next</h3>", "🎉",
+        ])
+    func reactionsUnderBlock(html: String) {
+        var message = message([])
+        message.body = html
+        message.formattedBody = html
+        let plain = height(message, width: 600)
+        message.reactions = self.message(["🔥"]).reactions
+        #expect(height(message, width: 600) > plain + 20)
+    }
+
+    // capability: message.reactions.show
+    @Test("At any width reactions lie beside the message's words, not on them, inside the column")
+    func reactionsClearOfText() async throws {
+        var message = message(["🔥", "🚀"])
+        message.body = "Staging is green again after the second restart, so the release can go out before lunch"
+        let context = TimelineRowContext()
+        var frames: [String: CGRect] = [:]
+        context.onReactionFrame = { _, key, frame in frames[key] = frame }
+        let window = offscreenWindow(NSSize(width: 900, height: 400))
+        defer { window.close() }
+        var places = Set<Bool>()
+        for width in stride(from: CGFloat(300), through: 900, by: 30) {
+            frames = [:]
+            let cell = TimelineCell(identifier: .init("cell"))
+            cell.show(row(message, hovered: true, context: context), commands: nil)
+            window.contentView = cell
+            cell.frame = NSRect(x: 0, y: 0, width: width, height: ceil(cell.height(width: width)))
+            #expect(
+                await eventually {
+                    cell.layoutSubtreeIfNeeded()
+                    return frames.count == 2
+                })
+            func texts(in view: NSView) -> [MessageTextView] {
+                (view as? MessageTextView).map { [$0] } ?? view.subviews.flatMap(texts)
+            }
+            let text = try #require(texts(in: cell).first)
+            for (key, frame) in frames {
+                // A line's height has a point of air over and under its letters.
+                let chip = text.convert(frame.insetBy(dx: 0, dy: 1), from: cell.content)
+                #expect(!text.hasText(in: chip), "\(key) on the words at \(width)")
+                #expect(frame.maxX <= width - m.conversationInset(thread: false) + 0.5)
+                places.insert(text.convert(text.bounds, to: cell.content).maxY > frame.midY)
+            }
+        }
+        // Both places came up.
+        #expect(places == [true, false])
+    }
+
+    // capability: message.reactions.show
     @Test("A pill is its emoji and count however few reacted: knowing the two people changes nothing")
     func pillShowsCount() {
         let emoji = ["🔥", "🚀", "👏", "😍", "💯", "🙌", "👀", "✨", "🎯", "📈", "🤯"]

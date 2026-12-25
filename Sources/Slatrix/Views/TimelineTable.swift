@@ -844,7 +844,12 @@ struct TimelineTable: NSViewRepresentable {
                 + (compact || row.grouped ? 0 : m(18))
             var height = overhead + lines * line + breaks * MessageBlocks.lineBreakSpacing(m.size(.reading))
             if !row.message.isRedacted {
-                if !row.message.reactions.isEmpty { height += m(30) }
+                // Reactions, each some six characters wide, stand after the last word where they fit.
+                let count = CGFloat(row.message.reactions.count)
+                let last = characters.truncatingRemainder(dividingBy: perLine)
+                if count > 0, compact || row.message.attachment != nil || last + 6 * (count + 1) > perLine {
+                    height += m(27)
+                }
                 if !row.joined.isEmpty {
                     height += PhotoGridLayout(m).size(of: row.joined.count + 1, across: textWidth).height
                 } else if row.message.attachment != nil {
