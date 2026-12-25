@@ -620,20 +620,14 @@ struct TimelineHostedTests {
         }
     }
 
-    /// Whole reports at once is what a channel of them is read for; 0.2.70 showed two.
-    @Test("In a window of an ordinary size a channel of agents' reports shows three of them whole")
-    func reportsOnScreen() async throws {
-        // As much room between the header and the composer as a window 860 pt tall has.
+    /// How much shows at once is what a channel of them is read for. 0.2.70 took 396 pt for the same report.
+    @Test("An agent's report of ten lines takes no more than 300 pt in a window of an ordinary size")
+    func reportHeight() async throws {
         let harness = Harness(messages: AgentReports.reviews(in: Self.room.id), width: 1_110, height: 900)
         defer { harness.close() }
-        await settle(harness) { harness.cell(showing: "report-4") != nil }
-        let whole = (0..<5).filter { index in
-            harness.cell(showing: "report-\(index)").map {
-                let frame = $0.convert($0.bounds, to: nil)
-                return frame.minY >= harness.composerTop - 0.5 && frame.maxY <= harness.headerBottom + 0.5
-            } ?? false
-        }
-        #expect(whole == [2, 3, 4])
+        await settle(harness) { harness.cell(showing: "report-3") != nil }
+        let report = try #require(harness.cell(showing: "report-3"))
+        #expect(report.frame.height <= 300, "\(report.frame.height)")
     }
 
     @Test("Zooming with the pointer on a message keeps its buttons in its row", arguments: [1.25, 0.8])

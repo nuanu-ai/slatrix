@@ -81,7 +81,7 @@ All sizes come from `TextRole` and `Metrics`, scaling uniformly with window zoom
 Message bodies and the composer share reading line spacing, paragraph spacing, and line-breaking rules in `MessageBlocks`:
 
 - `textBody` steps subtly calmer than `textPrimary` in normal contrast (`#dcdce2` vs `#f5f5f7` in dark neutral themes, `#2b2b30` vs `#1d1d1f` in light, and `#dbd5cc` / `#302b24` in Sand) so author names and headings anchor the timeline while long threads stay comfortable to read. Increase contrast returns `textBody` to full `textPrimary`.
-- The font is the system's. A conversation is scanned before it is read, so what counts is how many messages show at once. At `15 / 24` (0.2.70) an ordinary window held two of an agent's reports; at `14 / 19` it holds three. Tighter lines than that run together at the column's width.
+- The font is the system's. A conversation is scanned before it is read, so what counts is how many messages show at once. An agent's report of ten lines took `396 pt` at `15 / 24` in a `720 pt` column (0.2.70) and takes `293 pt` now. Tighter lines than that run together at the column's width.
 - Each break is wider than the one before it. Baseline to baseline: `19 pt` for a wrapped line, `22 pt` for a line break (`\n`), `26 pt` for a paragraph, `29 pt` for the next message (`27 pt` in compact, where each starts with its sender), and more again before another sender's name.
 - What belongs together stands closer than what doesn't. A list's items are a line break apart and the list `0.5` of the font size from the text around it. A heading has `12 pt` above it and `0.2` of the font size below.
 - Headings in a message are `22`, `18` and `16 pt`.
