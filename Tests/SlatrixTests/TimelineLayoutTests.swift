@@ -42,10 +42,12 @@ struct TimelineLayoutTests {
                 timestamp: now)
         ]
         let tomorrow = try #require(Calendar.current.date(byAdding: .day, value: 1, to: now))
-        #expect(cache.rows(messages, firstUnreadEventID: nil, groups: true, now: now).first?.kind == .day("Today"))
+        #expect(
+            cache.rows(messages, firstUnreadEventID: nil, groups: true, now: now).first?.kind
+                == .day("Today", new: false))
         #expect(
             cache.rows(messages, firstUnreadEventID: nil, groups: true, now: tomorrow).first?.kind
-                == .day("Yesterday"))
+                == .day("Yesterday", new: false))
     }
 
     private func message(_ id: String, _ sender: String, at minutesBeforeNow: Double) -> ChatMessage {
@@ -63,7 +65,7 @@ struct TimelineLayoutTests {
             repliesLine: repliesLine, now: Self.now, calendar: Self.calendar, locale: Self.locale
         ).map { row in
             switch row.kind {
-            case .day(let label): "day \(label)"
+            case .day(let label, let new): "day \(label)\(new ? " unread" : "")"
             case .unread: "unread"
             case .replies(let count): "\(count) replies"
             case .system(let message, let time): "system \(message.id) \(time)"
@@ -145,6 +147,24 @@ struct TimelineLayoutTests {
         local.timelineEventID = "$event"
         let rows = layout([message("a", "@alice", at: 2), local], unread: "$event")
         #expect(rows == ["day Today", "a 11:58 AM", "unread", "txn 11:59 AM"])
+    }
+
+    // capability: conversation.unread-line
+    @Test("Unread messages that begin with a new day share its line, which stays theirs when more of that day loads")
+    func unreadBeginsDay() {
+        let yesterday = message("y", "@bob", at: 24 * 60)
+        let first = message("a", "@alice", at: 2)
+        #expect(
+            layout([yesterday, first, message("b", "@bob", at: 1)], unread: "a")
+                == ["day Yesterday", "y 12:00 PM", "day Today unread", "a 11:58 AM", "b 11:59 AM"])
+        func line(_ messages: [ChatMessage]) -> String? {
+            let rows = TimelineLayout.rows(
+                messages, unreadBoundaryEventID: "a", groups: true, now: Self.now, calendar: Self.calendar,
+                locale: Self.locale)
+            return rows.firstIndex { $0.id == "a" }.map { rows[$0 - 1].id }
+        }
+        #expect(line([first]) == line([message("earlier", "@bob", at: 3), first]))
+        #expect(layout([message("earlier", "@bob", at: 3), first], unread: "a").contains("unread"))
     }
 
     @Test("In a thread the line counting its replies sets the root apart, and the first reply starts its own group")
@@ -264,7 +284,7 @@ struct TimelineLayoutTests {
         #expect(Set(rows.map(\.id)).count == rows.count)
         #expect(
             rows.compactMap { row -> String? in
-                if case .day(let label) = row.kind { return label }
+                if case .day(let label, _) = row.kind { return label }
                 return nil
             } == ["Today", "Yesterday", "Today"])
     }

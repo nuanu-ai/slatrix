@@ -20,6 +20,7 @@ struct MessageSheetTests {
             timestamp: Self.now.addingTimeInterval(-minutesAgo * 60))
     }
 
+    // capability: conversation.sheets
     @Test(
         "Eight lines make a sheet, or four with a heading, code or 150 characters; blank lines don't count",
         arguments: [
@@ -47,6 +48,7 @@ struct MessageSheetTests {
         return messages.map { message in cache.sheets[message.eventID].map { "\($0)" } ?? "ground" }
     }
 
+    // capability: conversation.sheets
     @Test("A sheet under the unread line is new, one above it is read, and yours is never new")
     func paint() {
         let cache = TimelineLayoutCache()
@@ -76,6 +78,7 @@ struct MessageSheetTests {
         #expect(sheets(TimelineLayoutCache(), [older, edited, arrived], now: reopened) == ["read", "ground", "read"])
     }
 
+    // capability: conversation.sheets
     @Test("A new message that names the reader has a warm sheet at any length, and stands on the ground once read")
     func mention() {
         let html = "<a href=\"https://matrix.to/#/@me:example.org\">Me</a>, a look?"

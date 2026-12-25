@@ -4197,7 +4197,7 @@ extension TimelineHostedTests {
                         highlighted: false, sendBusy: false)))
         }
         let entries = [
-            TimelineEntry(id: "day", kind: .day("Today")), message(0), message(1),
+            TimelineEntry(id: "day", kind: .day("Today", new: false)), message(0), message(1),
             TimelineEntry(id: "unread", kind: .unread), message(2),
         ]
         let window = offscreenWindow(NSSize(width: 620, height: 400))
@@ -4205,7 +4205,7 @@ extension TimelineHostedTests {
             rootView: TimelineTable(
                 entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
                 startsAtUnread: false, memoryKey: nil, canLoadOlder: false, canLoadNewer: false,
-                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _ in }))
+                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _ in }))
         window.contentView = hosting
         defer {
             window.contentView = nil
@@ -4232,56 +4232,6 @@ extension TimelineHostedTests {
 }
 
 extension TimelineHostedTests {
-    @Test(
-        "The timeline says when messages sit above its top edge, so the header can draw its line, and not before it opens"
-    )
-    func reportsContentAbove() async throws {
-        let context = TimelineRowContext()
-        context.matrix = MatrixService.scratch()
-        context.appearance = AppearanceStore()
-        let entries = Self.actionable(0..<40).map { message in
-            TimelineEntry(
-                id: message.id,
-                kind: .message(
-                    TimelineMessageEntry(
-                        message: message, grouped: false, time: "10:00 AM", saved: false, pinned: false,
-                        highlighted: false, sendBusy: false)))
-        }
-        var above: Bool?
-        var reports: [Bool] = []
-        let window = offscreenWindow(NSSize(width: 620, height: 400))
-        func table(_ entries: [TimelineEntry]) -> TimelineTable {
-            TimelineTable(
-                entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
-                startsAtUnread: false, memoryKey: nil, canLoadOlder: false, canLoadNewer: false,
-                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {},
-                onScroll: { _, top, _ in
-                    if let top {
-                        above = top
-                        reports.append(top)
-                    }
-                })
-        }
-        // A conversation switched to shows before its messages arrive.
-        let hosting = NSHostingView(rootView: table([]))
-        window.contentView = hosting
-        defer {
-            window.contentView = nil
-            window.close()
-        }
-        hosting.layoutSubtreeIfNeeded()
-        await drainMainActor()
-        hosting.rootView = table(entries)
-        // Opened at the newest message, older ones sit above. It says so first, not after a moment with no line: a
-        // conversation switched to keeps the line it had.
-        #expect(await eventually { above == true })
-        #expect(reports.first == true, "\(reports)")
-        let scrollView = try #require(Harness.views(in: hosting).compactMap { $0 as? TimelineScrollView }.first)
-        scrollView.contentView.scroll(to: .zero)
-        scrollView.reflectScrolledClipView(scrollView.contentView)
-        #expect(await eventually { above == false })
-    }
-
     @Test("A page that lands with nothing to show leads to the next, though the rows and the loading row stay the same")
     func blankPageLeadsOn() async throws {
         let context = TimelineRowContext()
@@ -4303,7 +4253,7 @@ extension TimelineHostedTests {
                 entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
                 startsAtUnread: false, memoryKey: nil, pagesLanded: landed, canLoadOlder: canLoadOlder,
                 canLoadNewer: false, scroller: TimelineScroller(), onLoadOlder: { asked += 1 }, onLoadNewer: {},
-                onScroll: { _, _, _ in })
+                onScroll: { _, _ in })
         }
         let window = offscreenWindow(NSSize(width: 620, height: 400))
         // A failed page shows its error, so the table doesn't ask.
@@ -4620,7 +4570,7 @@ extension TimelineHostedTests {
         let table = try #require(harness.scrollView?.documentView as? NSTableView)
         return (0..<table.numberOfRows).compactMap { row in
             guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? TimelineCell,
-                case .day(let label) = cell.entry?.kind
+                case .day(let label, _) = cell.entry?.kind
             else { return nil }
             return (label, table.rect(ofRow: row))
         }
@@ -4678,26 +4628,36 @@ extension TimelineHostedTests {
         harness.appearance.chatWallpaper = false
         #expect(floatingDay(harness) == nil, "Opening is not the reader's")
         let day = try dividers(harness)[5]
-        let word = NSRect(x: day.frame.midX - 40, y: day.frame.minY + TimelineDayDivider.gap + 2, width: 80, height: 14)
+        /// The divider as its own row draws it, whatever lies over it.
+        func inRow() throws -> Data {
+            harness.layout()
+            let cell = try #require(
+                Harness.views(in: harness.clip).compactMap { $0 as? TimelineCell }.first {
+                    $0.window != nil && $0.entry?.kind == .day(day.label, new: false)
+                })
+            let image = try #require(cell.bitmapImageRepForCachingDisplay(in: cell.bounds))
+            cell.cacheDisplay(in: cell.bounds, to: image)
+            return try #require(image.tiffRepresentation)
+        }
         harness.scroll(toTop: day.frame.minY - Self.insets.top - 10)
         #expect(await eventually { floatingDay(harness) == nil })
-        let inList = try drawing(word, in: harness)
+        let inList = try inRow()
         // A few points take its divider past where the day floats.
         harness.scroll(toTop: day.frame.minY - Self.insets.top + TimelineDayDivider.gap - 4)
         #expect(floatingDay(harness)?.label == day.label)
-        #expect(try drawing(word, in: harness) != inList)
+        #expect(try inRow() != inList)
         let floated = try #require(floatingDay(harness)).frame.minY
         #expect(await eventually { floatingDay(harness) == nil })
         // Its word goes on from where the day floated, so the two never show side by side.
         harness.hold(at: 0)
         let row = try #require(
             Harness.views(in: harness.clip).compactMap { $0 as? TimelineCell }.first {
-                $0.window != nil && $0.entry?.kind == .day(day.label)
+                $0.window != nil && $0.entry?.kind == .day(day.label, new: false)
             }?.superview?.layer)
         let lag = try #require(row.presentation()).position.y - row.position.y
         #expect(abs(lag - (floated - day.frame.minY)) < 0.5)
         #expect(await finish(harness))
-        #expect(await eventually { (try? drawing(word, in: harness)) == inList })
+        #expect(await eventually { (try? inRow()) == inList })
         // Within a day a nudge shows nothing, and a way through it does.
         let rest = harness.clip.bounds.minY
         harness.scroll(toTop: rest + 60)
@@ -4848,7 +4808,7 @@ extension TimelineHostedTests {
         // Its row says it, with the pill gone from it; the pill over the rows doesn't.
         let row = try #require(
             Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first {
-                $0.window != nil && $0.entry?.kind == .day(day.label)
+                $0.window != nil && $0.entry?.kind == .day(day.label, new: false)
             })
         let found = accessible(day.label, in: row)
         #expect(found.count == 1 && found.first?.accessibilityRole?() == .init(rawValue: "AXHeading"))
@@ -4879,7 +4839,7 @@ extension TimelineHostedTests {
         func divider() throws -> TimelineCell {
             try #require(
                 Harness.views(in: table).compactMap { $0 as? TimelineCell }.first {
-                    $0.window != nil && $0.entry?.kind == .day(day.label)
+                    $0.window != nil && $0.entry?.kind == .day(day.label, new: false)
                 })
         }
         let before = try #require(drawn(divider()))
@@ -4944,7 +4904,7 @@ extension TimelineHostedTests {
             }
             let divider = try #require(
                 Harness.views(in: harness.clip).compactMap { $0 as? TimelineCell }.first {
-                    $0.window != nil && $0.entry?.kind == .day(day.label)
+                    $0.window != nil && $0.entry?.kind == .day(day.label, new: false)
                 })
             let days = (float: try drawn(float), divider: try drawn(divider))
             #expect(float.isHidden || days.float.maxY <= days.divider.minY + 1, "\(time): \(days)")
@@ -5241,10 +5201,10 @@ struct TimelineRowHeightTests {
             TimelineTable(
                 entries: [
                     TimelineEntry(id: "welcome", kind: .welcome(welcome)),
-                    TimelineEntry(id: "day", kind: .day("Today")),
+                    TimelineEntry(id: "day", kind: .day("Today", new: false)),
                 ], context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
                 startsAtUnread: false, memoryKey: nil, canLoadOlder: false, canLoadNewer: false,
-                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _ in }))
+                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _ in }))
         scrollView.tile()
         let table = try #require(scrollView.documentView as? NSTableView)
         // Under the spacer and the welcome.
@@ -5266,10 +5226,10 @@ struct TimelineRowHeightTests {
         scrollView.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         coordinator.update(
             TimelineTable(
-                entries: [TimelineEntry(id: "day", kind: .day("Today"))], context: context, live: true,
+                entries: [TimelineEntry(id: "day", kind: .day("Today", new: false))], context: context, live: true,
                 bottomAligned: true, focusedEventID: nil, jumpID: nil, startsAtUnread: false, memoryKey: nil,
                 canLoadOlder: false, canLoadNewer: false, scroller: TimelineScroller(), onLoadOlder: {},
-                onLoadNewer: {}, onScroll: { _, _, _ in }))
+                onLoadNewer: {}, onScroll: { _, _ in }))
         scrollView.tile()
         let table = try #require(scrollView.documentView as? NSTableView)
         let cell = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? TimelineCell)
@@ -5314,7 +5274,7 @@ struct TimelineRowHeightTests {
                 TimelineTable(
                     entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil,
                     jumpID: nil, startsAtUnread: false, memoryKey: key, canLoadOlder: false, canLoadNewer: false,
-                    scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _, _ in }))
+                    scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _ in }))
             scrollView.tile()
             let table = scrollView.documentView as! NSTableView
             return (coordinator, scrollView, table)
@@ -5338,7 +5298,7 @@ struct TimelineRowHeightTests {
                     return c
                 }(), live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil, startsAtUnread: false,
                 memoryKey: key, canLoadOlder: false, canLoadNewer: false, scroller: TimelineScroller(), onLoadOlder: {},
-                onLoadNewer: {}, onScroll: { _, _, _ in }))
+                onLoadNewer: {}, onScroll: { _, _ in }))
         // Only hold heights once row 1 has its real measured height.
         #expect(abs(table1.rect(ofRow: 1).height - measuredWelcome) < 1)
         first.holdHeights()

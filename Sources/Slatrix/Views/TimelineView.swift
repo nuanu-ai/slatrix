@@ -44,9 +44,6 @@ struct TimelineView: View {
     var inlineVideo: InlineVideo? = nil
     /// The window's one inline audio/voice player.
     var inlineAudio: InlineAudio? = nil
-    /// Messages scrolled up under the header, which then gets its line. Held by the pane in an isolated observable
-    /// state so toggling the hairline never redraws the window or timeline shell.
-    var scrollEdge: ScrollEdgeState? = nil
     /// The header's and the composer's heights, which float over the timeline's ends.
     var insets = EdgeInsets()
     @State private var loadingHistory = false
@@ -171,11 +168,8 @@ struct TimelineView: View {
                 highlighted = target
                 landing = jump
             },
-            onScroll: { atBottom, scrolled, report in
+            onScroll: { atBottom, report in
                 self.atBottom = atBottom
-                if let scrolled, let scrollEdge, scrolled != scrollEdge.contentAbove {
-                    scrollEdge.contentAbove = scrolled
-                }
                 onReport?(report)
             }, onRecent: { jumps.recent = $0 }, isRead: thread ? matrix.readsThread : matrix.readsConversation,
             readKey: readKey, insets: insets,
@@ -201,9 +195,6 @@ struct TimelineView: View {
                 SkeletonRows(count: 6).fixedSize(horizontal: false, vertical: true)
                     .conversationRow(m, isThread: true).padding(.top, insets.top)
             }
-        }
-        .overlay(alignment: .top) {
-            if let scrollEdge { ScrollEdgeHairline(state: scrollEdge, top: insets.top) }
         }
         .overlay(alignment: .bottom) {
             if !messages.isEmpty {
@@ -266,7 +257,7 @@ struct TimelineView: View {
         }
         // Repeating doodles behind the messages, staying put while messages scroll over them.
         .background { if appearance.chatWallpaper { WallpaperBackground(ink: colors.wallpaperDoodle) } }
-        .background(thread ? colors.canvas : colors.ground)
+        .background(colors.ground(thread: thread))
         // Every message redraws the timeline; it fills what it is given, so that never lays out the window.
         .layoutIsolated()
         .onDisappear {
@@ -392,8 +383,8 @@ struct TimelineView: View {
             let afterGround = followsGround
             followsGround = false
             switch row.kind {
-            case .day(let label):
-                entries.append(TimelineEntry(id: row.id, kind: .day(label)))
+            case .day(let label, let new):
+                entries.append(TimelineEntry(id: row.id, kind: .day(label, new: new)))
                 previousHadAttachment = false
             case .unread:
                 entries.append(TimelineEntry(id: row.id, kind: .unread))
@@ -908,10 +899,12 @@ struct MessageRow: View {
                     .padding(.horizontal, m.sp8).padding(.top, space.above).padding(.bottom, space.below)
             }
             .background {
-                // Clear enough for the wallpaper to go on under it. A cell showing another message starts afresh.
-                Color.clear.hoverFill(hovered, sheet.map(colors.sheetHover) ?? colors.rowHoverTint, in: band)
-                    .id(message.id)
-                    .padding(.horizontal, m.sp8).padding(.top, space.above).padding(.bottom, space.below)
+                // A cell showing another message starts afresh.
+                Color.clear.hoverFill(
+                    hovered, sheet.map(colors.sheetHover) ?? colors.groundHover(thread: isThread), in: band
+                )
+                .id(message.id)
+                .padding(.horizontal, m.sp8).padding(.top, space.above).padding(.bottom, space.below)
             }
             .conversationRow(m, isThread: isThread)
             .contentShape(Rectangle())
@@ -2045,24 +2038,6 @@ extension TimelineRowContext {
             surface = .conversation
         }
         return matrix.captureMessagePermalink(message: message, surface: surface)
-    }
-}
-
-/// Isolated scroll-edge hairline state held by the pane so scrolling across the header never redraws the window.
-@Observable @MainActor final class ScrollEdgeState {
-    var contentAbove = false
-}
-
-private struct ScrollEdgeHairline: View {
-    let state: ScrollEdgeState
-    let top: CGFloat
-    @ThemeColors private var colors
-    var body: some View {
-        Rectangle().fill(colors.border).frame(height: 1)
-            .opacity(state.contentAbove ? 1 : 0)
-            .animation(Motion.overlay, value: state.contentAbove)
-            .padding(.top, top)
-            .allowsHitTesting(false)
     }
 }
 

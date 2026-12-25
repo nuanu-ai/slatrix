@@ -1991,6 +1991,9 @@ struct Snapshots {
             VStack(spacing: 0) {
                 TimelineRow(entry: TimelineEntry(id: "unread", kind: .unread), hovered: false, context: context)
                 MessageRow(message: message, timeLabel: "10:42 AM")
+                TimelineRow(
+                    entry: TimelineEntry(id: "day", kind: .day("Today", new: true)), hovered: false, context: context)
+                MessageRow(message: message, timeLabel: "10:42 AM")
             }.frame(width: 560),
             theme: theme, appearance: appearance)
         defer { window.close() }

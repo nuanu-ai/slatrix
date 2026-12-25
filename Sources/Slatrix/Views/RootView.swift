@@ -121,8 +121,6 @@ struct RootView: View {
     @State private var pinPermission = false
     @State private var threadRoot: ChatMessage?
     /// Whether messages sit under the conversation's and the thread's headers, which then draw their lines.
-    @State private var conversationScrollEdge = ScrollEdgeState()
-    @State private var threadScrollEdge = ScrollEdgeState()
     /// Threads left open in a conversation, by room, for this session: coming back opens them again, as in Slack.
     @State private var leftThreads: [String: ChatMessage] = [:]
     /// The thread whose "Also send to #channel" is checked; another thread starts unchecked, as in Slack.
@@ -1409,7 +1407,7 @@ struct RootView: View {
                         onEditCaption: startCaption,
                         onOpenMedia: { [viewer] in viewer.open($0, surface: .conversation) },
                         inlineVideo: viewer.inlineVideo, inlineAudio: viewer.inlineAudio,
-                        scrollEdge: conversationScrollEdge, insets: insets
+                        insets: insets
                     )
                     .id("\(room.id):\(matrix.shownTimelineID)")
                     // A pane in its place covers all but the toolbar.
@@ -1606,7 +1604,7 @@ struct RootView: View {
                 readKey: matrix.threadReadIdentity, onForward: startForward, onEditCaption: startCaption,
                 onOpenMedia: { [viewer] in viewer.open($0, surface: .thread(rootID: root.eventID)) },
                 inlineVideo: viewer.inlineVideo, inlineAudio: viewer.inlineAudio,
-                scrollEdge: threadScrollEdge, insets: insets
+                insets: insets
             ).id("\(root.eventID):\(matrix.threadSelection)")
         } header: {
             PaneHeader(title: "Thread", subtitle: room.writtenName, closeLabel: "Close thread", onClose: closeThread)

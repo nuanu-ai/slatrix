@@ -323,6 +323,7 @@ struct ToolbarCapsule<Content: View>: View {
     @ThemeColors private var colors
 
     var body: some View {
-        HStack(spacing: m.sp2) { content }.frame(height: m.control)
+        HStack(spacing: m.sp2) { content }.padding(.horizontal, m.sp4).frame(height: m.control)
+            .glass(colors.control, in: Capsule(), cornerRadius: m.control / 2)
     }
 }

@@ -4,7 +4,7 @@ Slatrix follows Slack for layout, wording, and keyboard flow while drawing in th
 
 ## Themes and floating sidebar geometry
 
-Every macOS theme uses the same window geometry. The sidebar floats as an inset rounded panel (`m.sidebarInset`, `m.radiusPanel`, `.elevation(.e1, cornerRadius: m.radiusPanel)`), while the conversation and right inspector fill the window edge to edge on `colors.canvas`. Switching themes never shifts the sidebar header (`m.paneHeader - 2 * m.sidebarInset`), window buttons, search bar, or conversation frame.
+Every macOS theme uses the same window geometry. The sidebar floats as an inset rounded panel (`m.sidebarInset`, `m.radiusPanel`, `.elevation(.e1, cornerRadius: m.radiusPanel)`), while the conversation fills the window edge to edge on `colors.ground` and the right inspector on `colors.canvas`. Switching themes never shifts the sidebar header (`m.paneHeader - 2 * m.sidebarInset`), window buttons, search bar, or conversation frame.
 
 Six curated themes split into two groups in Preferences:
 
@@ -13,7 +13,7 @@ Six curated themes split into two groups in Preferences:
 
 Two independent toggles work on all six themes:
 
-- Chat wallpaper (default on): draws repeating doodle tiles from `design/wallpaper.json` at `4%` opacity behind messages, in the theme's ink in light mode and in white in dark mode. It fills the empty places a chat of short messages leaves, and it never runs under words: around every text, avatar, reaction, quote and file the ground is plain canvas, and the pattern comes back over `36 pt`, half of it `18 pt` out at the sides and `10 pt` above and below (`WallpaperClearing`). The bar under the composer carries the pattern on.
+- Chat wallpaper (default on): draws repeating doodle tiles from `design/wallpaper.json` at `2.4%` opacity behind messages in the theme's ink in light mode and at `3%` in white in dark mode, fainter than a read sheet. It fills the empty places a chat of short messages leaves, and it never runs under words: around every text, avatar, reaction, quote, file, divider and sheet the ground is plain, and the pattern comes back over `36 pt`, half of it `18 pt` out at the sides and `10 pt` above and below (`WallpaperClearing`). The bar under the composer carries the pattern on.
 - Increase contrast (default off, also combined with macOS Increase Contrast): doubles border and selection line strength (`lines = 2.0`), deepens dark canvases to pure or near black (`#000000`, `#050403` for Sand), raises text and status contrast, and adds a `1pt` border to the floating sidebar.
 
 Workspaces can override the global theme individually. When a space is open, Preferences lets the user pick a theme for all workspaces or for the active space alone, with a "Use default" reset back to the global choice.
@@ -42,7 +42,7 @@ In light mode, background bands step down from the canvas (`canvas > rowHover > 
 | Neutral base (Increase contrast) | `#ffffff` | `#f5f5f7` | `#f0f0f2` | `#ffffff` | `#ffffff` |
 | Sand (Increase contrast) | `#fdfbf7` | `#f7f3eb` | `#f2ece2` | `#fffdfa` | `#fffdfa` |
 
-Translucent fills (`colors.hover`, `colors.pressed`, `colors.selection`) are for controls inside a surface, sidebar rows on floating sidebar gradients, and secondary states on top of an already opaque background. Full-bleed list rows use opaque `colors.rowHover`; a message's band is the same color laid thin (`rowHoverTint`), so the wallpaper goes on under it.
+Translucent fills (`colors.hover`, `colors.pressed`, `colors.selection`) are for controls inside a surface, sidebar rows on floating sidebar gradients, and secondary states on top of an already opaque background. Full-bleed list rows use opaque `colors.rowHover`. A message's band is opaque too (`colors.groundHover(thread:)`), so no doodle shows behind its buttons.
 
 ## Accent discipline and semantic color
 
@@ -107,6 +107,18 @@ Pinned and saved marks follow the time on a sender header. On a grouped row they
 
 A hovered message lies on one rounded band as wide as the column with `12 pt` past the avatars and the text. The band is even above and below the content on every row, leaving out the extra space above a new sender, while the whole row stays the hover target.
 
+## Sheets
+
+A conversation stands on `colors.ground`, a step under the canvas. A long message lies on a sheet over it and a short one stands on the ground, so a report and a two-word answer look like the different things they are. `MessageSheet` decides by the text alone, whoever sent it and at any width or zoom: eight lines of about 100 characters, or four with a heading, code or 150 characters in all.
+
+- Read (`sheetRead`): flat, one quiet step over the ground.
+- New (`sheetNew`): brighter, with an edge and a soft shadow. New means after the New line, or arrived while the conversation is open.
+- New and names the reader (`sheetMention`): warm, at any length, so a one-line mention gets a sheet too. Once read it goes back to what its length asks for.
+
+What a message lies on is settled when it first shows and stays until the conversation is opened again, so nothing changes color or height under the reader. A sheet is `12 pt` wider than the text column on each side and as wide as the composer, with `m.radiusLarge` corners and `8 pt` between two in a row. It always shows its sender. Threads and compact density have no sheets.
+
+The conversation fades into the ground over the `16 pt` under the header, with no line there: a line would cut the sheet that passes under it.
+
 Your own messages, edits and deletions draw at full strength from the first frame. A clock shows by one still going after 2 seconds.
 
 ## Compact cards, bars, and toolbars
@@ -115,7 +127,9 @@ Components inside message rows hug their content instead of stretching into half
 
 - `FileCard` fits its content between `240 pt` minimum and `348 pt` maximum width (clamped to narrow panes), with a `36 pt` tinted `FileTypeIcon`, middle-truncated `.body` Medium filename, `.caption` metadata, `colors.surfaceCard` fill, and a `1px` border (`colors.border` at rest, `colors.borderStrong` on hover). Hovering reveals quiet trailing Download and More controls inside reserved horizontal padding so they never collide with the filename or shift row geometry.
 - `ThreadRepliesBar` fits its content up to `340 pt` maximum width without a greedy spacer, placing the trailing chevron `8 pt` after "View thread". Hovering fills the bar with opaque `colors.overlay` and a `1px` `colors.border` hairline at constant height (`minHeight: 24 pt`), crossfading the label and nudging the chevron `2.5 pt` right over `Motion.overlay`.
-- `TimelineDayDivider` is the date as a quiet word in the middle of the column, in a `30 pt` row, with no lines beside it. While the reader scrolls, the day at the top floats under the header until the next one pushes it up: a capsule on `colors.surfaceCard` with `.elevation(.floating)`, so it reads as lying on the text and not as a hole in it. It shows once they have gone 120 pt in one go, crossed into another day or jumped to a message, and fades a second after they stop; what the app moves by itself doesn't show it. Slack keeps its date there at rest because it is a button for going to a date. Ours is a label, and at rest it would only cover text.
+- `TimelineDayDivider` is the date as a quiet word in the middle of the column, in a `30 pt` row, with no lines beside it. When the unread messages begin with that day, the New line runs through its row, so the two take one line. While the reader scrolls, the day at the top floats under the header until the next one pushes it up: a capsule on `colors.surfaceCard` with `.elevation(.floating)`, so it reads as lying on the text and not as a hole in it. It shows once they have gone 120 pt in one go, crossed into another day or jumped to a message, and fades a second after they stop; what the app moves by itself doesn't show it. Slack keeps its date there at rest because it is a button for going to a date. Ours is a label, and at rest it would only cover text.
+- Reactions stand `8 pt` after a message's last word when all of them fit on that line, as tall as the line, so the first one moves nothing. Otherwise, and after a file, card, code, quote, heading, table or large emoji, they take a `22 pt` line of their own under the text. In compact density they always have their own line.
+- The header's buttons sit in three `32 pt` capsules (`ToolbarCapsule`): what is in the conversation, back and forward, and search. They are glass from macOS 26 and `colors.control` before it.
 - The buttons over the composer: the way to the newest message counts what others wrote below what was seen (`3 new messages`, on `accentFill`) and reads Jump to recent with nothing new. After a quote is followed, Back to reply stands to its left, and over it in a pane too narrow for both. They sit over the rows and move none.
 - `MessageComposer` uses concentric geometry (`m.composerRadius` `14 pt` outer shell with `m.radius` `8 pt` inner send/format buttons and editing banner at a `6 pt` inset). Focus shifts the `1px` border from `colors.border` to contrast-checked `colors.focusRing` with a subtle `.e1` elevation lift over `Motion.overlay` instead of a wide blue halo.
 - `MessageToolbar` sits inside the hovered row, not over its edge as in Slack, so reaching for it never leaves the message. Its bare buttons share the row's first line at the trailing edge, with no card, border or shadow. Each is a `32 pt` column as tall as the band around it, with no gap before the next and a `28 x 26 pt` hover shape (`6 pt` radius) inside. Where the first line has no room for them (long text, a long name, a quote, a code block, a wide image), they hang on the row's top edge in the same columns, as a `9 pt` radius card with `.elevation(.floating)`. The band follows the pointer at once. The buttons fade in after the pointer has stayed on the row for `80 ms` and leave at once. A pointer drifting out of the row on its way to them keeps the row for `22 pt` above or below the buttons (`ToolbarCorridor`). If it stops there over another row's text, link or other content, that row takes over after `250 ms`.

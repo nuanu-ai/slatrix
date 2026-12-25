@@ -17,12 +17,19 @@ extension View {
         }
     }
 
-    /// A bar over the `edge` of content that scrolls under it. A header is `canvas`, ruled off by the timeline once
-    /// messages pass under it, so nothing ends half cut at an edge no one can see. From macOS 26 a composer's bar lets
+    /// A bar over the `edge` of content that scrolls under it. A header is `canvas`, into which the timeline fades
+    /// just under it. From macOS 26 a composer's bar lets
     /// the content show through its inner edge and fade toward the window's, as Apple's scroll edge effect fades it, so
     /// the composer's glass shows what passes under it; before, it is `canvas` too. The pane's `wallpaper` goes on over it.
     func scrollEdge(_ edge: VerticalEdge, _ canvas: Color, wallpaper: Color? = nil) -> some View {
-        background {
+        background(alignment: .top) {
+            // Nothing shows through the bar there, so the content fades before it.
+            if #unavailable(macOS 26), edge == .bottom {
+                LinearGradient(colors: [canvas.opacity(0), canvas], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 22).alignmentGuide(.top) { $0[.bottom] }.allowsHitTesting(false)
+            }
+        }
+        .background {
             ZStack {
                 canvas
                 if let wallpaper {

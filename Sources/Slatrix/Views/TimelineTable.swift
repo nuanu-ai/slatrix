@@ -9,7 +9,7 @@ struct TimelineEntry: Identifiable, Hashable {
         /// Room for a spinner while history beyond this end exists.
         case loading(Bool, immediate: Bool = false)
         case welcome(TimelineWelcome)
-        case day(String)
+        case day(String, new: Bool)
         case unread
         case replies(Int)
         case message(TimelineMessageEntry)
@@ -171,9 +171,8 @@ struct TimelineTable: NSViewRepresentable {
     var onLoadNewer: () -> Void
     /// The jump this table landed on, once it centres its message.
     var onLand: (UUID) -> Void = { _ in }
-    /// Whether the newest message is on screen, whether messages sit above the top edge (nil until the table shows its
-    /// rows), and what the read checks need of what it shows.
-    var onScroll: (Bool, Bool?, PaneReport) -> Void
+    /// Whether the newest message is on screen, and what the read checks need of what the table shows.
+    var onScroll: (Bool, PaneReport) -> Void
     /// How many new messages are below, zero for only a way down to the newest, nil for neither.
     var onRecent: (Int?) -> Void = { _ in }
     /// Whether the reader can see the pane; what it shows otherwise isn't seen.
@@ -284,6 +283,7 @@ struct TimelineTable: NSViewRepresentable {
     /// The pill of the day at the top, over the rows while the reader is on the move past its divider, which is an
     /// empty place then.
     private let floatingDay = TimelineFloatingDayView(rootView: nil)
+    private let topFade = TimelineTopFadeView()
     private var floatingDayID: String?
     private var topDayID: String?
     private var dayGlimpse = Policy.DayGlimpse()
@@ -326,8 +326,7 @@ struct TimelineTable: NSViewRepresentable {
     /// Whether the reader moved the view since the table last put it somewhere.
     private var scrolledByReader = false
     private var atOlderMessage = false
-    private var reported: (Bool, Bool?, PaneReport)?
-    private var reportedFlags: (Bool, Bool?)?
+    private var reported: (atBottom: Bool, PaneReport)?
     private var recent: Int?
     /// What the reader has seen, once the table shows the newest messages, and whether rows changed since.
     private var place: ReadingPlace?
@@ -361,7 +360,8 @@ struct TimelineTable: NSViewRepresentable {
         clearings.place = { [weak self] in self?.clearGround() }
         scrollView.contentView.addSubview(clearings, positioned: .below, relativeTo: table)
         floatingDay.isHidden = true
-        scrollView.addSubview(floatingDay, positioned: .above, relativeTo: scrollView.contentView)
+        scrollView.addSubview(topFade, positioned: .above, relativeTo: scrollView.contentView)
+        scrollView.addSubview(floatingDay, positioned: .above, relativeTo: topFade)
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -378,7 +378,10 @@ struct TimelineTable: NSViewRepresentable {
             self, selector: #selector(liveScrollEnded), name: NSScrollView.didEndLiveScrollNotification,
             object: scrollView)
         scrollView.willTile = { [weak self] in self?.tiling = self?.opened == true ? self?.position() : nil }
-        scrollView.onTile = { [weak self] in self?.viewportResized() }
+        scrollView.onTile = { [weak self] in
+            self?.placeTopFade()
+            self?.viewportResized()
+        }
         scrollView.onPointer = { [weak self] point in self?.pointerMoved(point) }
         scrollView.onLiveResize = { [weak self] active in self?.liveResizeChanged(active) }
         scrollView.onUserScroll = { [weak self] in self?.stopMotion() }
@@ -400,6 +403,7 @@ struct TimelineTable: NSViewRepresentable {
             // A table shows one timeline; the view it leaves with may already describe the next.
             atOlderMessage = !configuration.live && !restoresReadingPosition
         }
+        placeTopFade()
         configuration.context.onHeight = { [weak self] id, height in self?.reported(height, for: id) }
         configuration.context.onReactionFrame = { [weak self] id, key, frame in
             guard let self, id == hoveredID else { return }
@@ -438,7 +442,6 @@ struct TimelineTable: NSViewRepresentable {
         if opened, let previous, previous.pagesLanded != configuration.pagesLanded { checkHistory() }
         if let previous, previous.readKey != configuration.readKey {
             reported = nil
-            reportedFlags = nil
         }
         // A jump within rows already shown changes none of them.
         if opened, pendingFocus != nil || reported == nil || previous?.isRead != configuration.isRead { afterScroll() }
@@ -708,12 +711,18 @@ struct TimelineTable: NSViewRepresentable {
         return rowView
     }
 
+    /// What the wallpaper makes way in, nil without one.
     private var ground: NSColor? {
-        configuration.flatMap { configuration in
-            configuration.context.appearance.flatMap {
-                $0.chatWallpaper ? NSColor(configuration.context.isThread ? $0.colors.canvas : $0.colors.ground) : nil
-            }
-        }
+        guard let context = configuration?.context, let appearance = context.appearance, appearance.chatWallpaper
+        else { return nil }
+        return NSColor(appearance.colors.ground(thread: context.isThread))
+    }
+
+    private func placeTopFade() {
+        guard let context = configuration?.context, let appearance = context.appearance else { return }
+        topFade.ground = NSColor(appearance.colors.ground(thread: context.isThread))
+        let frame = NSRect(x: 0, y: insets.top, width: scrollView.bounds.width, height: context.metrics.sp16)
+        if topFade.frame != frame { topFade.frame = frame }
     }
 
     /// Has the wallpaper make way for what the rows show, once this change to them is laid out.
@@ -1121,7 +1130,9 @@ struct TimelineTable: NSViewRepresentable {
         guard opened, let context = configuration?.context else { return nil }
         let rest = viewport.top + context.metrics.sp8 - context.metrics(TimelineDayDivider.gap)
         let top = table.row(at: NSPoint(x: 1, y: rest))
-        guard let day = Policy.day(at: top, in: days), case .day(let label) = rows[days[day]].kind else { return nil }
+        guard let day = Policy.day(at: top, in: days), case .day(let label, _) = rows[days[day]].kind else {
+            return nil
+        }
         let place = table.rect(ofRow: days[day])
         let next = days.dropFirst(day + 1).first.map { table.rect(ofRow: $0).minY - place.height }
         var frame = place
@@ -1162,11 +1173,14 @@ struct TimelineTable: NSViewRepresentable {
     /// the day would show twice.
     private func leaveDay(_ day: (id: String, label: String, place: NSRect, frame: NSRect)) {
         if day.frame.intersects(day.place), Motion.travelDuration > 0,
-            let rowView = index[day.id].flatMap({ table.rowView(atRow: $0, makeIfNecessary: false) })
+            let row = index[day.id], let rowView = table.rowView(atRow: row, makeIfNecessary: false)
         {
             stirred = true
             floatingDay.frame = scrollView.convert(day.place, from: table)
-            for layer in Self.layers(of: rowView) + [floatingDay.layer].compactMap(\.self) {
+            // The unread messages' line in the word's row stays where it is.
+            var layers = [floatingDay.layer].compactMap(\.self)
+            if case .day(_, new: false) = rows[row].kind { layers += Self.layers(of: rowView) }
+            for layer in layers {
                 Self.slide(layer, from: day.frame.minY - day.place.minY, key: "day")
             }
         }
@@ -1933,29 +1947,26 @@ struct TimelineTable: NSViewRepresentable {
         followReading(inView)
         followWaysBack(inView)
         showRecent(configuration)
-        let flags = flags
-        // During trackpad momentum, only dispatch SwiftUI state updates immediately when chrome flags (bottom /
-        // scrolled edge) flip; a 150 ms trailing debounce still reports read-state if the reader pauses with
+        let atBottom = viewport.isAtBottom
+        // During trackpad momentum, only dispatch SwiftUI state updates immediately when the newest message comes on
+        // screen or leaves it; a 150 ms trailing debounce still reports read-state if the reader pauses with
         // a scrollbar thumb held down, without firing on every 120 Hz scroll frame.
         if liveScrolling {
             liveScrollReportTask?.cancel()
             liveScrollReportTask = nil
-            if reportedFlags.map({ $0 != flags }) ?? true {
-                reportedFlags = flags
-                let state = (flags.0, flags.1, report(inView))
+            if reported?.atBottom != atBottom {
+                let state = (atBottom, report(inView))
                 reported = state
-                DispatchQueue.main.async { configuration.onScroll(state.0, state.1, state.2) }
+                DispatchQueue.main.async { configuration.onScroll(state.0, state.1) }
             } else {
                 let work = DispatchWorkItem { [weak self] in
                     MainActor.assumeIsolated {
                         guard let self, self.liveScrolling, let configuration = self.configuration else { return }
                         self.liveScrollReportTask = nil
-                        let flags = self.flags
-                        let state = (flags.0, flags.1, self.report(self.rowsInView))
+                        let state = (self.viewport.isAtBottom, self.report(self.rowsInView))
                         if self.reported.map({ $0 != state }) ?? true {
-                            self.reportedFlags = flags
                             self.reported = state
-                            configuration.onScroll(state.0, state.1, state.2)
+                            configuration.onScroll(state.0, state.1)
                         }
                     }
                 }
@@ -1965,20 +1976,14 @@ struct TimelineTable: NSViewRepresentable {
         } else {
             liveScrollReportTask?.cancel()
             liveScrollReportTask = nil
-            let state = (flags.0, flags.1, report(inView))
+            let state = (atBottom, report(inView))
             if reported.map({ $0 != state }) ?? true {
-                reportedFlags = flags
                 reported = state
                 // SwiftUI state; never changed from inside its own update or layout.
-                DispatchQueue.main.async { configuration.onScroll(state.0, state.1, state.2) }
+                DispatchQueue.main.async { configuration.onScroll(state.0, state.1) }
             }
         }
         checkHistory()
-    }
-
-    private var flags: (Bool, Bool?) {
-        let viewport = viewport
-        return (viewport.isAtBottom, opened ? viewport.top > 0.5 : nil)
     }
 
     /// Apart from the report, which every message passed in a flick would otherwise send.
@@ -3023,10 +3028,14 @@ struct TimelineRow: View, Equatable {
                 loading: loading, offline: context.matrix?.connectionState == .offline, immediate: immediate)
         case .welcome(let welcome):
             TimelineWelcomeRow(welcome: welcome).conversationRow(metrics, isThread: context.isThread)
-        case .day(let label):
-            TimelineDayDivider(label: label, isThread: context.isThread, part: dayFloats ? .place : nil)
+        case .day(let label, let new):
+            TimelineDayDivider(label: label, isThread: context.isThread, new: new, part: dayFloats ? .place : nil)
                 .conversationRow(metrics, isThread: context.isThread)
-        case .unread: TimelineUnreadDivider().conversationRow(metrics, isThread: context.isThread)
+        case .unread:
+            TimelineUnreadLine().frame(height: metrics(18))
+                .padding(.horizontal, TimelineUnreadLine.inset(metrics, isThread: context.isThread))
+                .padding(.top, metrics.sp8).conversationRow(metrics, isThread: context.isThread)
+                .accessibilityElement(children: .ignore).accessibilityLabel(TimelineUnreadLine.label)
         case .replies(let count): TimelineRepliesDivider(count: count)
         case .system(let row):
             SystemNoticeRow(
@@ -3147,11 +3156,31 @@ struct TimelineDayDivider: View {
     @EnvironmentObject private var appearance: AppearanceStore
     let label: String
     let isThread: Bool
+    /// Whether the unread messages begin with the day, so their line runs through its row.
+    var new = false
     /// The capsule that floats, or the empty place it left; nil draws the word in its row.
     var part: Part? = nil
     var body: some View {
+        HStack(spacing: 0) {
+            if new { TimelineUnreadLine(named: false).frame(maxWidth: .infinity) }
+            word
+            if new { TimelineUnreadLine().frame(maxWidth: .infinity) }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: m(18))
+        .padding(
+            .horizontal,
+            new ? TimelineUnreadLine.inset(m, isThread: isThread) : m.conversationInset(thread: isThread)
+        )
+        .padding(.top, m(Self.gap))
+        // The divider says its day wherever its pill is drawn.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(new ? "\(label). \(TimelineUnreadLine.label)" : label)
+        .accessibilityAddTraits([.isHeader, .isStaticText])
+    }
+    private var word: some View {
         let colors = appearance.colors
-        Text(label).font(m.font(.subheadline, .medium))
+        return Text(label).font(m.font(.subheadline, .medium))
             .foregroundStyle(part == .pill ? colors.textSecondary : colors.textTertiary).padding(.horizontal, m(10))
             .frame(height: m(18))
             // Over messages it is a capsule lifted off them; in its own row it is a word on the page.
@@ -3159,11 +3188,6 @@ struct TimelineDayDivider: View {
             .elevation(part == .pill ? .floating : nil, cornerRadius: m(9))
             .rowPart()
             .opacity(part == .place ? 0 : 1)
-            .frame(maxWidth: .infinity)
-            .frame(height: m(18)).padding(.horizontal, m.conversationInset(thread: isThread)).padding(.top, m(Self.gap))
-            // The divider says its day wherever its pill is drawn.
-            .accessibilityElement(children: .ignore).accessibilityLabel(label)
-            .accessibilityAddTraits([.isHeader, .isStaticText])
     }
 }
 
@@ -3187,6 +3211,28 @@ struct TimelineFloatingDay: View, Equatable {
             // The divider in the list says it.
             .accessibilityHidden(true)
     }
+}
+
+/// The conversation's end under the header, where it fades into the ground rather than being cut.
+final class TimelineTopFadeView: NSView {
+    var ground: NSColor? {
+        didSet {
+            guard ground != oldValue, let ground else { return }
+            (layer as? CAGradientLayer)?.colors = [ground.cgColor, ground.withAlphaComponent(0).cgColor]
+        }
+    }
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func makeBackingLayer() -> CALayer { CAGradientLayer() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 final class TimelineFloatingDayView: NSHostingView<TimelineFloatingDay?> {
@@ -3222,18 +3268,19 @@ private struct TimelineRepliesDivider: View {
     }
 }
 
-/// A rule over the first unread message, with "New" at its right end, in the accent.
-private struct TimelineUnreadDivider: View {
+/// The line over the first unread message, in the accent, with "New" at its right end when it is `named`.
+private struct TimelineUnreadLine: View {
+    static let label = "New messages begin here"
+    var named = true
     @Environment(\.metrics) private var m
     @EnvironmentObject private var appearance: AppearanceStore
+    /// From the row's edge to the line's: as wide as the sheets under it.
+    static func inset(_ m: Metrics, isThread: Bool) -> CGFloat { isThread ? m.conversationInset(thread: true) : m.sp8 }
     var body: some View {
         let colors = appearance.colors
         HStack(spacing: m.sp4) {
             Rectangle().fill(colors.accentLine).frame(height: 1)
-            Text("New").font(m.font(.subheadline, .semibold)).foregroundStyle(colors.accent).rowPart()
-        }
-        // As tall as the day's pill, which floats over its middle when a conversation opens here.
-        .frame(height: m(18)).padding(.horizontal, m.sp20).padding(.top, m.sp8)
-        .accessibilityElement(children: .ignore).accessibilityLabel("New messages begin here")
+            if named { Text("New").font(m.font(.subheadline, .semibold)).foregroundStyle(colors.accent) }
+        }.rowPart()
     }
 }

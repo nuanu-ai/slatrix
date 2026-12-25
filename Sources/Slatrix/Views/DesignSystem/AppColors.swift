@@ -447,6 +447,13 @@ struct AppColors {
     var canvas: Color { Color(hex: neutrals.canvas) }
     /// What the conversation's messages stand on.
     var ground: Color { Color(hex: neutrals.ground) }
+    /// What messages stand on, in a conversation or a thread.
+    func ground(thread: Bool) -> Color { thread ? canvas : ground }
+    /// A message on the ground under the pointer: solid, so the wallpaper never shows behind its buttons.
+    func groundHover(thread: Bool) -> Color {
+        Color(
+            hex: Self.mix(neutrals.ink, dark ? 0.05 : 0.035, over: thread ? neutrals.canvas : neutrals.ground))
+    }
     /// How the sheet a long message lies on is drawn: solid, so the wallpaper never shows through.
     func look(of sheet: MessageSheet) -> SheetLook {
         let ink = dark ? NSColor.white : .black
@@ -504,7 +511,6 @@ struct AppColors {
 
     var hover: Color { ink.opacity(dark ? 0.07 : 0.05) }
     /// Under the hovered message, fainter than `hover` as it is far larger than a button or a sidebar row.
-    var rowHoverTint: Color { ink.opacity(dark ? 0.05 : 0.035) }
     var pressed: Color { ink.opacity(dark ? 0.12 : 0.09) }
     /// What is picked in a list: the open conversation in the sidebar, a search result, a Preferences tab.
     var selection: Color { ink.opacity((dark ? 0.1 : 0.07) * neutrals.lines) }
