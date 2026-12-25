@@ -1,4 +1,4 @@
-import CoreGraphics
+import Foundation
 
 /// Where a timeline's viewport sits and how it follows changes to its rows, the way Slack's message list does: it
 /// opens at the newest message, stays there while new ones arrive, and otherwise keeps what you are reading still.
@@ -165,6 +165,25 @@ enum TimelineScrollPolicy {
             known = days[middle] <= row ? middle + 1..<known.upperBound : known.lowerBound..<middle
         }
         return known.lowerBound == 0 ? nil : known.lowerBound - 1
+    }
+
+    /// When the day at the top floats over the messages: while the reader is on the move. At rest it would lie on the
+    /// text, and the list has the days. Slack's stays, being a button that goes to a date.
+    struct DayGlimpse {
+        /// Within a day, less than this in one go is a nudge.
+        static let distance: CGFloat = 120
+        /// How long after the last step the reader is at rest.
+        static let rest: TimeInterval = 1
+        private(set) var shows = false
+        private var way: CGFloat = 0
+
+        mutating func scrolled(by step: CGFloat, intoAnotherDay: Bool) {
+            way += step
+            shows = shows || intoAnotherDay || abs(way) >= Self.distance
+        }
+
+        mutating func jumped() { shows = true }
+        mutating func rested() { self = Self() }
     }
 
     /// A timeline opened at an older message turns live once the reader is at its newest message with nothing newer to

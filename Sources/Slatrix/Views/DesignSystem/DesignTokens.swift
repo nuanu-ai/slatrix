@@ -192,7 +192,11 @@ enum Motion {
     /// `overlay`'s length, for AppKit views; zero under Reduce Motion.
     static var overlayDuration: TimeInterval { reduced ? 0 : 0.16 }
     /// What the pointer lights up fades in as it comes and more slowly as it goes, so crossing a list never blinks.
-    static func hover(_ hovering: Bool) -> Animation? { reduced ? nil : ease(hovering ? 0.14 : hoverOutDuration) }
+    static func hover(_ hovering: Bool) -> Animation? {
+        reduced ? nil : ease(hovering ? hoverInDuration : hoverOutDuration)
+    }
+    /// How long what the pointer comes to takes to light up, for AppKit views; zero under Reduce Motion.
+    static var hoverInDuration: TimeInterval { reduced ? 0 : 0.14 }
     /// How long what the pointer left takes to fade, for AppKit views; zero under Reduce Motion.
     static var hoverOutDuration: TimeInterval { reduced ? 0 : 0.24 }
     /// The timeline easing into the place it jumped to, and its rows into theirs; zero under Reduce Motion.
