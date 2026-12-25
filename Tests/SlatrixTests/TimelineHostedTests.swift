@@ -3075,18 +3075,20 @@ struct TimelineHostedTests {
         harness.service.messages[119].reactions = both
         try #require(harness.picture(of: "Message-119") != nil)
         let cell = try #require(harness.cell(showing: "Message-119"))
-        // Away from every row on screen, then to a taller window, whose rows take all the cells those gave back.
-        let top = harness.clip.bounds.minY - 2_000
-        harness.scroll(toTop: top)
-        harness.window.setContentSize(NSSize(width: 620, height: 1_400))
-        harness.layout()
+        var top = harness.clip.bounds.minY
+        while cell.entry?.id == "Message-119" || cell.window == nil, top > 1000 {
+            top -= 20
+            harness.scroll(toTop: top)
+            // The table hands on the cells of rows that left only once the main thread goes on.
+            await Task.yield()
+        }
         guard case .message(let entry) = cell.entry?.kind else {
             Issue.record("No message took the cell")
             return
         }
         try #require(entry.message.eventID != "Message-119", "The table kept the cell")
         // The same message, in a cell of its own.
-        let other = try await conversation(messages, height: 1_400)
+        let other = try await conversation(messages)
         defer { other.close() }
         other.scroll(toTop: top)
         let settled = try #require(other.picture(of: entry.message.eventID))

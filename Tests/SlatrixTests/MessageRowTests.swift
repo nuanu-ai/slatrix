@@ -476,7 +476,7 @@ struct MessageRowTests {
     @Test("Reading a thread takes the dot off its replies bar and moves nothing else in it")
     func threadRepliesBarStaysPut() throws {
         let appearance = AppearanceStore()
-        func picture(unread: Bool) throws -> [UInt8] {
+        func picture(unread: Bool, width: CGFloat) throws -> [UInt8] {
             let bar = ThreadRepliesBar(
                 count: 3,
                 lastReply: ThreadReply(
@@ -489,15 +489,16 @@ struct MessageRowTests {
                     .environment(\.metrics, m))
             host.frame = NSRect(x: 0, y: 0, width: 340, height: 30)
             host.layoutSubtreeIfNeeded()
-            // The avatar and "3 replies".
-            let labels = NSRect(x: 0, y: 0, width: 90, height: 30)
+            let labels = NSRect(x: 0, y: 0, width: width, height: 30)
             let image = try #require(host.bitmapImageRepForCachingDisplay(in: labels))
             host.cacheDisplay(in: labels, to: image)
             return Array(UnsafeBufferPointer(start: image.bitmapData, count: image.bytesPerPlane))
         }
-        let read = try picture(unread: false)
+        // The avatar and "3 replies".
+        let read = try picture(unread: false, width: 90)
         #expect(Set(read).count > 1, "Something is drawn")
-        #expect(try picture(unread: true) == read)
+        #expect(try picture(unread: true, width: 90) == read)
+        #expect(try picture(unread: true, width: 340) != picture(unread: false, width: 340), "The dot shows")
     }
 
     @Test("A hovered message lights up inside the pane's edges, and what is behind it still shows")

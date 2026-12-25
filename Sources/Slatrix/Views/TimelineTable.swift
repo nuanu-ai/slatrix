@@ -2029,7 +2029,8 @@ struct TimelineTable: NSViewRepresentable {
         guard let point, let context = configuration?.context else { return clearHover(fading: fading) }
         let moved = point != pointer
         pointer = point
-        defer { placeTooltip() }
+        // Measures the tooltip, so not where rows move under the pointer inside SwiftUI's own layout.
+        DispatchQueue.main.async { [weak self] in self?.placeTooltip() }
         let place = scrollView.convert(point, from: nil)
         let verdict = corridor.moved(
             to: place, at: CACurrentMediaTime(), row: hoveredID.flatMap { index[$0] }.map(frame(ofRow:)),

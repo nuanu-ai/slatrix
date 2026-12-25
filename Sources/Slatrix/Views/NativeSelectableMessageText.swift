@@ -473,6 +473,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         var lineStart = true
         var hasCodeBlock = false
         var hasPill = false
+        var markerSpaces: [NSRange] = []
         var hasParagraphBreak = false
         for run in runs {
             let base = run.block.heading > 0 ? MessageBlocks.headingSize(run.block.heading, fontSize) : fontSize
@@ -532,6 +533,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
                 marker.addAttribute(
                     .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: marker.length))
                 result.append(marker)
+                markerSpaces.append(NSRange(location: result.length - 1, length: 1))
                 lineStart = false
                 continue
             }
@@ -561,7 +563,11 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             MessageBlocks.spaceLines(result, in: all, fontSize: fontSize)
             MessageBlocks.shrinkBlankLines(result, fontSize: fontSize)
         }
-        if hasPill { PillLayoutManager.makeRoom(result, in: all) }
+        if hasPill {
+            PillLayoutManager.makeRoom(result, in: all)
+            // The room before an item's text is the marker's own, and its wrapped lines are indented by it.
+            for space in markerSpaces { result.removeAttribute(.kern, range: space) }
+        }
         return result
     }
 

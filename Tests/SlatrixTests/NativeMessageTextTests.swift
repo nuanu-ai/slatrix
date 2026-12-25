@@ -315,14 +315,18 @@ struct NativeMessageTextTests {
         #expect(try space(after: "Quote") == space(after: "Intro"))
     }
 
-    @Test("A list item's wrapped lines start under its first word, not under its marker", arguments: [false, true])
-    func listLayout(code: Bool) throws {
+    @Test(
+        "A list item's wrapped lines start under its first word, not under its marker, wherever it has code",
+        arguments: [nil, 0, 1])
+    func listLayout(code: Int?) throws {
         let list = MessageBlock(list: 1)
         let item = String(repeating: "word ", count: 30)
         let text = NativeSelectableMessageText.attributed(
             [
-                MessageBodyRun(text: "• ", block: list, marker: true), MessageBodyRun(text: item, block: list),
-                MessageBodyRun(text: "code", style: code ? .code : [], block: list),
+                MessageBodyRun(text: "• ", block: list, marker: true),
+                MessageBodyRun(text: "code", style: code == 0 ? .code : [], block: list),
+                MessageBodyRun(text: " " + item, block: list),
+                MessageBodyRun(text: "code", style: code == 1 ? .code : [], block: list),
             ], fontSize: 15, textColor: .labelColor, linkColor: .systemBlue)
         let at = positions(text, width: 200)
         let wrapped = try #require((2..<text.length).first { at($0).y > at(2).y })
