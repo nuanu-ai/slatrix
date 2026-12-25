@@ -121,7 +121,12 @@ class SlatrixThemeTest {
                             assertTrue("$tag $surface $name=${contrast(ink, under)}", contrast(ink, under) >= 4.5f)
                     }
                     val sheets = listOf(MessageSurface.ReadSheet, MessageSurface.NewSheet).map { colors.on(it).bubbleIn.luminance() }
-                    if (highContrast) assertEquals("$tag no sheet is quieter", listOf(colors.bubbleIn.luminance(), colors.bubbleIn.luminance()), sheets)
+                    if (highContrast) {
+                        assertEquals("$tag no sheet is quieter", listOf(colors.bubbleIn.luminance(), colors.bubbleIn.luminance()), sheets)
+                        // In dark a shadow hardly shows, so a new sheet's line has to.
+                        val edge = colors.on(MessageSurface.NewSheet).run { contrast(bubbleEdge.compositeOver(bubbleIn), bubbleIn) }
+                        if (dark) assertTrue("$tag a new sheet's edge=$edge", edge >= 2f)
+                    }
                     else assertTrue("$tag a read sheet is between the wallpaper and a bubble, a new one no quieter than a bubble",
                         colors.wallpaper.luminance() < sheets[0] && sheets[0] < colors.bubbleIn.luminance() && colors.bubbleIn.luminance() <= sheets[1])
                     val inCodeBg = colors.inlineCode.compositeOver(colors.bubbleIn)

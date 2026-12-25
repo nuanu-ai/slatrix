@@ -205,7 +205,7 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
                 "mentionYouFill" to if (surface.warm) Color.Transparent else mentionYouFill,
                 "bubbleEdge" to when {
                     surface.warm -> warmEdge
-                    dark && surface == MessageSurface.NewSheet -> Color.White.copy(alpha = NewSheetEdge)
+                    dark && surface == MessageSurface.NewSheet -> if (highContrast) glassEdge else Color.White.copy(alpha = NewSheetEdge)
                     else -> Color.Transparent
                 },
             ), dark, highContrast = highContrast)
