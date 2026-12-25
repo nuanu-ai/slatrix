@@ -2400,7 +2400,10 @@ struct TimelineTable: NSViewRepresentable {
                 y: min(max(top, visible.minY + m.sp4), visible.maxY - size.height), width: size.width,
                 height: size.height)
             // Under the header the card comes down over the message, where a reaction may be waiting for a click.
-            let reactions = reactionFrames.values.map { scrollView.convert($0, from: cell.content) }
+            // The button that adds one stands in line with them.
+            let reactions = cell.parts.filter { part in
+                reactionFrames.values.contains { abs($0.midY - part.midY) < 1 }
+            }.map { scrollView.convert($0, from: cell.content) }
             if reactions.contains(where: frame.intersects) {
                 let clear = reactions.reduce(frame.minY) { max($0, $1.maxY + m.sp4) }
                 frame.origin.y = min(clear, visible.maxY - size.height)

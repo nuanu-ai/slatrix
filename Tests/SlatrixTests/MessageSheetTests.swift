@@ -42,9 +42,11 @@ struct MessageSheetTests {
     }
 
     private func sheets(
-        _ cache: TimelineLayoutCache, _ messages: [ChatMessage], unread: String? = nil, now: Date = Self.now
+        _ cache: TimelineLayoutCache, _ messages: [ChatMessage], unread: String? = nil, anchor: String? = nil,
+        now: Date = Self.now
     ) -> [String] {
-        _ = cache.rows(messages, firstUnreadEventID: unread, me: "@me:example.org", groups: true, now: now)
+        _ = cache.rows(
+            messages, firstUnreadEventID: unread, unreadAnchor: anchor, me: "@me:example.org", groups: true, now: now)
         return messages.map { message in cache.sheets[message.eventID].map { "\($0)" } ?? "ground" }
     }
 
@@ -61,6 +63,17 @@ struct MessageSheetTests {
                     message("$new", minutesAgo: 5, html: Self.report),
                     own, message("$short", minutesAgo: 2),
                 ], unread: "$new") == ["read", "new", "read", "ground"])
+    }
+
+    // capability: conversation.sheets
+    @Test("A message that comes while the conversation is open is new, even if where it was read to never loads")
+    func arrivesWithoutAnchor() {
+        let cache = TimelineLayoutCache()
+        let messages = [
+            message("$a", minutesAgo: 9, html: Self.report), message("$b", minutesAgo: -1, html: Self.report),
+        ]
+        #expect(sheets(cache, [messages[0]], anchor: "$elsewhere") == ["read"])
+        #expect(sheets(cache, messages, anchor: "$elsewhere") == ["read", "new"])
     }
 
     @Test("What a message lies on is settled once for as long as the conversation stays open")

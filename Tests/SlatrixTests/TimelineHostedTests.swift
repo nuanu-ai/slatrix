@@ -4191,14 +4191,16 @@ extension TimelineHostedTests {
     }
 
     // capability: message.reactions.toggle
-    @Test("Under the header the buttons keep clear of a reaction beside the text")
-    func toolbarClearsReaction() async throws {
+    @Test(
+        "Under the header the buttons keep clear of a reaction beside the text, and of the button that adds one",
+        arguments: [620, 755] as [CGFloat])
+    func toolbarClearsReaction(width: CGFloat) async throws {
         var messages = Self.actionable(0..<30)
         // One line and no name over it, long enough to reach the buttons' place.
         messages[20].body = "Words that reach most of the way across the column, or so"
         messages[20].timestamp = messages[19].timestamp + 5
         messages[20].reactions = [MessageReaction(key: "👍", count: 1, mine: false, senders: ["@bea:x"])]
-        let harness = Harness(messages: messages)
+        let harness = Harness(messages: messages, width: width)
         defer { harness.close() }
         await settle(harness) { harness.cell(showing: messages[29].eventID) != nil }
         try reach(messages[20].eventID, in: harness, below: 0)
@@ -4206,9 +4208,9 @@ extension TimelineHostedTests {
         let buttons = try frame(try await shownToolbar(harness))
         let cell = try #require(harness.cell(showing: messages[20].eventID))
         let last = try #require(cell.parts.max { $0.maxX < $1.maxX })
-        let reaction = cell.content.convert(last, to: nil)
-        try #require(cell.bounds.height < 40 && buttons.minX < reaction.maxX)
-        #expect(!buttons.intersects(reaction), "\(buttons) over \(reaction)")
+        let adds = cell.content.convert(last, to: nil)
+        try #require(cell.bounds.height < 40 && buttons.minX < adds.maxX)
+        #expect(!buttons.intersects(adds), "\(buttons) over \(adds)")
     }
 
     @Test("The pointer over a day divider or the New line hovers the message below it, as if the line weren't there")
@@ -5038,6 +5040,16 @@ extension TimelineHostedTests {
         return .now - start
     }
 
+    /// A busy conversation whose formatted bodies are rendered, as the app renders them off the main thread before a
+    /// timeline shows them.
+    private func received(_ count: Int, roomID: String) -> [ChatMessage] {
+        let messages = busyConversation(count, roomID: roomID, tag: UUID().uuidString)
+        for message in messages where message.formattedBody != nil {
+            _ = MessageBodyRenderer.shared.render(body: message.body, formattedBody: message.formattedBody)
+        }
+        return messages
+    }
+
     @Test(
         "A room's 1,000 messages arrive and its newest rows are on screen within budget", .tags(.budget),
         .enabled(if: budgetsEnabled))
@@ -5046,7 +5058,7 @@ extension TimelineHostedTests {
             let harness = Harness(messages: [])
             defer { harness.close() }
             await settle(harness)
-            let messages = busyConversation(1_000, roomID: Self.room.id, tag: UUID().uuidString)
+            let messages = received(1_000, roomID: Self.room.id)
             return await timeUntilShown(messages[999].body, in: harness) { harness.service.messages = messages }
         }
         #expect(time < .milliseconds(350), "\(time)")
@@ -5061,7 +5073,7 @@ extension TimelineHostedTests {
             let harness = Harness(messages: busyConversation(1_000, roomID: Self.room.id, tag: UUID().uuidString))
             defer { harness.close() }
             await settle(harness)
-            let messages = busyConversation(1_000, roomID: other.id, tag: UUID().uuidString)
+            let messages = received(1_000, roomID: other.id)
             return await timeUntilShown(messages[999].body, in: harness) {
                 harness.service.messages = messages
                 harness.hosting.rootView = harness.fixture(other)

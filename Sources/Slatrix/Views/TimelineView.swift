@@ -769,9 +769,10 @@ private struct JumpLabel: View {
         return rows
     }
 
-    /// Settles what the messages that just came lie on. Until the unread line has its place, nothing is new yet.
+    /// Settles what the messages that just came lie on. Until the unread line has its place, only what comes from now
+    /// on is new.
     private func lay(_ messages: [ChatMessage], me: String?, now: Date) {
-        if opened { openedAt = min(openedAt, now) }
+        openedAt = min(openedAt, now)
         let name = me.map(MatrixID.localpart)
         var unread = false
         for message in messages where !message.isSystem {
@@ -787,7 +788,8 @@ private struct JumpLabel: View {
             // HTML was rendered as it arrived; plain text is worth it only where it may name the reader.
             let plain =
                 message.formattedBody == nil
-                && !["@room", name].contains { $0.map(message.body.contains) ?? false }
+                && !(message.body.utf8.contains { $0 == UInt8(ascii: "@") || $0 == UInt8(ascii: ":") }
+                    && ["@room", name].contains { $0.map(message.body.contains) ?? false })
             let runs =
                 plain
                 ? [MessageBodyRun(text: message.body)]
