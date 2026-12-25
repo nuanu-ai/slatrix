@@ -1,0 +1,71 @@
+{
+  "about": "Which messages are long, by their text alone, so the same at any width and text size: eight lines, or four that are something to read, which is a heading, code or 150 characters in all. A hundred characters make a line, and every paragraph, list item, line break and line of code starts one. Blank lines count only in code. html is the event's formatted_body, or null for plain text. A long message lies on a sheet; on Android your own stays in its bubble.",
+  "cases": [
+    {
+      "name": "One line",
+      "body": "One line",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "Four names in a column",
+      "body": "Anna\nBoris\nClara\nDan",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "Seven short lines",
+      "body": "1\n2\n3\n4\n5\n6\n7",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "Eight short lines",
+      "body": "1\n2\n3\n4\n5\n6\n7\n8",
+      "html": null,
+      "long": true
+    },
+    {
+      "name": "Blank lines between four short ones",
+      "body": "1\n\n2\n\n3\n\n4",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "One paragraph of 300 characters",
+      "body": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "One paragraph of 301 characters",
+      "body": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "html": null,
+      "long": true
+    },
+    {
+      "name": "Four lines with a heading",
+      "body": "report",
+      "html": "<h3>Release check</h3><ul><li>Build is green</li><li>Tests passed</li></ul><p>Ready to ship.</p>",
+      "long": true
+    },
+    {
+      "name": "A list of four short items",
+      "body": "report",
+      "html": "<ul><li>Build is green</li><li>Tests passed</li><li>Docs</li><li>Done</li></ul>",
+      "long": false
+    },
+    {
+      "name": "Four lines of code, one of them blank",
+      "body": "report",
+      "html": "<pre><code>a = 1\n\nb = 2\nc = 3</code></pre>",
+      "long": true
+    },
+    {
+      "name": "A heading over one line",
+      "body": "report",
+      "html": "<h3>Two lines</h3><p>only</p>",
+      "long": false
+    }
+  ]
+}
