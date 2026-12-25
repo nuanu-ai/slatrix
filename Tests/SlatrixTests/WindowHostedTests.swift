@@ -1005,6 +1005,31 @@ struct WindowHostedTests {
     }
 
     // capability: app.themes
+    @Test("Under the header a list such as Later goes on in the header's own color")
+    func headerMatchesList() async throws {
+        let saved = UserDefaults.standard.object(forKey: "appearance.mode")
+        defer { UserDefaults.standard.set(saved, forKey: "appearance.mode") }
+        let harness = Harness()
+        defer { harness.close() }
+        harness.appearance.mode = .light
+        harness.window.appearance = NSAppearance(named: .aqua)
+        #expect(await harness.settle())
+        harness.menu("later")
+        /// How far the empty foot of the list is from the header over it, where neither holds anything.
+        func apart() -> CGFloat {
+            let size = harness.hosting.bounds.size
+            guard let image = harness.compositedBitmap(),
+                let header = harness.compositedColor(in: image, at: CGPoint(x: size.width / 2, y: size.height - 4)),
+                let list = harness.compositedColor(in: image, at: CGPoint(x: size.width / 2, y: 20))
+            else { return 1 }
+            return max(
+                abs(header.redComponent - list.redComponent), abs(header.greenComponent - list.greenComponent),
+                abs(header.blueComponent - list.blueComponent))
+        }
+        #expect(await eventually(timeout: .seconds(2)) { apart() < 0.005 }, "\(apart())")
+    }
+
+    // capability: app.themes
     @Test("Under the pointer a message's band is solid: no wallpaper shows past its words")
     func bandCoversWallpaper() async throws {
         let saved = ["appearance.chatWallpaper", "appearance.mode"].map {

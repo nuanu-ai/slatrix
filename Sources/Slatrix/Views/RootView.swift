@@ -120,7 +120,6 @@ struct RootView: View {
     @State private var pinPermissionRoomID: String?
     @State private var pinPermission = false
     @State private var threadRoot: ChatMessage?
-    /// Whether messages sit under the conversation's and the thread's headers, which then draw their lines.
     /// Threads left open in a conversation, by room, for this session: coming back opens them again, as in Slack.
     @State private var leftThreads: [String: ChatMessage] = [:]
     /// The thread whose "Also send to #channel" is checked; another thread starts unchecked, as in Slack.
@@ -1038,7 +1037,8 @@ struct RootView: View {
             WindowDragArea().frame(height: m.paneHeader)
                 .background(WindowButtonsCentering())
         }
-        .background(colors.ground)
+        // The header has no background of its own: it goes on from the conversation, or from the list in its place.
+        .background(screen.route == .home ? colors.ground : colors.canvas)
         .foregroundStyle(colors.textBody).ignoresSafeArea(.container, edges: .top)
     }
 
