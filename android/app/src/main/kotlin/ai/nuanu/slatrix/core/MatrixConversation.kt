@@ -304,6 +304,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     listedRoot: Boolean = false,
     /** Cached snapshot rows from a prior visit, held while the live timeline emits its first batch. */
     cachedRows: List<ConversationRow> = emptyList(),
+    /** Where the unread messages start in [cachedRows]. */
+    cachedUnread: String? = null,
     /** Loaded before anyone opens it, which [revisit] then does. */
     ahead: Boolean = false,
     private val written: WrittenThreads = WrittenThreads(),
@@ -339,7 +341,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     private val copies = outbox?.copies ?: ChannelCopies()
     private val mutableState = MutableStateFlow(
         opening(this.root, openedWith = openedWith, cachedRows = cachedRows, ownUserId = ownUserId, listedRoot = listedRoot)
-            .copy(startsAtUnread = resume)
+            .copy(startsAtUnread = resume, firstUnread = cachedUnread)
     )
     val state: StateFlow<ConversationState> = mutableState.asStateFlow()
     private val ready = CompletableDeferred<Unit>()

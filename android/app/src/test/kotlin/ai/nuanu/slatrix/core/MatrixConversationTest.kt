@@ -3029,7 +3029,7 @@ internal fun conversationItem(
     }
 }
 
-private fun readMarker() = object : TimelineItem(NoHandle) {
+internal fun readMarker() = object : TimelineItem(NoHandle) {
     override fun uniqueId(): TimelineUniqueId = TimelineUniqueId("read-marker")
     override fun asEvent(): EventTimelineItem? = null
     override fun asVirtual(): VirtualTimelineItem = VirtualTimelineItem.ReadMarker

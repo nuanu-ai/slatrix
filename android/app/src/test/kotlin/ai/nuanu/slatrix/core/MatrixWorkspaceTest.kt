@@ -833,6 +833,33 @@ class MatrixWorkspaceTest {
         assertTrue("Closing the workspace destroys all warmed room handles", client.handles.all { it.uniffiIsDestroyed })
     }
 
+    // capability: conversation.unread-line
+    @Test fun anUnreadRoomLoadedAheadShowsWhereItsUnreadMessagesStartFromItsFirstFrame() = runTest {
+        var gate: CompletableDeferred<Unit>? = null
+        val client = WorkspaceClient(beforeTimeline = { gate?.await() })
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+        val alpha = workspaceRoom("!alpha:example.org", "Alpha").copy(unread = UnreadBadge.Bold, resumeAt = "\$m5")
+        workspace.warm(listOf(alpha.id))
+        runCurrent()
+        client.emit(listOf(TimelineDiff.Reset((1..5).map { conversationItem("m$it", "\$m$it", "Message $it") } + readMarker() +
+            (6..45).map { conversationItem("m$it", "\$m$it", "Message $it") })))
+        runCurrent()
+
+        val openGate = CompletableDeferred<Unit>()
+        gate = openGate
+        workspace.open(alpha)
+        val waiting = requireNotNull(workspace.selected.value).waiting()
+        runCurrent()
+        for (state in listOf(waiting, requireNotNull(workspace.selected.value?.conversation).state.value)) {
+            assertTrue("Still what was loaded ahead", state.preview)
+            assertEquals("\$m6", state.firstUnread)
+            assertTrue(state.startsAtUnread)
+            assertTrue("Its rows reach back to it", state.rows.any { (it as? ConversationMessage)?.eventId == "\$m6" })
+        }
+        openGate.complete(Unit)
+        workspace.close()
+    }
+
     @Test fun warmingASparseRoomBackPaginatesOnePageSoFirstOpenIsNotBlank() = runTest {
         val paged = java.util.concurrent.CopyOnWriteArrayList<String>()
         val betaStarted = CompletableDeferred<Unit>()

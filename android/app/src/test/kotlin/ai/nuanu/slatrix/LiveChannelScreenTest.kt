@@ -881,6 +881,37 @@ class LiveChannelScreenTest {
         compose.onNodeWithText("New").assertIsDisplayed()
     }
 
+    // capability: conversation.unread-line
+    @Test fun anUnreadConversationOpensAtItsNewLineFromItsCachedRowsAndStaysThereAsTheLiveOnesTakeOver() {
+        val many = (1..60).map { message("Message $it", minutes = it) }
+        var landed = 0
+        var read = 0
+        val state = mutableStateOf(ConversationState(many, preview = true, hasMore = false, firstUnread = "\$Message 40", startsAtUnread = true))
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, { read++ }, {}, {}, {}, onLanded = { landed++ })
+            }
+        }
+        val opened = compose.onNodeWithText("New").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("Message 60").assertIsNotDisplayed()
+        assertEquals("Nothing is read or settled by what may be out of date", 0 to 0, landed to read)
+        // No count yet: around an older message there is none, and it would only blink.
+        compose.onNodeWithContentDescription("Jump to recent messages").assertIsDisplayed()
+
+        compose.mainClock.autoAdvance = false
+        fun own(prefix: String, rows: List<ConversationMessage>) = rows.map { it.copy(id = "$prefix-${it.id}") }
+        // The conversation's own rows, live with one that came meanwhile, or loaded around where the unread ones start.
+        for (rows in listOf(state.value.copy(rows = own("around", many.drop(20).dropLast(5)), loading = false, preview = false, focused = true, hasMore = true),
+            state.value.copy(rows = own("live", many + message("Message 61", minutes = 61)), loading = false, preview = false))) {
+            compose.runOnUiThread { state.value = rows }
+            repeat(20) {
+                compose.mainClock.advanceTimeByFrame()
+                assertEquals("Focused ${rows.focused}, frame $it", opened, compose.onNodeWithText("New").fetchSemanticsNode().boundsInRoot)
+            }
+        }
+        assertEquals(1, landed)
+    }
+
     // capability: conversation.jump-to-newest
     @Test fun aReaderWhoScrolledUpGetsBackToTheNewestFromAButtonOverTheComposer() {
         val many = (1..200).map { message("Message $it", minutes = it) }

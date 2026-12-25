@@ -192,11 +192,11 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     // Counts messages, not the list's rows, where a run of photos is one.
     val messages by rememberUpdatedState(state.rows)
     val position = remember(list) { ReadingPosition(seen, ways, pendingWay, { messages }, { around }) }
-    // Decided as it opens: nothing that arrives while it's open, read as it comes, adds a line.
-    if (!newLine.decided && ready && state.rows.any { it is ConversationMessage && it.eventId != null && it.eventId == state.firstUnread }) {
+    // Decided as it opens: nothing that arrives while it's open, read as it comes, adds a line. Cached rows that hold it will do.
+    if (!newLine.decided && (ready || state.startsAtUnread) && state.rows.any { it is ConversationMessage && it.eventId != null && it.eventId == state.firstUnread }) {
         newLine.at = state.firstUnread
     }
-    if (!newLine.decided && ready && state.rows.any { it is ConversationMessage }) {
+    if (!newLine.decided && (newLine.at != null || ready && state.rows.any { it is ConversationMessage })) {
         newLine.decided = true
         newLine.start = newLine.at.takeIf { !isThread && state.startsAtUnread && state.highlight == null && !landed }
         newLine.back = place?.takeIf { (id) -> newLine.start == null && (state.highlight == null || landed) && state.rows.any { it.id == id } }
@@ -340,11 +340,16 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         following = true
         onSendShown()
     }
-    val previous = remember { object { var rows = emptyList<ConversationRow>(); var jump = 0; var focused = false; var swapped = false } }
+    // Opened at an older message, the button stays over the newest loaded one, so the list keeps room for it from its
+    // first rows. Scrolled away, the newest is off screen and the room would only move what the reader is looking at.
+    val jumpRoom = if (state.focused) UiMetrics.Touch + UiMetrics.GapLarge else UiMetrics.GapSmall
+    val jumpRoomPixels = with(LocalDensity.current) { jumpRoom.roundToPx() }
+    val previous = remember { object { var rows = emptyList<ConversationRow>(); var jump = 0; var focused = false; var swapped = false; var room = jumpRoomPixels } }
     // A jump lights its message up, bringing it a third of the way into the screen unless all of it shows already.
     var lit by remember(opensAt, state.jump) { mutableStateOf<String?>(null) }
     val highlightAlpha = remember(opensAt, state.jump) { Animatable(0f) }
     val land by rememberUpdatedState(onLanded)
+    val live by rememberUpdatedState(ready)
     LaunchedEffect(opensAt, state.jump, newLine.decided, isThread) {
         val target = opensAt ?: return@LaunchedEffect
         val index = snapshotFlow {
@@ -379,6 +384,9 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                             if (delta != 0) list.scrollBy(delta.toFloat())
                         }
                     }
+                    jumped = true
+                    // The conversation counts it as opened only once it has rows of its own.
+                    snapshotFlow { live }.first { it }
                     land()
                     return@LaunchedEffect
                 }
@@ -451,8 +459,16 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         }
     }
     SideEffect {
+        val before by lazy(LazyThreadSafetyMode.NONE) { previous.rows.filter { it.messages.isNotEmpty() }.associateBy { it.id } }
+        // Rows to hold on to: an older photo that joins a run takes its row over.
+        val kept by lazy(LazyThreadSafetyMode.NONE) { shown.filter { it == before[it.id] }.mapTo(mutableSetOf<Any>()) { it.id } }
+        // Cached rows, live ones and those around a message have IDs of their own, so there its event finds a row again.
+        fun now(key: Any) = if (kept.isNotEmpty()) shown.indexOfLast { it.id == key && key in kept }
+            else before[key]?.messages?.firstNotNullOfOrNull { it.eventId }?.let { event -> shown.indexOfLast { it.holds(event) } } ?: -1
+        fun held() = list.layoutInfo.inViewport().lastOrNull { now(it.key) >= 0 }
         if (opened && !isThread && (previous.focused != state.focused || previous.jump != state.jump && previous.rows !== shown &&
-                state.rows.mapTo(HashSet()) { it.id }.let { ids -> previous.rows.none { it.id in ids } })) {
+                state.rows.mapTo(HashSet()) { it.id }.let { ids -> previous.rows.none { it.id in ids } }) &&
+            !(previous.jump == state.jump && jumped && !following && held() != null)) {
             // Other rows altogether: they show by their message, or at the newest, from their first frame.
             val index = shown.indexOfLast(::opens)
             previous.swapped = index >= 0
@@ -463,10 +479,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         previous.focused = state.focused
         previous.jump = state.jump
         if (previous.rows !== shown) {
-            val before = previous.rows.filter { it.messages.isNotEmpty() }.associateBy { it.id }
             val changed = shown.any { row -> before[row.id]?.let { it != row } == true }
-            // Rows to hold on to: an older photo that joins a run takes its row over.
-            val kept = shown.filter { it == before[it.id] }.mapTo(mutableSetOf<Any>()) { it.id }
             if (isThread) {
                 // Keep a scrolled-down thread reading row still when older replies prepend above it; stay put at root top
                 // and let bottom-following keep up when the newest reply grows in place.
@@ -483,12 +496,11 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 jumped && !arrivals.riding && !list.isScrollInProgress && !list.atBottom(false)) {
                 // Reverse layout anchors the bottom row, and finds it again only within 100 rows of where it was. While
                 // reading history, keep an unchanged in-viewport reading row instead, however many came.
-                val anchor = list.layoutInfo.inViewport().lastOrNull { it.key in kept }
-                val index = anchor?.let { item -> shown.indexOfLast { it.id == item.key } } ?: -1
-                if (index >= 0) list.requestScrollToItem(shown.size - index, -checkNotNull(anchor).offset)
+                held()?.let { list.requestScrollToItem(shown.size - now(it.key), jumpRoomPixels - previous.room - it.offset) }
             }
             previous.rows = shown
         }
+        previous.room = jumpRoomPixels
     }
     val loadNewer by rememberUpdatedState(onLoadNewer)
     // Asks each time the newest message comes into view, and again after a page while it stays there.
@@ -669,9 +681,6 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
             // Away as soon as new messages would no longer follow, even within a newest message taller than the screen.
             val away by remember(isThread) { derivedStateOf { !list.atBottom(isThread) && !arrivals.riding } }
             val jumpShows = (jumped || opened) && (state.focused || away)
-            // Opened at an older message, the button stays over the newest loaded one, so the list keeps room for it from its
-            // first rows. Scrolled away, the newest is off screen and the room would only move what the reader is looking at.
-            val jumpRoom = if (state.focused) UiMetrics.Touch + UiMetrics.GapLarge else UiMetrics.GapSmall
             val listPadding = remember(bars, jumpRoom) { bars.deferred(topExtra = UiMetrics.GapSmall, bottomExtra = jumpRoom) }
             // Attach imeNestedScroll only while the IME is open so scrolling down drags the keyboard down 1:1 without
             // initiating phantom inset control requests when the keyboard is already closed.
@@ -763,7 +772,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                 }
             }
             val jumps = rememberCoroutineScope()
-            JumpButtons(jumpShows, position.back.isNotEmpty(), { position.below }, onNewest = {
+            JumpButtons(jumpShows, position.back.isNotEmpty(), { if (ready) position.below else 0 }, onNewest = {
                 following = true
                 onShowNewest()
                 if (!state.focused) jumps.launch { list.toNewest(isThread, reach) }
