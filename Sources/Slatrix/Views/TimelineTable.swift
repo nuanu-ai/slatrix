@@ -1068,7 +1068,10 @@ struct TimelineTable: NSViewRepresentable {
         floatingDayID = day?.id
         for id in [previous, day?.id] { if let row = id.flatMap({ index[$0] }) { refresh(row) } }
         if let day {
-            if previous == nil { fadeInDay(atOnce: day.frame.intersects(day.place)) }
+            floatingDay.isHidden = false
+            // Where the word already is, it would blink.
+            floatingDay.layer?.removeAnimation(forKey: Self.fadeKey)
+            if previous == nil, !day.frame.intersects(day.place) { fadeInDay() }
         } else {
             // Above the first divider's place the day is that divider again.
             if let top { leaveDay(top) }
@@ -1108,19 +1111,15 @@ struct TimelineTable: NSViewRepresentable {
         DispatchQueue.main.asyncAfter(deadline: .now() + Policy.DayGlimpse.rest, execute: work)
     }
 
-    /// `atOnce` where the word already is, which would blink otherwise.
-    private func fadeInDay(atOnce: Bool) {
-        let layer = floatingDay.layer
-        let leaving = layer?.animation(forKey: Self.leaveKey) != nil
+    private func fadeInDay() {
+        guard Motion.hoverInDuration > 0 else { return }
         let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = leaving ? layer?.presentation()?.opacity ?? 0 : 0
+        fade.fromValue = 0
         fade.toValue = 1
         fade.duration = Motion.hoverInDuration
         fade.fillMode = .backwards
         fade.timingFunction = Motion.curve
-        layer?.removeAnimation(forKey: Self.leaveKey)
-        floatingDay.isHidden = false
-        if !atOnce, Motion.hoverInDuration > 0 { layer?.add(fade, forKey: Self.fadeKey) }
+        floatingDay.layer?.add(fade, forKey: Self.fadeKey)
     }
 
     /// Fades the pill as the reader rests. Next to its own word it goes back to the word's place, the two as one, or
@@ -1136,6 +1135,13 @@ struct TimelineTable: NSViewRepresentable {
             }
         }
         Self.fadeOut(floatingDay, over: Motion.hoverOutDuration)
+    }
+
+    /// The list moves: a pill on its way out would stay behind, over its word again or beside it.
+    private func dropLeavingDay() {
+        guard let layer = floatingDay.layer, layer.animation(forKey: Self.leaveKey) != nil else { return }
+        layer.removeAnimation(forKey: Self.leaveKey)
+        Self.follow(nil, with: layer)
     }
 
     /// Where the floating day is drawn, from the pane's top as `places` has the rows.
@@ -1500,6 +1506,7 @@ struct TimelineTable: NSViewRepresentable {
     /// the first frame, so a change landing meanwhile still finds the reader's place.
     private func glide(to position: Policy.Position) {
         clearHover()
+        dropLeavingDay()
         applying = true
         stopGliding()
         let start = self.position(live: false)
@@ -1644,6 +1651,7 @@ struct TimelineTable: NSViewRepresentable {
             cell.fade()
         }
         guard up > 0 || down < 0 || !arrived.isEmpty else { return }
+        dropLeavingDay()
         stirred = true
         table.travel = reach
         arriving.formUnion(arrived)
@@ -1739,13 +1747,13 @@ struct TimelineTable: NSViewRepresentable {
 
     /// The rows are drawn in their places from now on.
     private func stopTravel() {
+        dropLeavingDay()
         guard stirred else { return }
         stirred = false
         table.travel = 0...0
         arriving = []
         table.enumerateAvailableRowViews { rowView, _ in Self.rest(rowView) }
         for layer in [toolbar.layer, floatingDay.layer] { if let layer { Self.follow(nil, with: layer) } }
-        floatingDay.layer?.removeAnimation(forKey: Self.leaveKey)
     }
 
     private static func rest(_ rowView: NSTableRowView) {
