@@ -252,6 +252,32 @@ struct TimelineScrollPolicyTests {
         #expect(Policy.showsJumpToLatest(viewport, live: true, scrolledByReader: scrolledByReader) == shows)
     }
 
+    // capability: conversation.floating-date
+    @Test(
+        "The day at the top floats once the reader is well on the way, in another day or at a message, until they rest")
+    func dayGlimpse() {
+        var glimpse = Policy.DayGlimpse()
+        glimpse.scrolled(by: 100, intoAnotherDay: false)
+        glimpse.scrolled(by: -60, intoAnotherDay: false)
+        glimpse.scrolled(by: 60, intoAnotherDay: false)
+        #expect(!glimpse.shows)
+        glimpse.scrolled(by: 20, intoAnotherDay: false)
+        #expect(glimpse.shows)
+        // Back near the start it is the same way still.
+        glimpse.scrolled(by: -110, intoAnotherDay: false)
+        #expect(glimpse.shows)
+        glimpse.rested()
+        #expect(!glimpse.shows)
+        // The next way starts over.
+        glimpse.scrolled(by: -119, intoAnotherDay: false)
+        #expect(!glimpse.shows)
+        glimpse.scrolled(by: 1, intoAnotherDay: true)
+        #expect(glimpse.shows)
+        glimpse.rested()
+        glimpse.jumped()
+        #expect(glimpse.shows)
+    }
+
     @Test("Jump to recent always shows in a timeline opened at an older message, which never shows new ones")
     func jumpToRecentFocused() {
         for top: CGFloat in [0, 5_400] {

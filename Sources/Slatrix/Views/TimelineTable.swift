@@ -270,10 +270,13 @@ struct TimelineTable: NSViewRepresentable {
     private var covered = false
     private var pendingFocus: String?
     private var hoveredID: String?
-    /// The pill of the day at the top, over the rows once its divider has scrolled up to where it stays; the divider
-    /// keeps only its rules then. Slack leaves it there at rest too.
+    /// The pill of the day at the top, over the rows while the reader is on the move past its divider, which is an
+    /// empty place then.
     private let floatingDay = TimelineFloatingDayView(rootView: nil)
     private var floatingDayID: String?
+    private var topDayID: String?
+    private var dayGlimpse = Policy.DayGlimpse()
+    private var dayRest: DispatchWorkItem?
     /// The rows of the day dividers.
     private var days: [Int] = []
     private let toolbar = TimelineToolbarView(rootView: nil)
@@ -395,6 +398,7 @@ struct TimelineTable: NSViewRepresentable {
         }
         configuration.scroller.bottom = { [weak self] in
             self?.glide(to: .bottom)
+            self?.glimpseDay()
             self?.afterScroll()
         }
         configuration.scroller.anchor = { [weak self] in self?.screenAnchor() }
@@ -1041,35 +1045,103 @@ struct TimelineTable: NSViewRepresentable {
         DispatchQueue.main.async { matrix.showed(shown, newest: newest, since: jump.id) }
     }
 
-    /// Floats the day of what is at the top under the header: its divider's own row, stopped there, until the next
-    /// divider pushes it up.
-    private func placeDay() {
-        var id: String?
-        defer {
-            if id != floatingDayID {
-                let previous = floatingDayID.flatMap { index[$0] }
-                floatingDayID = id
-                floatingDay.isHidden = id == nil
-                for row in [previous, id.flatMap { index[$0] }] { if let row { refresh(row) } }
+    /// Floats the day of what is at the top under the header while the reader is on the move. `step` is how far they
+    /// just scrolled.
+    private func placeDay(scrolledBy step: CGFloat? = nil) {
+        let top = dayAtTop()
+        if let step {
+            dayGlimpse.scrolled(by: step, intoAnotherDay: top?.id != topDayID)
+            restDay()
+        }
+        topDayID = top?.id
+        let day = dayGlimpse.shows ? top : nil
+        if let day, let context = configuration?.context, let appearance = context.appearance {
+            let frame = scrollView.convert(day.frame, from: table)
+            if floatingDay.frame != frame { floatingDay.frame = frame }
+            let pill = TimelineFloatingDay(
+                label: day.label, isThread: context.isThread, metrics: context.metrics,
+                displayScale: context.displayScale, appearance: appearance)
+            if floatingDay.rootView != pill { floatingDay.rootView = pill }
+        }
+        guard day?.id != floatingDayID else { return }
+        let previous = floatingDayID
+        floatingDayID = day?.id
+        for id in [previous, day?.id] { if let row = id.flatMap({ index[$0] }) { refresh(row) } }
+        if let day {
+            floatingDay.isHidden = false
+            // Where the word already is, it would blink.
+            floatingDay.layer?.removeAnimation(forKey: Self.fadeKey)
+            if previous == nil, !day.frame.intersects(day.place) { fadeInDay() }
+        } else {
+            // Above the first divider's place the day is that divider again.
+            if let top { leaveDay(top) }
+            floatingDay.isHidden = true
+        }
+    }
+
+    /// The day of what is at the top, its divider's `place`, and the `frame` that has it stop under the header until
+    /// the next divider pushes it up.
+    private func dayAtTop() -> (id: String, label: String, place: NSRect, frame: NSRect)? {
+        guard opened, let context = configuration?.context else { return nil }
+        let rest = viewport.top + context.metrics.sp8 - context.metrics(TimelineDayDivider.gap)
+        let top = table.row(at: NSPoint(x: 1, y: rest))
+        guard let day = Policy.day(at: top, in: days), case .day(let label) = rows[days[day]].kind else { return nil }
+        let place = table.rect(ofRow: days[day])
+        let next = days.dropFirst(day + 1).first.map { table.rect(ofRow: $0).minY - place.height }
+        var frame = place
+        frame.origin.y = min(rest, next ?? rest)
+        return (rows[days[day]].id, label, place, frame)
+    }
+
+    /// The reader is somewhere else at once.
+    private func glimpseDay() {
+        dayGlimpse.jumped()
+        restDay()
+    }
+
+    private func restDay() {
+        dayRest?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.dayGlimpse.rested()
+                self?.placeDay()
             }
         }
-        guard opened, let context = configuration?.context, let appearance = context.appearance else { return }
-        let m = context.metrics
-        let rest = viewport.top + m.sp8 - m(TimelineDayDivider.gap)
-        let top = table.row(at: NSPoint(x: 1, y: rest))
-        guard let day = Policy.day(at: top, in: days), case .day(let label) = rows[days[day]].kind else {
-            return
+        dayRest = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Policy.DayGlimpse.rest, execute: work)
+    }
+
+    private func fadeInDay() {
+        guard Motion.hoverInDuration > 0 else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = Motion.hoverInDuration
+        fade.fillMode = .backwards
+        fade.timingFunction = Motion.curve
+        floatingDay.layer?.add(fade, forKey: Self.fadeKey)
+    }
+
+    /// Fades the pill as the reader rests. Next to its own word it goes back to the word's place, the two as one, or
+    /// the day would show twice.
+    private func leaveDay(_ day: (id: String, label: String, place: NSRect, frame: NSRect)) {
+        if day.frame.intersects(day.place), Motion.travelDuration > 0,
+            let rowView = index[day.id].flatMap({ table.rowView(atRow: $0, makeIfNecessary: false) })
+        {
+            stirred = true
+            floatingDay.frame = scrollView.convert(day.place, from: table)
+            for layer in Self.layers(of: rowView) + [floatingDay.layer].compactMap(\.self) {
+                Self.slide(layer, from: day.frame.minY - day.place.minY, key: "day")
+            }
         }
-        id = rows[days[day]].id
-        var frame = table.rect(ofRow: days[day])
-        let next = days.dropFirst(day + 1).first.map { table.rect(ofRow: $0).minY - frame.height }
-        frame.origin.y = min(rest, next ?? rest)
-        frame = scrollView.convert(frame, from: table)
-        if floatingDay.frame != frame { floatingDay.frame = frame }
-        let pill = TimelineFloatingDay(
-            label: label, isThread: context.isThread, metrics: m, displayScale: context.displayScale,
-            appearance: appearance)
-        if floatingDay.rootView != pill { floatingDay.rootView = pill }
+        Self.fadeOut(floatingDay, over: Motion.hoverOutDuration)
+    }
+
+    /// The list moves: a pill on its way out would stay behind, over its word again or beside it.
+    private func dropLeavingDay() {
+        guard let layer = floatingDay.layer, layer.animation(forKey: Self.leaveKey) != nil else { return }
+        layer.removeAnimation(forKey: Self.leaveKey)
+        Self.follow(nil, with: layer)
     }
 
     /// Where the floating day is drawn, from the pane's top as `places` has the rows.
@@ -1434,6 +1506,7 @@ struct TimelineTable: NSViewRepresentable {
     /// the first frame, so a change landing meanwhile still finds the reader's place.
     private func glide(to position: Policy.Position) {
         clearHover()
+        dropLeavingDay()
         applying = true
         stopGliding()
         let start = self.position(live: false)
@@ -1578,6 +1651,7 @@ struct TimelineTable: NSViewRepresentable {
             cell.fade()
         }
         guard up > 0 || down < 0 || !arrived.isEmpty else { return }
+        dropLeavingDay()
         stirred = true
         table.travel = reach
         arriving.formUnion(arrived)
@@ -1592,17 +1666,7 @@ struct TimelineTable: NSViewRepresentable {
                 self.arriving = []
             }
         }
-        func slide(_ way: CGFloat, _ layer: CALayer?) {
-            let animation = CABasicAnimation(keyPath: "position.y")
-            animation.isAdditive = true
-            animation.fromValue = way
-            animation.toValue = 0
-            animation.duration = Motion.travelDuration
-            // A frame rounded to just before the start still shows the row where it was.
-            animation.fillMode = .backwards
-            animation.timingFunction = Motion.curve
-            layer?.add(animation, forKey: "\(Self.travelKey).\(travel)")
-        }
+        func slide(_ way: CGFloat, _ layer: CALayer?) { Self.slide(layer, from: way, key: "\(travel)") }
         // A day that floats from now on goes on from where its divider is drawn.
         if let id = floatingDayID, Motion.travelDuration > 0, let layer = floatingDay.layer {
             if day?.id != id {
@@ -1626,6 +1690,18 @@ struct TimelineTable: NSViewRepresentable {
         for row in others.reversed() where row <= first { join(row, from: 1) }
         CATransaction.commit()
         placeToolbar()
+    }
+
+    private static func slide(_ layer: CALayer?, from way: CGFloat, key: String) {
+        let animation = CABasicAnimation(keyPath: "position.y")
+        animation.isAdditive = true
+        animation.fromValue = way
+        animation.toValue = 0
+        animation.duration = Motion.travelDuration
+        // A frame rounded to just before the start still shows the row where it was.
+        animation.fillMode = .backwards
+        animation.timingFunction = Motion.curve
+        layer?.add(animation, forKey: "\(travelKey).\(key)")
     }
 
     /// Has a row that came in with a change move with the nearest one shown above (`side` -1) or below it, and one that
@@ -1671,6 +1747,7 @@ struct TimelineTable: NSViewRepresentable {
 
     /// The rows are drawn in their places from now on.
     private func stopTravel() {
+        dropLeavingDay()
         guard stirred else { return }
         stirred = false
         table.travel = 0...0
@@ -1786,18 +1863,19 @@ struct TimelineTable: NSViewRepresentable {
         pendingFocus = nil
         scrolledByReader = true
         let top = scrollView.contentView.bounds.minY
-        if top != lastTop { scrollingUp = top < lastTop }
-        lastTop = top
+        let step = top - lastTop
+        if step != 0 { scrollingUp = step < 0 }
         let reading = opened ? position() : nil
         applying = true
         settle(keeping: nil)
         applying = false
         noteJump(from: reading)
-        afterScroll()
+        afterScroll(by: step)
     }
 
-    /// Reports the viewport's state, keeps the hover with the pointer and loads history ahead of the reader.
-    private func afterScroll() {
+    /// Reports the viewport's state, keeps the hover with the pointer and loads history ahead of the reader. `step` is
+    /// how far the reader scrolled, nil for the app's own moves.
+    private func afterScroll(by step: CGFloat? = nil) {
         guard let configuration else { return }
         closeGap()
         if let shown = pendingFocus.flatMap(id(showing:)) {
@@ -1810,7 +1888,8 @@ struct TimelineTable: NSViewRepresentable {
             }
             if !configuration.context.isThread { Performance.finishOnScreen(.roomOpen, ["rows": rows.count]) }
         }
-        placeDay()
+        lastTop = scrollView.contentView.bounds.minY
+        placeDay(scrolledBy: step)
         updateHover()
         let inView = rowsInView
         followReading(inView)
@@ -1881,6 +1960,7 @@ struct TimelineTable: NSViewRepresentable {
         pendingFocus = nil
         guard let configuration, let jump = configuration.jumpID else { return }
         landedJump = jump
+        glimpseDay()
         // SwiftUI state; never changed from inside its own update or layout.
         DispatchQueue.main.async { [weak self] in
             guard self?.scrollView.window != nil else { return }
@@ -2149,20 +2229,9 @@ struct TimelineTable: NSViewRepresentable {
 
     private func hideToolbar(fading: Bool = false) {
         stopWaiting()
-        if fading, !toolbar.isHidden, Motion.hoverOutDuration > 0 {
-            // Already hidden to everything but the eye, so neither the pointer nor the next row waits for it.
-            let seen = CABasicAnimation(keyPath: "hidden")
-            seen.fromValue = false
-            seen.toValue = false
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = toolbar.layer?.presentation()?.opacity ?? 1
-            fade.toValue = 0
-            let leave = CAAnimationGroup()
-            leave.animations = [seen, fade]
+        if fading, !toolbar.isHidden {
             // Nearly gone by the time they can show in the next row.
-            leave.duration = Motion.hoverOutDuration / 2
-            leave.timingFunction = Motion.curve
-            toolbar.layer?.add(leave, forKey: Self.leaveKey)
+            Self.fadeOut(toolbar, over: Motion.hoverOutDuration / 2)
         } else if !fading {
             toolbar.layer?.removeAnimation(forKey: Self.leaveKey)
         }
@@ -2170,6 +2239,24 @@ struct TimelineTable: NSViewRepresentable {
         toolbar.point(at: nil, reaching: false)
         aimPhoto()
         lookUnder(nil)
+    }
+
+    /// Fades out a view about to hide. It is hidden to everything but the eye, so nothing waits for it.
+    private static func fadeOut(_ view: NSView, over duration: TimeInterval) {
+        guard duration > 0 else { return }
+        let seen = CABasicAnimation(keyPath: "hidden")
+        seen.fromValue = false
+        seen.toValue = false
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = view.layer?.presentation()?.opacity ?? 1
+        fade.toValue = 0
+        let leave = CAAnimationGroup()
+        leave.animations = [seen, fade]
+        leave.duration = duration
+        // As in `slide`, or it would be gone for a frame first.
+        leave.fillMode = .backwards
+        leave.timingFunction = Motion.curve
+        view.layer?.add(leave, forKey: leaveKey)
     }
 
     /// The message of a row that the pointer means: a grid's picture under it, or the last one it came to there.

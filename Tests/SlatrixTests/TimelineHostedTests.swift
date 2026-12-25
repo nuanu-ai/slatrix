@@ -4520,6 +4520,13 @@ extension TimelineHostedTests {
             }
     }
 
+    /// The reader scrolls up and back, so the day floats for a moment.
+    private func wiggle(_ harness: Harness) {
+        let top = harness.clip.bounds.minY
+        harness.scroll(toTop: top - 130)
+        harness.scroll(toTop: top)
+    }
+
     /// The day dividers' rows, with the label of each.
     private func dividers(_ harness: Harness) throws -> [(label: String, frame: NSRect)] {
         let table = try #require(harness.scrollView?.documentView as? NSTableView)
@@ -4574,6 +4581,109 @@ extension TimelineHostedTests {
     }
 
     // capability: conversation.floating-date
+    @Test("The day floats only while the reader is on the move, and at rest its word is in the list")
+    func dayLeavesAtRest() async throws {
+        let saved = UserDefaults.standard.object(forKey: "appearance.chatWallpaper")
+        defer { UserDefaults.standard.set(saved, forKey: "appearance.chatWallpaper") }
+        let harness = try await conversation(Self.daily(64))
+        defer { harness.close() }
+        harness.appearance.chatWallpaper = false
+        #expect(floatingDay(harness) == nil, "Opening is not the reader's")
+        let day = try dividers(harness)[5]
+        let word = NSRect(x: day.frame.midX - 40, y: day.frame.minY + TimelineDayDivider.gap + 2, width: 80, height: 14)
+        harness.scroll(toTop: day.frame.minY - Self.insets.top - 10)
+        #expect(await eventually { floatingDay(harness) == nil })
+        let inList = try drawing(word, in: harness)
+        // A few points take its divider past where the day floats.
+        harness.scroll(toTop: day.frame.minY - Self.insets.top + TimelineDayDivider.gap - 4)
+        #expect(floatingDay(harness)?.label == day.label)
+        #expect(try drawing(word, in: harness) != inList)
+        let floated = try #require(floatingDay(harness)).frame.minY
+        #expect(await eventually { floatingDay(harness) == nil })
+        // Its word goes on from where the day floated, so the two never show side by side.
+        harness.hold(at: 0)
+        let row = try #require(
+            Harness.views(in: harness.clip).compactMap { $0 as? TimelineCell }.first {
+                $0.window != nil && $0.entry?.kind == .day(day.label)
+            }?.superview?.layer)
+        let lag = try #require(row.presentation()).position.y - row.position.y
+        #expect(abs(lag - (floated - day.frame.minY)) < 0.5)
+        #expect(await finish(harness))
+        #expect(await eventually { (try? drawing(word, in: harness)) == inList })
+        // Within a day a nudge shows nothing, and a way through it does.
+        let rest = harness.clip.bounds.minY
+        harness.scroll(toTop: rest + 60)
+        #expect(floatingDay(harness) == nil)
+        harness.scroll(toTop: rest + 130)
+        #expect(floatingDay(harness)?.label == day.label)
+    }
+
+    // capability: conversation.floating-date
+    @Test("What the app moves by itself shows no day, and a jump to a message does")
+    func dayShowsAfterJump() async throws {
+        let messages = Self.daily(64)
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        harness.service.messages = Self.messages(0..<20, prefix: "Older") + messages + arriving(0..<3)
+        #expect(await eventually { harness.cell(showing: "New-2") != nil && harness.still })
+        #expect(floatingDay(harness) == nil)
+        harness.window.setContentSize(NSSize(width: 500, height: 400))
+        await settle(harness) { harness.clip.bounds.width == 500 }
+        #expect(floatingDay(harness) == nil)
+        // Nor does what it moved count toward the reader's own way.
+        harness.scroll(toTop: harness.clip.bounds.minY - 5)
+        #expect(floatingDay(harness) == nil)
+        harness.service.jump = MessageJump(roomID: Self.room.id, eventID: messages[20].eventID)
+        #expect(await eventually { floatingDay(harness) != nil })
+        #expect(await eventually { floatingDay(harness) == nil })
+    }
+
+    // capability: conversation.floating-date
+    @Test("A day on its way out is gone as soon as the list moves under it", arguments: [false, true])
+    func dayGivesWay(toArrival: Bool) async throws {
+        let messages = Self.daily(64)
+        let harness = try await conversation(messages)
+        defer { harness.close() }
+        let layer = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineFloatingDayView }.first?.layer)
+        wiggle(harness)
+        try #require(floatingDay(harness) != nil)
+        try #require(await eventually { floatingDay(harness) == nil })
+        CATransaction.flush()
+        // It holds at its first frame, so it never ends by itself.
+        layer.speed = 0
+        try #require(layer.presentation()?.isHidden == false)
+        if toArrival {
+            harness.service.messages = messages + arriving(0..<1)
+            try #require(await eventually { harness.cell(showing: "New-0") != nil })
+        } else {
+            harness.scroll(toTop: harness.clip.bounds.minY - 50)
+        }
+        CATransaction.flush()
+        #expect(layer.presentation()?.isHidden == true)
+    }
+
+    // capability: conversation.floating-date
+    @Test("The next day takes over from its word at once, though the one before was still fading in")
+    func dayTakesOverMidFade() async throws {
+        let harness = try await conversation(Self.daily(64))
+        defer { harness.close() }
+        let day = try dividers(harness)[5]
+        let layer = try #require(
+            Harness.views(in: harness.hosting).compactMap { $0 as? TimelineFloatingDayView }.first?.layer)
+        // The fade holds at its first frame.
+        layer.speed = 0
+        harness.scroll(toTop: day.frame.minY - Self.insets.top - 10)
+        try #require(floatingDay(harness).map { $0.label != day.label } == true)
+        CATransaction.flush()
+        try #require(layer.presentation()?.opacity == 0)
+        harness.scroll(toTop: day.frame.minY - Self.insets.top + 10)
+        try #require(floatingDay(harness)?.label == day.label)
+        CATransaction.flush()
+        #expect(layer.presentation()?.opacity == 1)
+    }
+
+    // capability: conversation.floating-date
     @Test("A divider's day floats from its own place, and leaves no second one in its row as the row goes on")
     func dayTakesOverInPlace() async throws {
         let saved = UserDefaults.standard.object(forKey: "appearance.chatWallpaper")
@@ -4599,7 +4709,7 @@ extension TimelineHostedTests {
     }
 
     // capability: conversation.floating-date
-    @Test("A conversation opened at its New line has the day centred on the line")
+    @Test("At the New line a conversation opens at, the day floats centred on the line")
     func dayOnNewLine() async throws {
         let messages = Self.daily(64)
         let harness = Harness(messages: messages)
@@ -4611,6 +4721,9 @@ extension TimelineHostedTests {
         await settle(harness) { harness.top(of: messages[35].body) != nil }
         let line = try #require(
             Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first { $0.entry?.id == "unread" })
+        let opened = harness.clip.bounds.minY
+        harness.scroll(toTop: opened + 200)
+        harness.scroll(toTop: opened)
         // Both are 18 pt tall at the end of what they are drawn in.
         let pill = try #require(floatingDay(harness)).frame.maxY
         #expect(abs(line.convert(line.bounds, to: harness.scrollView?.documentView).maxY - pill) < 0.5)
@@ -4683,6 +4796,7 @@ extension TimelineHostedTests {
         }
         let before = try #require(drawn(divider()))
         let float = try #require(Harness.views(in: harness.hosting).compactMap { $0 as? TimelineFloatingDayView }.first)
+        wiggle(harness)
         // What moves holds at its first frame.
         float.layer?.speed = 0
         harness.service.messages = old + arriving(1..<2)
@@ -4692,6 +4806,7 @@ extension TimelineHostedTests {
         #expect(await eventually { drawn(float).map { abs($0 - float.frame.minY) < 0.5 } == true })
         // A deletion that brings the divider back down has it go on from there.
         try #require(await eventually { harness.still })
+        wiggle(harness)
         let floated = try #require(drawn(float))
         harness.service.messages = old
         try #require(await eventually { floatingDay(harness)?.label != day.label })
@@ -4699,6 +4814,7 @@ extension TimelineHostedTests {
         #expect(abs(try #require(drawn(divider())) - floated) < 1)
         // As it does back from halfway up, over its own ground.
         #expect(await finish(harness))
+        wiggle(harness)
         harness.service.messages = old + arriving(1..<2)
         try #require(await eventually { floatingDay(harness)?.label == day.label })
         harness.service.messages = old
@@ -4719,7 +4835,9 @@ extension TimelineHostedTests {
             NSSize(width: 620, height: harness.clip.bounds.maxY - day.frame.minY + Self.insets.top + 160))
         await settle(harness) { harness.still }
         harness.service.messages = old + arriving(1..<2) + arriving(3..<8)
-        try #require(await eventually { floatingDay(harness)?.label == day.label && harness.still })
+        try #require(await eventually { harness.cell(showing: "New-7") != nil && harness.still })
+        wiggle(harness)
+        try #require(floatingDay(harness)?.label == day.label)
         let float = try #require(floatingDay(harness)?.view)
         // The days' own drawing, not their rows' margins.
         func drawn(_ view: NSView) throws -> CGRect {
