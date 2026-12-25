@@ -38,7 +38,7 @@ enum MessageSheet: Hashable {
             for unit in run.text.utf16 {
                 if unit == 10 {
                     endLine(code: run.block.code)
-                } else if !run.marker {
+                } else if !run.marker, unit != 13 {
                     characters += 1
                     total += 1
                 }

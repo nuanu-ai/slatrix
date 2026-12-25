@@ -38,6 +38,18 @@
       "long": false
     },
     {
+      "name": "The same with Windows line ends",
+      "body": "1\r\n\r\n2\r\n\r\n3\r\n\r\n4\r\n\r\n5",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "Eight short lines with Windows line ends",
+      "body": "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8",
+      "html": null,
+      "long": true
+    },
+    {
       "name": "One paragraph of 300 characters",
       "body": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "html": null,

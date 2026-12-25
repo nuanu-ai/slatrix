@@ -2095,6 +2095,8 @@ class MatrixConversationTest {
         val root = ConversationMessage("channel-row", "\$root", "@mira:example.org", "Mira Chen", report, null, 1_700_000_000_000L,
             MessageKind.Text, MessageSendState.Sent, false, "MC", 0, laid = MessageSurface.NewSheet)
         assertEquals(MessageSurface.ReadSheet, opening(root).rows.messages.single().surface)
+        val lastVisit = root.copy(id = opening(root).rows.single().id, body = "Working on it", laid = MessageSurface.Bubble)
+        assertEquals("Edited since the last visit", MessageSurface.ReadSheet, opening(root, cachedRows = listOf(lastVisit)).rows.messages.single().surface)
         val timeline = ConversationTimeline(emptyList())
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = root, work = work)
         assertEquals(MessageSurface.ReadSheet, conversation.state.value.rows.messages.single().surface)

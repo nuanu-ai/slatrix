@@ -258,7 +258,7 @@ internal fun opening(root: ConversationMessage?, error: String? = null, openedWi
         else -> {
             val first = cachedRows.firstOrNull() as? ConversationMessage
             if (first?.id == ROOT_KEY) {
-                val head = if (!listedRoot) first.withEdit(threadRootRow) else first
+                val head = if (!listedRoot) first.withEdit(threadRootRow).copy(laid = threadRootRow.laid) else first
                 if (head == first) cachedRows else listOf(head) + cachedRows.drop(1)
             } else listOf(threadRootRow) + cachedRows
         }

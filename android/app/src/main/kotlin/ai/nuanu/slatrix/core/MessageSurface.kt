@@ -32,7 +32,7 @@ enum class MessageSurface(val sheet: Boolean = false, val warm: Boolean = false)
             for (run in runs) {
                 for (character in run.text) {
                     if (character == '\n') endLine(run.block.code)
-                    else if (!run.marker) { characters++; total++ }
+                    else if (!run.marker && character != '\r') { characters++; total++ }
                 }
                 if (lines >= 8) return true
             }
