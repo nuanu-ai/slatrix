@@ -5,6 +5,7 @@ import ai.nuanu.slatrix.core.MessageAttachment
 import ai.nuanu.slatrix.core.MessageKind
 import ai.nuanu.slatrix.core.MessageReaction
 import ai.nuanu.slatrix.core.MessageSendState
+import ai.nuanu.slatrix.core.MessageSurface
 import ai.nuanu.slatrix.core.MessageThread
 import ai.nuanu.slatrix.core.ReplyPreview
 import ai.nuanu.slatrix.core.ThreadOrigin
@@ -43,6 +44,8 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.text.TextLayoutResult
@@ -67,6 +70,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
+private const val MIRA = "@mira:example.org"
+
 /** The real message row, measured: its time stays in the corner and nothing overlaps, clips or moves, whatever it holds. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -82,7 +87,7 @@ class MessageRowLayoutTest {
         /** The quote that took the place of one still loading, or one that seemed gone. */
         val arrived: String? = null,
         /** The message text size chosen in the app. */
-        val text: Float = 1f)
+        val text: Float = 1f, val laid: MessageSurface = MessageSurface.Bubble)
 
     private val source = TestMediaSource("mxc://example.org/file")
     /** 9:01 where the phone is: the shortest time there is in some languages. */
@@ -127,7 +132,7 @@ class MessageRowLayoutTest {
     private fun message(case: Case): ConversationMessage {
         val plain = case.content.removePrefix("edited ")
         val name = when (case.who) { "long name" -> "Константин Константинопольский (Platform)"; else -> "Mira" }
-        return ConversationMessage("m", "\$m", "@mira:example.org", name, texts[plain] ?: attachments[plain]?.name ?: "Edited text", html[plain],
+        return ConversationMessage("m", "\$m", MIRA, name, texts[plain] ?: attachments[plain]?.name ?: "Edited text", html[plain],
             sent, when {
                 case.content == "deleted" -> MessageKind.Deleted
                 case.content == "encrypted" -> MessageKind.Encrypted
@@ -144,7 +149,8 @@ class MessageRowLayoutTest {
                 else -> null
             },
             thread = MessageThread(case.replies, "Sam", System.currentTimeMillis() - 3_600_000L, unread = case.replies > 1), seen = case.seen,
-            attachment = attachments[plain], repliedToThread = case.quote == "thread")
+            attachment = attachments[plain], repliedToThread = case.quote == "thread", laid = case.laid.takeIf { case.who != "yours" })
+            .run { if (surface.sheet) copy(grouped = false) else this }
     }
 
     private var case by mutableStateOf(Case())
@@ -161,8 +167,8 @@ class MessageRowLayoutTest {
                 // The states and reactions of one message change in place, as they do in a conversation.
                 key(shown.copy(state = MessageSendState.Sent, seen = false, reactions = 0, arrived = null)) {
                     Box(Modifier.width(shown.width.dp).testTag("row").wrapContentHeight(Alignment.Top, unbounded = true)) {
-                        LiveMessageRow(message(shown), true, false, shown.who != "nameless", null, emptyMap(), { _, key -> reacted += key }, { reacted += "who" }, {}, { _, _ -> }, { _, _ -> },
-                            { _, _, _, _ -> awaitCancellation() }, videos, false, {}, { _, _ -> }, {}, { origin.await() }, {}, false, pinned = shown.marked, saved = shown.marked) { _, _, _ -> }
+                        LiveMessageRow(message(shown), true, 0.dp, shown.who != "nameless", null, emptyMap(), { _, key -> reacted += key }, { reacted += "who" }, {}, { _, _ -> }, { _, _ -> },
+                            { _, _, _, _ -> awaitCancellation() }, videos, false, {}, { _, _ -> }, { reacted += it }, { origin.await() }, {}, false, pinned = shown.marked, saved = shown.marked) { _, _, _ -> }
                     }
                 }
             }
@@ -231,6 +237,11 @@ class MessageRowLayoutTest {
     /** What is wrong with a row, in words; nothing when it holds. */
     private fun problems(case: Case, seen: Measured): List<String> = buildList {
         val dp = 2f
+        val sheet = message(case).surface.sheet
+        val foot = (if (sheet) 10 else 6) * dp
+        val side = (if (sheet) 12 else 10) * dp
+        if (sheet && (seen.bubble.width - (minOf(case.width - 16, 600) * dp) > 1 || (if (case.rtl) seen.row.bounds.right - seen.bubble.right else seen.bubble.left - seen.row.bounds.left) != 8 * dp))
+            add("the sheet ${seen.bubble} doesn't run from side to side")
         fun end(outer: Rect, inner: Rect) = if (case.rtl) inner.left - outer.left else outer.right - inner.right
         fun Rect.holds(other: Rect) = other.left >= left - 1 && other.right <= right + 1 && other.top >= top - 1 && other.bottom <= bottom + 1
         val media = seen.inside.firstOrNull { it.layout == null && it.text == attachments[case.content]?.name }?.takeIf { "file" !in case.content && "audio" !in case.content }
@@ -243,7 +254,7 @@ class MessageRowLayoutTest {
             if (mark?.overlaps(pill) == true) add("the time $pill covers the play mark")
         } else {
             if (case.content == "photo" || case.content == "video") add("the time is not on its picture")
-            if (abs(end(seen.bubble, seen.stamp) - 10 * dp) > 1) add("the time ends ${end(seen.bubble, seen.stamp) / dp} dp from the bubble's edge")
+            if (abs(end(seen.bubble, seen.stamp) - side) > 1) add("the time ends ${end(seen.bubble, seen.stamp) / dp} dp from the bubble's edge")
         }
         if (mark != null) seen.texts.flatMap { it.lines }.filter { it.overlaps(mark) }.forEach { add("a text $it lies on the play mark") }
         val row = Rect(seen.row.bounds.left, 0f, seen.row.bounds.right, Float.MAX_VALUE)
@@ -273,17 +284,17 @@ class MessageRowLayoutTest {
             val off = last.bounds.top + last.layout!!.lastBaseline - seen.time.bounds.top - seen.time.layout!!.firstBaseline
             if (abs(off) > 1) add("the time stands $off px off its line")
         }
-        val foot = if (bar == null) seen.bubble.bottom else bar.top - 1 * dp
+        val bottom = if (bar == null) seen.bubble.bottom else bar.top - 1 * dp
         if (last != null && media == null) {
             if (last.lines.last().top > seen.stamp.bottom) add("the time stands above the last line")
-            if (last.lines.last().bottom <= seen.stamp.top + 1 && abs(foot - seen.stamp.bottom - 6 * dp) > 1) add("the time leaves a gap below")
+            if (last.lines.last().bottom <= seen.stamp.top + 1 && abs(bottom - seen.stamp.bottom - foot) > 1) add("the time leaves a gap below")
         }
     }
 
     /** Few cases that still put every value of each property beside every value of each other. */
     private fun pairs(): List<Case> {
         val properties = listOf(contents, listOf(280, 320, 360, 411, 600), listOf(0.85f, 1f, 1.15f, 1.5f, 2f), listOf(false, true), listOf(Locale.US, Locale.UK, spain),
-            listOf("yours", "named", "long name", "grouped", "nameless"), listOf("none", "short", "long", "loading", "unavailable", "thread"), listOf(0, 1, 12), listOf(false, true))
+            listOf("yours", "named", "long name", "grouped", "nameless"), listOf("none", "short", "long", "loading", "unavailable", "thread"), listOf(0, 1, 12), listOf(false, true), MessageSurface.entries)
         val open = properties.indices.flatMap { a -> (a + 1 until properties.size).flatMap { b ->
             properties[a].indices.flatMap { x -> properties[b].indices.map { y -> (a to x) to (b to y) } } } }.toMutableSet()
         val cases = mutableListOf<Case>()
@@ -296,7 +307,7 @@ class MessageRowLayoutTest {
                 chosen[property] = properties[property].indices.maxBy { value -> covered(property, value).count { it in open } }
             for (property in properties.indices) open -= covered(property, chosen.getValue(property)).toSet()
             @Suppress("UNCHECKED_CAST") fun <T> value(property: Int) = properties[property][chosen.getValue(property)] as T
-            cases += Case(value(0), value(1), value(2), value(3), value(4), value(5), value(6), value(7), value(8))
+            cases += Case(value(0), value(1), value(2), value(3), value(4), value(5), value(6), value(7), value(8), laid = value(9))
         }
         return cases
     }
@@ -374,6 +385,20 @@ class MessageRowLayoutTest {
             val widest = maxOf(lines.maxOf(::reach), reach(lines.maxBy { it.bottom }) + 16f + shown.stamp.width)
             assertEquals("$case", widest + 40f, shown.bubble.width, 2f)
         }
+    }
+
+    // capability: conversation.sheets
+    @Test fun aSheetIsAsWideAsTheScreenAndNoWiderThanReadsWellWithItsSenderInside() {
+        show()
+        for ((width, wide) in listOf(320 to 304f, 411 to 395f, 640 to 600f)) for (scale in listOf(1f, 1.15f, 1.3f)) {
+            val shown = measure(Case("ok", width = width, scale = scale, laid = MessageSurface.ReadSheet))
+            assertEquals("$width dp at $scale", Rect(Offset(16f, 0f), Size(wide * 2, shown.bubble.height)), shown.bubble)
+            assertTrue("Its sender is above the text", shown.texts.first().text == "Mira" && shown.texts.first().bounds.bottom <= shown.texts.last().bounds.top)
+        }
+        compose.onNodeWithText("Mira", useUnmergedTree = true).performClick()
+        compose.runOnIdle { assertEquals("Their name opens them", listOf(MIRA), reacted) }
+        assertEquals("With one other person, the header names them", listOf("ок"), measure(Case("ok", who = "nameless", laid = MessageSurface.ReadSheet)).texts.map { it.text })
+        assertTrue("A deleted one is a bubble", measure(Case("deleted", laid = MessageSurface.ReadSheet)).bubble.width < 500)
     }
 
     // capability: message.rich-text

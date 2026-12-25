@@ -1,5 +1,7 @@
 package ai.nuanu.slatrix
 
+import androidx.compose.ui.unit.height
+import ai.nuanu.slatrix.core.MessageSurface
 import ai.nuanu.slatrix.core.ComposerState
 import ai.nuanu.slatrix.core.ConversationMessage
 import ai.nuanu.slatrix.core.ConversationState
@@ -1113,6 +1115,21 @@ class LiveChannelScreenTest {
         compose.mainClock.advanceTimeByFrame()
         compose.mainClock.advanceTimeBy(16)
         assertTrue("First history page arriving into an empty initial reset must not fade in as ghosts", drawn("Message 20"))
+    }
+
+    // capability: conversation.sheets
+    @Test fun aSheetStandsNearerASheetThanABubbleOrTheNewLine() {
+        val sheets = (1..3).map { message("Report $it", minutes = it).copy(laid = MessageSurface.ReadSheet) }
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, ConversationState(listOf(message("Hello", minutes = 0)) + sheets, loading = false, hasMore = false,
+                    firstUnread = "\$Report 3"), ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {})
+            }
+        }
+        val (afterBubble, afterSheet, afterLine) = (1..3).map { number ->
+            compose.onNode(hasText("Report $number") and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).getUnclippedBoundsInRoot().height }
+        assertEquals(4f, (afterBubble - afterSheet).value, 0.5f)
+        assertEquals(afterBubble.value, afterLine.value, 0.5f)
     }
 
     // capability: conversation.unread-line

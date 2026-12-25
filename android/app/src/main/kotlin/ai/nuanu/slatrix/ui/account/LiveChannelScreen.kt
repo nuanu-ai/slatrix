@@ -89,6 +89,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -620,17 +621,17 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     // With one other person, the header already says who wrote what isn't yours.
     val named = !room.direct || room.memberCount > 2
     @Composable
-    fun messageRow(row: ConversationMessage, last: Boolean, afterAttachment: Boolean = false, lifted: Boolean = false, lateQuote: Boolean = false,
+    fun messageRow(row: ConversationMessage, last: Boolean, gap: Dp, lifted: Boolean = false, lateQuote: Boolean = false,
         photos: List<ConversationMessage> = emptyList(), lit: ConversationMessage? = null, highlight: () -> Float = { 0f }) {
         val all = photos.ifEmpty { listOf(row) }
         val rowNames = if (row.kind != MessageKind.Deleted && (row.reactions.isNotEmpty() || row.runs.any { it.mention != null })) state.names else emptyMap()
-        LiveMessageRow(row, last, afterAttachment, named,
+        LiveMessageRow(row, last, gap, named,
             state.ownUserId, rowNames, actions.onReact, { reacted = it }, onOpenThread.takeIf { threadRoot == null },
             onOpenReplies.takeIf { threadRoot == null }, openQuote, loadPicture, videos, row.id in opening, openFile, { photo, tile -> viewing = photo.id to tile }, onPerson,
             loadThreadOrigin, actions.onQuote, lifted, lateQuote,
             pinned = all.any { it.eventId in actions.pinned }, saved = all.any { it.eventId in actions.saved }, photos = photos, lit = lit,
             onTile = { photo, whole, tile -> if (!lifted) { if (tile == null) tiles -= row.id to photo.id else tiles[row.id to photo.id] = whole to tile } },
-            highlight = highlight) { message, y, late -> menu = Pressed(message, last, afterAttachment, y, late) }
+            highlight = highlight) { message, y, late -> menu = Pressed(message, last, gap, y, late) }
     }
     var origin by remember { mutableFloatStateOf(0f) }
     Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow().y }) {
@@ -731,7 +732,12 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                             val root = threadRoot != null && message.eventId == threadRoot
                             val shownRow = if (root || restarts(message)) message.copy(grouped = false) else message
                             val target = lit?.let { id -> row.messages.find { it.eventId == id } }
-                            messageRow(shownRow, root || last, afterAttachment = shownRow.grouped && prev?.attachment != null,
+                            val gap = when {
+                                shownRow.grouped -> if (prev?.attachment != null) UiMetrics.BubbleAfterAttachmentGap else UiMetrics.BubbleGroupedGap
+                                message.laid?.sheet == true && prev?.laid?.sheet == true && !restarts(message) -> UiMetrics.GapSmall
+                                else -> UiMetrics.BubbleSenderGap
+                            }
+                            messageRow(shownRow, root || last, gap,
                                 photos = (row as? PhotoRun)?.photos.orEmpty(), lit = target, highlight = if (target != null) highlightAlpha::value else ({ 0f }))
                             if (root) state.replies?.let { RepliesBar(it) }
                         }
@@ -787,7 +793,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
         }.clearAndSetSemantics {}) {
             // A photo comes forward with its grid, outlined there.
             val grid = rowOf(pressed.message) as? PhotoRun
-            messageRow(grid?.whole ?: pressed.message, pressed.last, pressed.afterAttachment, lifted = true, lateQuote = pressed.lateQuote,
+            messageRow(grid?.whole ?: pressed.message, pressed.last, pressed.gap, lifted = true, lateQuote = pressed.lateQuote,
                 photos = grid?.photos.orEmpty(), lit = pressed.message, highlight = { if (grid == null) 0f else focus.value })
         }
     }
@@ -814,7 +820,7 @@ private class ArrivalTracker {
 }
 
 /** A long-pressed message, as its row showed it, and where its top was in the window. */
-private data class Pressed(val message: ConversationMessage, val last: Boolean, val afterAttachment: Boolean, val y: Float, val lateQuote: Boolean)
+private data class Pressed(val message: ConversationMessage, val last: Boolean, val gap: Dp, val y: Float, val lateQuote: Boolean)
 
 /** The glass header over a conversation: back, who or what it is, and who's typing or how many are in it. */
 @Composable

@@ -70,7 +70,7 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
     val wallpaperDoodle = roles.getValue("wallpaperDoodle")
     /** The line inside the edge of a message that is new and names the reader. */
     val warmEdge = roles.getValue("warmEdge")
-    /** Others' bubbles on the wallpaper, borderless ([bubbleEdge] is transparent); your own are [accentFill] under [onAccent]. */
+    /** Others' bubbles on the wallpaper, borderless ([bubbleEdge] shows only on what is [warm][MessageSurface.warm] or, in dark, a new sheet); your own are [accentFill] under [onAccent]. */
     val bubbleIn = roles.getValue("bubbleIn")
     val bubbleEdge = roles.getValue("bubbleEdge")
     val bubbleOutMeta = roles.getValue("bubbleOutMeta")
@@ -203,6 +203,11 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
                 "mentionFill" to mentionFill.compositeOver(bubbleIn),
                 // Amber on amber says nothing.
                 "mentionYouFill" to if (surface.warm) Color.Transparent else mentionYouFill,
+                "bubbleEdge" to when {
+                    surface.warm -> warmEdge
+                    dark && surface == MessageSurface.NewSheet -> Color.White.copy(alpha = NewSheetEdge)
+                    else -> Color.Transparent
+                },
             ), dark, highContrast = highContrast)
         }
     }
@@ -210,6 +215,7 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
     private companion object {
         const val ReadSheetAlpha = 0.55f
         const val NewSheetLift = 0.04f
+        const val NewSheetEdge = 0.07f
         const val WarmAlpha = 0.17f
         const val WarmOnDarkAlpha = 0.13f
         const val PersonLift = 0.45f

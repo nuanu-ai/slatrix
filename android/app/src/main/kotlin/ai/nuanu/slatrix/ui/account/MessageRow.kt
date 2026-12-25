@@ -1,5 +1,8 @@
 package ai.nuanu.slatrix.ui.account
 
+import androidx.compose.foundation.border
+import ai.nuanu.slatrix.ui.designsystem.OnSurface
+import ai.nuanu.slatrix.core.MessageSurface
 import ai.nuanu.slatrix.core.ConversationMessage
 import ai.nuanu.slatrix.core.caption
 import ai.nuanu.slatrix.core.MessageAttachment
@@ -15,6 +18,7 @@ import ai.nuanu.slatrix.ui.designsystem.bubble
 import ai.nuanu.slatrix.ui.designsystem.bubbleShape
 import ai.nuanu.slatrix.ui.designsystem.time
 import ai.nuanu.slatrix.ui.designsystem.lift
+import ai.nuanu.slatrix.ui.designsystem.sheetLift
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
@@ -77,6 +81,7 @@ import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.lerp
 import kotlin.math.roundToInt
@@ -94,7 +99,7 @@ internal fun timeLabel(timestamp: Long): String = DateFormat.getTimeInstance(Dat
  * in their color, atop the first; yours on the right in the accent.
  */
 @Composable
-internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, afterAttachment: Boolean, named: Boolean, me: String?, names: Map<String, String>, onReact: ((ConversationMessage, String) -> Unit)?,
+internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, gap: Dp, named: Boolean, me: String?, names: Map<String, String>, onReact: ((ConversationMessage, String) -> Unit)?,
     onShowReactions: (ConversationMessage) -> Unit, onOpenThread: ((String) -> Unit)?, onOpenReplies: ((String, Int) -> Unit)?,
     onOpenReply: (quoted: String, from: String?) -> Unit,
     loadPicture: PictureLoader, videos: VideoPlayback, opening: Boolean, onOpenFile: (ConversationMessage) -> Unit, onView: (ConversationMessage, tile: Pair<Int, Int>) -> Unit,
@@ -174,13 +179,16 @@ internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, af
         }
     })) {
     if (reply != null) ReplySwipeBadge(drag, threshold, reach, activated, Modifier.align(Alignment.CenterStart).padding(start = UiMetrics.GapLarge))
-    val shape = remember(own, message.grouped, lastOfRun) { bubbleShape(own, message.grouped, lastOfRun) }
     // What a deleted message said fades first, in place; then the bubble takes its new size.
     var emptied by remember(message.id) { mutableStateOf(deleted) }
     val said = remember(message.id) { object { var message = message } }
     val fading = deleted && !emptied
     if (!fading) said.message = message
     val shown = if (fading) said.message else message
+    val surface = shown.surface
+    val on = colors.on(surface)
+    val round = MaterialTheme.shapes.large
+    val shape = if (surface.sheet) round else remember(own, message.grouped, lastOfRun) { bubbleShape(own, message.grouped, lastOfRun) }
     val fade = remember(message.id) { Animatable(1f) }
     LaunchedEffect(message.id, deleted) {
         if (fading && !coroutineContext.isMotionReduced(context)) fade.animateTo(0f, Motion.deleted())
@@ -209,27 +217,28 @@ internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, af
                 }
             }) { if (!press.answered) { menuHaptics(); openMenu() } }
         }.graphicsLayer { scaleX = give.value; scaleY = give.value }
-            .then(if (lifted) Modifier.lift(shape) else Modifier)
-            .bubble(shape, if (own) colors.accentFill else colors.bubbleIn, if (own) Color.Transparent else colors.bubbleEdge)
-            .highlighted(shape, (if (own) colors.onFill else colors).bubbleHighlight, colors.highlight.copy(alpha = 1f), if (grid == null) highlight else ({ 0f }))) }
-    MessageParts(own, named, Modifier.graphicsLayer { translationX = drag.value }
+            .then(when {
+                lifted -> Modifier.lift(shape)
+                surface.sheet && surface != MessageSurface.ReadSheet -> Modifier.sheetLift(shape)
+                else -> Modifier
+            })
+            .bubble(shape, if (own) colors.accentFill else on.bubbleIn, Color.Transparent)
+            .then(if (own || on.bubbleEdge.alpha == 0f) Modifier else Modifier.border(UiMetrics.Divider, on.bubbleEdge, shape))
+            .highlighted(shape, (if (own) colors.onFill else on).bubbleHighlight, colors.highlight.copy(alpha = 1f), if (grid == null) highlight else ({ 0f }))) }
+    MessageParts(own, named, surface.sheet, Modifier.graphicsLayer { translationX = drag.value }
         // Only a failed message answers a tap, as in Slack; any message opens its menu on a long press, with a tick.
         .then(if (failed) Modifier.clickable(onClickLabel = "Message actions", onClick = { menu() }).semantics { onLongClick("Message actions") { menu(); true } }
         else Modifier.pointerInput(message.id) { detectTapGestures(onLongPress = { menuHaptics(); openMenu() }) }
             .semantics(mergeDescendants = true) { onLongClick("Message actions") { menu(); true } })
-        .padding(top = when {
-            !message.grouped -> UiMetrics.BubbleSenderGap
-            afterAttachment -> UiMetrics.BubbleAfterAttachmentGap
-            else -> UiMetrics.BubbleGroupedGap
-        }),
+        .padding(top = gap),
         side = {
             if (own && failed) Icon(Icons.Outlined.ErrorOutline, "Not sent", Modifier.size(UiMetrics.Icon), tint = colors.destructive)
-            if (!own && named && lastOfRun) Box(Modifier.clip(CircleShape).clickable(role = Role.Button) { onPerson(message.senderId) }
+            if (!own && named && lastOfRun && !surface.sheet) Box(Modifier.clip(CircleShape).clickable(role = Role.Button) { onPerson(message.senderId) }
                 .semantics(mergeDescendants = true) { contentDescription = "${message.senderName}’s profile" }) {
                 LiveAvatar(message.initials, message.colorIndex, UiMetrics.FeedAvatar, message.avatarUrl)
             }
         },
-        bubble = { if (own) OnAccentFill(bubble) else bubble() },
+        bubble = { if (own) OnAccentFill(bubble) else OnSurface(surface, bubble) },
         reactions = {
             if (shown.kind != MessageKind.Deleted && shown.reactions.isNotEmpty())
                 Reactions(shown.reactions, settled, own, me, names, Modifier.faded(strength), onReact?.let { react -> { key: String -> react(message, key) } }) { onShowReactions(message) }
@@ -240,28 +249,30 @@ internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, af
 /**
  * Where a message's parts go across the screen, each measured once: the bubble on its author's side, up to a gutter from
  * the other; by its foot others' picture or the mark of a failed send, which takes the gutter's room and never the
- * bubble's; and the reactions outside, over the bubble's bottom edge, so they never change what is in it.
+ * bubble's; and the reactions outside, over the bubble's bottom edge, so they never change what is in it. A [sheet] is a
+ * bubble from one side to the other, with its author inside.
  */
 @Composable
-private fun MessageParts(own: Boolean, named: Boolean, modifier: Modifier, side: @Composable () -> Unit, bubble: @Composable () -> Unit,
+private fun MessageParts(own: Boolean, named: Boolean, sheet: Boolean, modifier: Modifier, side: @Composable () -> Unit, bubble: @Composable () -> Unit,
     reactions: @Composable () -> Unit) = Layout(listOf(side, bubble, reactions), modifier.fillMaxWidth()) { (sides, bubbles, chips), constraints ->
     val width = constraints.maxWidth
     val gap = UiMetrics.GapSmall.roundToPx()
     // Every one of a run keeps the picture's room, so their bubbles line up.
-    val start = gap + if (!own && named) UiMetrics.FeedAvatar.roundToPx() + gap else 0
-    val gutter = if (own || !named) (width * UiMetrics.BubbleGutter).roundToInt()
+    val start = gap + if (!own && named && !sheet) UiMetrics.FeedAvatar.roundToPx() + gap else 0
+    val gutter = if (sheet) gap else if (own || !named) (width * UiMetrics.BubbleGutter).roundToInt()
     else lerp(UiMetrics.IncomingGutterNarrow, UiMetrics.IncomingGutterWide,
         ((width.toDp() - UiMetrics.NarrowPhone) / (UiMetrics.WidePhone - UiMetrics.NarrowPhone)).coerceIn(0f, 1f)).roundToPx()
-    val most = (width - start - gutter).coerceAtLeast(0)
-    val message = bubbles.single().measure(Constraints(maxWidth = most))
+    val most = (width - start - gutter).coerceIn(0, if (sheet) UiMetrics.SheetMaxWidth.roundToPx() else Int.MAX_VALUE)
+    val inset = if (sheet) UiMetrics.SheetInset.roundToPx() else gap
+    val message = bubbles.single().measure(Constraints(minWidth = if (sheet) most else 0, maxWidth = most))
     val beside = sides.firstOrNull()?.measure(Constraints())
-    val chip = chips.firstOrNull()?.measure(Constraints(maxWidth = (most - 2 * gap).coerceAtLeast(0)))
+    val chip = chips.firstOrNull()?.measure(Constraints(maxWidth = (most - 2 * inset).coerceAtLeast(0)))
     val left = if (own) width - gap - message.width else start
     val foot = message.height - UiMetrics.GapTiny.roundToPx()
     layout(width, maxOf(message.height, foot + (chip?.height ?: 0))) {
         message.placeRelative(left, 0)
         beside?.placeRelative(if (own) left - gap - beside.width else gap, message.height - beside.height - if (own) gap else 0)
-        chip?.placeRelative(if (own) left + message.width - gap - chip.width else left + gap, foot)
+        chip?.placeRelative(if (own) left + message.width - inset - chip.width else left + inset, foot)
     }
 }
 
@@ -272,7 +283,7 @@ private fun Bubble(message: ConversationMessage, grid: (@Composable () -> Unit)?
     onOpenFile: (ConversationMessage) -> Unit, onView: (tile: Pair<Int, Int>) -> Unit, onPerson: (String) -> Unit,
     loadThreadOrigin: suspend (String) -> ThreadOrigin?, onMenu: () -> Unit, late: Boolean, shape: CornerBasedShape, pinned: Boolean, saved: Boolean,
     /** How much of what it holds still shows, while a deleted message's words leave. */
-    strength: (() -> Float)?, modifier: Modifier) = Box(modifier) {
+    strength: (() -> Float)?, modifier: Modifier) = Box(modifier, propagateMinConstraints = true) {
     val colors = SlatrixTheme.colors
     val deleted = message.kind == MessageKind.Deleted
     val attachment = message.attachment.takeUnless { deleted }
@@ -284,10 +295,18 @@ private fun Bubble(message: ConversationMessage, grid: (@Composable () -> Unit)?
     // Known once the parts are measured, and read as the time draws, so it is right on the first frame.
     val onPicture = remember { mutableStateOf(false) }
     val shade = MaterialTheme.shapes.small
-    BubbleParts(picture, attachment?.kind == MessageAttachment.Kind.Video, onPicture, Modifier.faded(strength),
+    val sheet = message.surface.sheet
+    BubbleParts(sheet, picture, attachment?.kind == MessageAttachment.Kind.Video, onPicture, Modifier.faded(strength),
         header = {
-            if (!message.own && !message.grouped && named) Text(message.senderName, Modifier.clip(MaterialTheme.shapes.extraSmall).clickable(role = Role.Button) { onPerson(message.senderId) },
-                style = MaterialTheme.typography.labelLarge, color = colors.person(message.colorIndex), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val name = @Composable { modifier: Modifier -> Text(message.senderName, modifier, style = MaterialTheme.typography.labelLarge, color = colors.person(message.colorIndex),
+                maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            val open = Modifier.clip(MaterialTheme.shapes.extraSmall).clickable(role = Role.Button) { onPerson(message.senderId) }
+            if (!message.own && !message.grouped && named) if (!sheet) name(open)
+            else Row(Modifier.padding(bottom = UiMetrics.SheetNameGap).then(open), horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall), verticalAlignment = Alignment.CenterVertically) {
+                // The name beside it says who this is.
+                Box(Modifier.clearAndSetSemantics {}) { LiveAvatar(message.initials, message.colorIndex, UiMetrics.CompactAvatar, message.avatarUrl) }
+                name(Modifier)
+            }
             message.replyTo.takeUnless { deleted }?.let { reply ->
                 // A copy of a thread reply names its thread, and turns out an ordinary quote if its reply isn't in one.
                 var origin by remember(message.id) { mutableStateOf<ThreadOrigin?>(null) }
@@ -312,7 +331,7 @@ private fun Bubble(message: ConversationMessage, grid: (@Composable () -> Unit)?
             }) { if (onPicture.value) colors.onMedia else colors.textSecondary }
         },
         // Inside a thread the root's replies bar says it instead.
-        replies = { if (thread != null && message.eventId != null && onOpenReplies != null) ThreadReplies(thread, shape.copy(topStart = CornerSize(0), topEnd = CornerSize(0))) { onOpenReplies(message.eventId, thread.replies) } })
+        replies = { if (thread != null && message.eventId != null && onOpenReplies != null) ThreadReplies(thread, shape.copy(topStart = CornerSize(0), topEnd = CornerSize(0)), if (sheet) UiMetrics.SheetInset else UiMetrics.BubbleInset) { onOpenReplies(message.eventId, thread.replies) } })
     // In the bubble's bottom padding, so the bar comes and goes without moving anything.
     if (!deleted) message.uploadProgress?.let {
         Box(Modifier.matchParentSize().padding(horizontal = UiMetrics.BubbleInset, vertical = UiMetrics.LineGap), contentAlignment = Alignment.BottomStart) {
@@ -329,12 +348,13 @@ private fun Bubble(message: ConversationMessage, grid: (@Composable () -> Unit)?
  * so nothing around it ever breaks its lines anew.
  */
 @Composable
-private fun BubbleParts(picture: Boolean, video: Boolean, onPicture: MutableState<Boolean>, modifier: Modifier, header: @Composable () -> Unit,
+private fun BubbleParts(sheet: Boolean, picture: Boolean, video: Boolean, onPicture: MutableState<Boolean>, modifier: Modifier, header: @Composable () -> Unit,
     attachment: @Composable () -> Unit, body: @Composable () -> Unit, time: @Composable () -> Unit, replies: @Composable () -> Unit) =
     Layout(listOf(header, attachment, body, time, replies), modifier) {
         (headers, attachments, bodies, times, bars), constraints ->
     val most = constraints.maxWidth
-    val inset = UiMetrics.BubbleInset.roundToPx()
+    val inset = (if (sheet) UiMetrics.SheetInset else UiMetrics.BubbleInset).roundToPx()
+    val foot = (if (sheet) UiMetrics.SheetInsetVertical else UiMetrics.BubbleInsetVertical).roundToPx()
     val rim = UiMetrics.GapTiny.roundToPx()
     val gap = UiMetrics.GapSmall.roundToPx()
     val room = Constraints(maxWidth = (most - 2 * inset).coerceAtLeast(0))
@@ -353,9 +373,9 @@ private fun BubbleParts(picture: Boolean, video: Boolean, onPicture: MutableStat
         ?.let { end -> (if (alone) last.width else if (layoutDirection == LayoutDirection.Rtl) last.width - end else end) + gap + stamp.width }?.takeIf { it <= room.maxWidth }
     val pictureWidth = if (picture) shown!!.width else 0
     val width = maxOf(maxOf(top.maxOfOrNull { it.width } ?: 0, if (picture) 0 else shown?.width ?: 0, text?.width ?: 0, line ?: if (over) 0 else stamp.width) + 2 * inset,
-        pictureWidth + 2 * rim, bars.firstOrNull()?.maxIntrinsicWidth(Constraints.Infinity) ?: 0).coerceAtMost(most)
+        pictureWidth + 2 * rim, bars.firstOrNull()?.maxIntrinsicWidth(Constraints.Infinity) ?: 0).coerceIn(constraints.minWidth, most)
 
-    val start = if (picture && top.isEmpty()) rim else UiMetrics.BubbleInsetVertical.roundToPx()
+    val start = if (picture && top.isEmpty()) rim else foot
     val shownTop = start + top.sumOf { it.height } + if (picture && top.isNotEmpty()) UiMetrics.LineGap.roundToPx() else 0
     val lastTop = if (shown != null && text != null) shownTop + shown.height + rim else shownTop
     val lastBottom = lastTop + if (over) maxOf(last.height, stamp.height + 2 * gap) else last.height
@@ -365,7 +385,6 @@ private fun BubbleParts(picture: Boolean, video: Boolean, onPicture: MutableStat
         line != null -> lastTop + last[LastBaseline] - stamp[FirstBaseline]
         else -> lastBottom
     }
-    val foot = UiMetrics.BubbleInsetVertical.roundToPx()
     val bottom = maxOf(lastBottom + if (alone) rim else foot, if (over) 0 else stampTop + stamp.height + foot)
     val bar = bars.firstOrNull()?.measure(Constraints.fixedWidth(width))
     layout(width, bottom + (bar?.height ?: 0)) {

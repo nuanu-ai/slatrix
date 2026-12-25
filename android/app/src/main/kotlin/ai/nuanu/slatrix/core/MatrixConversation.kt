@@ -1844,9 +1844,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             // Without the first unread message, as when the newest ones load far below it, its time tells.
             val after = place != null && if (from >= 0) index >= from else row.timestamp >= place.second
             val laid = lay(row, visit, after)
-            val sheet = laid?.sheet == true && row.hasWords
-            // A sheet holds its sender's name itself, so the next bubble says it again.
-            val grouped = !sheet && previous?.let { !it.surface.sheet && groupsUnder(it, row) } == true
+            // A sheet holds its sender's name itself, so the next bubble says it again; also once it is deleted, so nothing moves.
+            val grouped = laid?.sheet != true && previous?.let { it.laid?.sheet != true && groupsUnder(it, row) } == true
             val seen = !readers[row.id].isNullOrEmpty()
             val rootId = row.eventId
             val threadUnread = rootId != null && rootId in unreadThreadRoots

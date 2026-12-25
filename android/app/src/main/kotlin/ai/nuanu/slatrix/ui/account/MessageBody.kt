@@ -249,7 +249,11 @@ private fun buildStyledText(
                 heading > 0 -> colors.textPrimary
                 else -> Color.Unspecified
             },
-            fontWeight = FontWeight.Bold.takeIf { MessageTextStyle.Bold in run.styles || heading > 0 },
+            fontWeight = when {
+                MessageTextStyle.Bold in run.styles || heading > 0 -> FontWeight.Bold
+                yours && colors.mentionYouFill == Color.Transparent -> FontWeight.Medium
+                else -> null
+            },
             fontStyle = FontStyle.Italic.takeIf { MessageTextStyle.Italic in run.styles },
             fontFamily = FontFamily.Monospace.takeIf { code },
             fontSize = size,
@@ -282,18 +286,20 @@ private fun buildStyledText(
                 val group = line.runs.subList(runIndex, groupEnd)
                 fun touches(run: Int, letter: (String) -> Char) = line.runs.getOrNull(run)
                     ?.takeIf { pillIdentity(it, me) == null && letter(it.text).isLetterOrDigit() } != null
-                if (previousWasPill) append(PILL_SEPARATOR) else if (touches(runIndex - 1, String::last)) append(PILL_PAD)
-                val unbroken = group.sumOf { it.text.length } <= MentionUnbroken
-
                 val yours = kind == PillKind.MentionYou
                 val fill = when (kind) {
                     PillKind.MentionYou -> colors.mentionYouFill
                     PillKind.Mention -> colors.mentionFill
                     PillKind.Code -> colors.inlineCode
                 }
+                // Where the whole message says it names you, your name stands in the text as a word.
+                val bare = fill == Color.Transparent
+                if (previousWasPill) append(PILL_SEPARATOR) else if (!bare && touches(runIndex - 1, String::last)) append(PILL_PAD)
+                val unbroken = group.sumOf { it.text.length } <= MentionUnbroken
+
                 val person = first.mention?.takeIf { it != "@room" }
                 val pillStart = length
-                append(PILL_PAD)
+                if (!bare) append(PILL_PAD)
                 if (person != null && onMention != null) {
                     val linkColor = if (yours) colors.mentionYouText else colors.mentionText
                     // Keep link annotation strictly on the mention text so accessibility labels exclude padding chars.
@@ -315,12 +321,14 @@ private fun buildStyledText(
                         }
                     }
                 }
-                append(PILL_PAD)
-                val pillEnd = length
-                addStringAnnotation(PILL_ANNOTATION_TAG, kind.annotation, pillStart, pillEnd)
-                pills += TextPill(pillStart, pillEnd, kind, fill)
-                if (touches(groupEnd, String::first)) append(PILL_PAD)
-                previousWasPill = true
+                if (!bare) {
+                    append(PILL_PAD)
+                    val pillEnd = length
+                    addStringAnnotation(PILL_ANNOTATION_TAG, kind.annotation, pillStart, pillEnd)
+                    pills += TextPill(pillStart, pillEnd, kind, fill)
+                    if (touches(groupEnd, String::first)) append(PILL_PAD)
+                }
+                previousWasPill = !bare
                 runIndex = groupEnd
             }
         }
