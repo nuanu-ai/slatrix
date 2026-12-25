@@ -581,6 +581,39 @@ class MessageTextView: NSTextView {
     /// UTF-16 length of the compact inline sender prefix ("Name  "), excluded when copying body text.
     var senderPrefixLength = 0
 
+    /// Watches for clicks elsewhere while this has the keyboard, and with it the selection.
+    private var clicks: Any?
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        // Most of the window takes no focus, so AppKit alone would leave the selection through a click there.
+        clicks =
+            clicks
+            ?? NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                self?.clicked(event)
+                return event
+            }
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        clicks.map(NSEvent.removeMonitor)
+        clicks = nil
+        // AppKit would keep it, gray, next to one made in another message.
+        setSelectedRange(NSRange(location: 0, length: 0))
+        return true
+    }
+
+    private func clicked(_ event: NSEvent) {
+        // A click that brings the window forward, opens a menu or scrolls leaves the selection to be copied.
+        guard let window, event.window === window, window.isKeyWindow, !event.modifierFlags.contains(.control),
+            let hit = window.contentView?.superview?.hitTest(event.locationInWindow), hit !== self,
+            !(hit is NSScroller)
+        else { return }
+        window.makeFirstResponder(nil)
+    }
+
     func copyableText(for range: NSRange) -> String {
         let text = string as NSString
         let prefix = min(senderPrefixLength, text.length)

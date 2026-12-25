@@ -17,7 +17,7 @@ struct WindowHostedTests {
         let hosting: NSHostingView<AnyView>
         let messages: [ChatMessage]
 
-        init(zoom: Double = 1) {
+        init(zoom: Double = 1, key: Bool = false) {
             _ = NSApplication.shared
             // A pane dragged or a sidebar/workspace left in an earlier test stays so; every window here opens clean.
             for key in ["layout.paneWidth", "layout.sidebarHidden", "workspace.preview", "room.preview"] {
@@ -40,7 +40,7 @@ struct WindowHostedTests {
             // Titled, as `.hiddenTitleBar` sets up the app's window, so it has the window buttons.
             window = offscreenWindow(
                 NSSize(width: 1_440, height: 900),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], key: key)
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.contentView = hosting
@@ -224,6 +224,24 @@ struct WindowHostedTests {
             }
         }
 
+        /// A click that goes through the app, as the window server's do. Text tracks a press until the button is up.
+        func press(_ point: NSPoint) throws {
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try #require(
+                    NSEvent.mouseEvent(
+                        with: type, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            nonisolated(unsafe) let up = try event(.leftMouseUp)
+            let release = Timer(timeInterval: 0.02, repeats: false) { _ in
+                MainActor.assumeIsolated { NSApp.postEvent(up, atStart: false) }
+            }
+            RunLoop.main.add(release, forMode: .common)
+            defer { release.invalidate() }
+            NSApp.sendEvent(try event(.leftMouseDown))
+        }
+
         func resize(_ width: CGFloat) { window.setContentSize(NSSize(width: width, height: 900)) }
 
         func menu(_ action: String) {
@@ -334,6 +352,51 @@ struct WindowHostedTests {
     }
 
     // capability: conversation.members
+    enum Place: CaseIterable { case anotherMessage, besideText, composer, sidebar, header }
+
+    @Test("A click anywhere else in the window ends the selection in a message", arguments: Place.allCases)
+    func clickEndsSelection(place: Place) async throws {
+        let harness = Harness(key: true)
+        defer { harness.close() }
+        #expect(await harness.settle())
+        let (selected, other, editor) = try select(in: harness)
+        let text = other.convert(other.bounds, to: nil)
+        let pane = try harness.timeline()
+        let field = editor.convert(editor.bounds, to: nil)
+        let point =
+            switch place {
+            case .anotherMessage: NSPoint(x: text.minX + 10, y: text.midY)
+            case .besideText: NSPoint(x: pane.maxX - 30, y: text.midY)
+            case .composer: NSPoint(x: field.midX, y: field.midY)
+            case .sidebar: NSPoint(x: 100, y: 450)
+            case .header: NSPoint(x: pane.midX, y: harness.window.frame.height - 20)
+            }
+        try harness.press(point)
+        #expect(selected.selectedRange().length == 0)
+    }
+
+    @Test("A selection outlasts the click that brings its window forward")
+    func selectionInBackgroundWindow() async throws {
+        let harness = Harness()
+        defer { harness.close() }
+        #expect(await harness.settle())
+        let (selected, other, _) = try select(in: harness)
+        let text = other.convert(other.bounds, to: nil)
+        try harness.press(NSPoint(x: try harness.timeline().maxX - 30, y: text.midY))
+        #expect(selected.selectedRange().length == 5)
+    }
+
+    /// Selects five letters of a message on screen; also another message there and the composer.
+    private func select(in harness: Harness) throws -> (MessageTextView, other: MessageTextView, NSTextView) {
+        let views = Harness.views(in: harness.hosting).compactMap { $0 as? NSTextView }
+        let texts = views.compactMap { $0 as? MessageTextView }
+            .filter { $0.window != nil && $0.visibleRect.height > 10 && $0.string.count > 10 }
+        let selected = try #require(texts.first)
+        harness.window.makeFirstResponder(selected)
+        selected.setSelectedRange(NSRange(location: 0, length: 5))
+        return (selected, try #require(texts.last { $0 !== selected }), try #require(views.first { $0.isEditable }))
+    }
+
     @Test("A click on the member facepile opens channel details on Members")
     func facepileOpensMembers() async throws {
         let harness = Harness()
