@@ -315,6 +315,22 @@ struct NativeMessageTextTests {
         #expect(try space(after: "Quote") == space(after: "Intro"))
     }
 
+    @Test("A selection ends as the keyboard goes to another message")
+    func selectionFollowsFocus() {
+        let window = offscreenWindow(NSSize(width: 400, height: 100))
+        defer { window.close() }
+        let messages = (0..<2).map { index in
+            let view = MessageTextView(frame: NSRect(x: 0, y: CGFloat(index) * 50, width: 400, height: 40))
+            view.string = "Some words"
+            window.contentView?.addSubview(view)
+            return view
+        }
+        window.makeFirstResponder(messages[0])
+        messages[0].setSelectedRange(NSRange(location: 0, length: 4))
+        window.makeFirstResponder(messages[1])
+        #expect(messages[0].selectedRange().length == 0)
+    }
+
     @Test(
         "A list item's wrapped lines start under its first word, not under its marker, wherever it has code",
         arguments: [nil, 0, 1])
