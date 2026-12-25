@@ -473,6 +473,34 @@ struct MessageRowTests {
             "Narrow panes must truncate the trailing timestamp rather than wrapping the reply count onto two lines")
     }
 
+    @Test("Reading a thread takes the dot off its replies bar and moves nothing else in it")
+    func threadRepliesBarStaysPut() throws {
+        let appearance = AppearanceStore()
+        func picture(unread: Bool, width: CGFloat) throws -> [UInt8] {
+            let bar = ThreadRepliesBar(
+                count: 3,
+                lastReply: ThreadReply(
+                    senderID: "@bo:example.org", senderName: "Bo", timestamp: Date(timeIntervalSince1970: 1_800_000_000)
+                ),
+                avatar: AvatarView(name: "Bo", size: m.avatarSmall), isUnread: unread, prepare: {}, action: {}
+            )
+            let host = NSHostingView(
+                rootView: bar.frame(width: 340, height: 30, alignment: .leading).environmentObject(appearance)
+                    .environment(\.metrics, m))
+            host.frame = NSRect(x: 0, y: 0, width: 340, height: 30)
+            host.layoutSubtreeIfNeeded()
+            let labels = NSRect(x: 0, y: 0, width: width, height: 30)
+            let image = try #require(host.bitmapImageRepForCachingDisplay(in: labels))
+            host.cacheDisplay(in: labels, to: image)
+            return Array(UnsafeBufferPointer(start: image.bitmapData, count: image.bytesPerPlane))
+        }
+        // The avatar and "3 replies".
+        let read = try picture(unread: false, width: 90)
+        #expect(Set(read).count > 1, "Something is drawn")
+        #expect(try picture(unread: true, width: 90) == read)
+        #expect(try picture(unread: true, width: 340) != picture(unread: false, width: 340), "The dot shows")
+    }
+
     @Test("A hovered message lights up inside the pane's edges, and what is behind it still shows")
     func hoveredRowTint() throws {
         let savedMode = UserDefaults.standard.object(forKey: "appearance.mode")

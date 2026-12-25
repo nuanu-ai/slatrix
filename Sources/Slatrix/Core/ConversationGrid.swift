@@ -3,9 +3,9 @@ import Foundation
 /// The conversation's one column, in points at 100% zoom: the title, the messages, the composer and the jump pill all
 /// start on the avatars' edge and end where the longest line of text does.
 enum ConversationGrid {
-    /// Rows stop at this width, centered in a wider pane. It leaves the text lines of about 85 characters: past that
-    /// the eye loses the start of the next one.
-    static let rowWidth: CGFloat = 720
+    /// Rows stop at this width, centered in a wider pane. Narrower, long messages grow by lines the pane has room for;
+    /// wider, they hardly get shorter and the eye loses the start of the next line.
+    static let rowWidth: CGFloat = 960
     /// Collection feeds (Activity, Threads, Later, Drafts, Search) cap prose and cards here on ultrawide displays.
     static let collectionWidth: CGFloat = 920
     /// From a row's edge to the avatar, and from the end of the text to the row's other edge.

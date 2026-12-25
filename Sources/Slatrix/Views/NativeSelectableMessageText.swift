@@ -90,8 +90,6 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         var rect: NSRect
         var radius: CGFloat
         var fill: NSColor
-        /// The edge of a code span; a mention is its fill alone.
-        var border: NSColor?
     }
 
     /// How far a fill reaches past its letters into adjacent whitespace, scaled with the font so pills track zoom.
@@ -149,9 +147,6 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 else { return }
                 // 5 pt radius at the 14 pt reading size, scaled with the font. As tall as the letters' font, so no line's edge cuts it.
                 let radius = font.pointSize * 5 / TextRole.reading.points
-                let foreground =
-                    storage.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor
-                let border = key == .mentionPill ? nil : (foreground ?? fill).withAlphaComponent(0.11)
                 let text = storage.string as NSString
                 var glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
                 // One fill per line the pill spans, around its letters there as a selection encloses them, in either
@@ -203,7 +198,7 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                     let rect = NSRect(
                         x: minX, y: baseline - font.ascender, width: maxX - minX,
                         height: font.ascender - font.descender)
-                    pills.append(Pill(rect: rect, radius: radius, fill: fill, border: border))
+                    pills.append(Pill(rect: rect, radius: radius, fill: fill))
                 }
             }
         }
@@ -217,13 +212,6 @@ class PillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             let path = NSBezierPath(roundedRect: rect, xRadius: pill.radius, yRadius: pill.radius)
             pill.fill.setFill()
             path.fill()
-            guard let border = pill.border else { continue }
-            let edge = NSBezierPath(
-                roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, pill.radius - 0.5),
-                yRadius: max(0, pill.radius - 0.5))
-            border.setStroke()
-            edge.lineWidth = 1
-            edge.stroke()
         }
         // After the pills, so a selection highlight covers them.
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
@@ -485,6 +473,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         var lineStart = true
         var hasCodeBlock = false
         var hasPill = false
+        var markerSpaces: [NSRange] = []
         var hasParagraphBreak = false
         for run in runs {
             let base = run.block.heading > 0 ? MessageBlocks.headingSize(run.block.heading, fontSize) : fontSize
@@ -517,7 +506,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
                 attributes[.codeBlock] = textColor.withAlphaComponent(0.04)
             } else if run.style.contains(.code) {
                 hasPill = true
-                attributes[.codeSpan] = textColor.withAlphaComponent(0.055)
+                attributes[.codeSpan] = textColor.withAlphaComponent(0.09)
             }
             if run.block.quote > 0 { attributes[.quoteBar] = textColor.withAlphaComponent(0.18) }
             if let link = run.link.flatMap({ MessageBodyRenderer.safeLink($0.absoluteString) }) {
@@ -544,6 +533,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
                 marker.addAttribute(
                     .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: marker.length))
                 result.append(marker)
+                markerSpaces.append(NSRange(location: result.length - 1, length: 1))
                 lineStart = false
                 continue
             }
@@ -573,7 +563,11 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             MessageBlocks.spaceLines(result, in: all, fontSize: fontSize)
             MessageBlocks.shrinkBlankLines(result, fontSize: fontSize)
         }
-        if hasPill { PillLayoutManager.makeRoom(result, in: all) }
+        if hasPill {
+            PillLayoutManager.makeRoom(result, in: all)
+            // The room before an item's text is the marker's own, and its wrapped lines are indented by it.
+            for space in markerSpaces { result.removeAttribute(.kern, range: space) }
+        }
         return result
     }
 

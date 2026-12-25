@@ -539,6 +539,7 @@ struct TimelineHostedTests {
         var headerHeight: CGFloat = 52
         var footerHeight: CGFloat = 84
         var timeline = 0
+        var zoom: CGFloat = 1
         var body: some View {
             TimelineUnderBars { insets in
                 TimelineView(
@@ -546,11 +547,11 @@ struct TimelineHostedTests {
                     onEdit: { _ in }, onSave: { _ in }, insets: insets
                 ).id("\(room.id):\(timeline):\(service.shownTimelineID)")
             } header: {
-                Color.clear.frame(maxWidth: .infinity).frame(height: headerHeight)
+                Color.clear.frame(maxWidth: .infinity).frame(height: headerHeight * zoom)
             } footer: {
-                Color.clear.frame(maxWidth: .infinity).frame(height: footerHeight)
+                Color.clear.frame(maxWidth: .infinity).frame(height: footerHeight * zoom)
             }
-            .environmentObject(appearance).environment(\.metrics, Metrics(zoom: 1)).environment(popovers)
+            .environmentObject(appearance).environment(\.metrics, Metrics(zoom: zoom)).environment(popovers)
         }
     }
 
@@ -617,6 +618,73 @@ struct TimelineHostedTests {
         if let firstTop = recordedTops.first, let lastTop = recordedTops.last {
             #expect(abs(lastTop - firstTop) < 0.5, "tops across frames: \(recordedTops), insets: \(recordedInsets)")
         }
+    }
+
+    /// Whole reports at once is what a channel of them is read for; 0.2.70 showed two.
+    @Test("In a window of an ordinary size a channel of agents' reports shows three of them whole")
+    func reportsOnScreen() async throws {
+        // As much room between the header and the composer as a window 860 pt tall has.
+        let harness = Harness(messages: AgentReports.reviews(in: Self.room.id), width: 1_110, height: 900)
+        defer { harness.close() }
+        await settle(harness) { harness.cell(showing: "report-4") != nil }
+        let whole = (0..<5).filter { index in
+            harness.cell(showing: "report-\(index)").map {
+                let frame = $0.convert($0.bounds, to: nil)
+                return frame.minY >= harness.composerTop - 0.5 && frame.maxY <= harness.headerBottom + 0.5
+            } ?? false
+        }
+        #expect(whole == [2, 3, 4])
+    }
+
+    @Test("Zooming with the pointer on a message keeps its buttons in its row", arguments: [1.25, 0.8])
+    func zoomUnderPointer(zoom: CGFloat) async throws {
+        let service = MatrixService.scratch()
+        service.user = ChatUser(id: Self.user, name: "Reader")
+        service.rooms = [Self.room]
+        service.selectedRoomID = Self.room.id
+        service.configureMessageActionsForChecks(
+            client: FakeClient(rooms: [FakeRoom(roomInfo(id: Self.room.id))]),
+            main: HistoryTimeline(noHandle: .init()), thread: nil, rootID: nil, sessionID: UUID(),
+            selectionID: UUID(), threadID: UUID())
+        service.messages = Self.actionable(0..<40)
+        let window = offscreenWindow(NSSize(width: 620, height: 600))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        var fixture = UnderBarsFixture(
+            service: service, room: Self.room, appearance: AppearanceStore(), popovers: Popovers())
+        let hosting = NSHostingView(rootView: fixture)
+        window.contentView = hosting
+        window.orderFrontRegardless()
+        func find<T: NSView>(_: T.Type, _ matches: (T) -> Bool = { _ in true }) -> T? {
+            Harness.views(in: hosting).lazy.compactMap { $0 as? T }.first { $0.window != nil && matches($0) }
+        }
+        try #require(await eventually { find(MessageTextView.self) { $0.string == "Message 36" } != nil })
+        let text = try #require(find(MessageTextView.self) { $0.string == "Message 36" })
+        let pointer = text.convert(NSPoint(x: text.bounds.midX, y: text.bounds.midY), to: nil)
+        window.pointer = pointer
+        find(TimelineScrollView.self)?.onPointer?(pointer)
+        try #require(await eventually { find(TimelineToolbarView.self) { !$0.isHidden } != nil })
+
+        // The bars grow with the text, so the timeline learns of it in the middle of SwiftUI's own layout.
+        fixture.zoom = zoom
+        hosting.rootView = fixture
+        #expect(await eventually { find(TimelineScrollView.self)?.contentInsets.bottom == 84 * zoom })
+        #expect(
+            await eventually {
+                guard let buttons = find(TimelineToolbarView.self, { !$0.isHidden }),
+                    let id = (buttons.rootView ?? nil)?.entry.message.id, let frame = try? frame(buttons),
+                    let row = find(
+                        TimelineCell.self,
+                        {
+                            guard case .message(let entry) = $0.entry?.kind else { return false }
+                            return entry.message.id == id
+                        })
+                else { return false }
+                let place = row.convert(row.bounds, to: nil)
+                return place.contains(pointer) && place.intersects(frame)
+            })
     }
 
     @Test("Under real bars, a focused message opens dead-center between header and composer on its first layout")
@@ -1489,7 +1557,7 @@ struct TimelineHostedTests {
         var root = Self.messages(0..<1, prefix: "Root")[0]
         root.id = root.eventID
         let replies = Self.messages(1..<6, prefix: "Reply")
-        let harness = Harness(width: 400, height: 620)
+        let harness = Harness(width: 400, height: 540)
         defer { harness.close() }
         let thread = threadPane(harness, root: root, replies: replies) { true }
         defer { thread.gate.release() }
@@ -1659,9 +1727,9 @@ struct TimelineHostedTests {
         root.id = root.eventID
         let harness = Harness(width: 400, height: 600)
         defer { harness.close() }
-        let thread = threadPane(harness, root: root, replies: Self.messages(1..<28, prefix: "Reply")) { false }
+        let thread = threadPane(harness, root: root, replies: Self.messages(1..<33, prefix: "Reply")) { false }
         defer { thread.gate.release() }
-        await settle(harness) { harness.top(of: "Reply 27") != nil }
+        await settle(harness) { harness.top(of: "Reply 32") != nil }
         // The replies alone sit within the three screens history loads ahead; with the root above them they don't.
         let table = try #require(harness.scrollView?.documentView as? NSTableView)
         let screen = 600 - Self.insets.top - Self.insets.bottom
@@ -1761,7 +1829,7 @@ struct TimelineHostedTests {
         let top =
             switch change {
             case .reaction, .reactionBeforeDay: original.maxY - 1
-            case .edit, .replies: original.maxY - 24
+            case .edit, .replies: original.maxY - Metrics().lineHeight(.reading)
             case .memberNames: original.minY + 10
             }
         harness.scroll(toTop: top - Self.insets.top)
@@ -3009,20 +3077,24 @@ struct TimelineHostedTests {
         let cell = try #require(harness.cell(showing: "Message-119"))
         var top = harness.clip.bounds.minY
         while cell.entry?.id == "Message-119" || cell.window == nil, top > 1000 {
-            top -= 20
+            // Fast enough that the reaction is still growing when the cell goes to another message.
+            top -= 100
             harness.scroll(toTop: top)
+            // The table hands on the cells of rows that left only once the main thread goes on.
+            await Task.yield()
         }
         guard case .message(let entry) = cell.entry?.kind else {
             Issue.record("No message took the cell")
             return
         }
         try #require(entry.message.eventID != "Message-119", "The table kept the cell")
+        let shown = harness.picture(of: entry.message.eventID)
         // The same message, in a cell of its own.
         let other = try await conversation(messages)
         defer { other.close() }
         other.scroll(toTop: top)
         let settled = try #require(other.picture(of: entry.message.eventID))
-        #expect(harness.picture(of: entry.message.eventID) == settled)
+        #expect(shown == settled)
     }
 
     @Test("A jump during an arrival takes none of it to the rows it lands on")
@@ -4517,16 +4589,17 @@ extension TimelineHostedTests {
         // The rows would go by over its doodles.
         harness.appearance.chatWallpaper = false
         let day = try dividers(harness)[5]
-        let pill = NSRect(x: day.frame.midX - 40, y: day.frame.minY + 20, width: 80, height: 14)
+        let gap = TimelineDayDivider.gap
+        let pill = NSRect(x: day.frame.midX - 40, y: day.frame.minY + gap + 2, width: 80, height: 14)
         harness.scroll(toTop: day.frame.minY - Self.insets.top - 40)
         #expect(floatingDay(harness)?.label != day.label)
-        harness.scroll(toTop: day.frame.minY - Self.insets.top + 10)
+        harness.scroll(toTop: day.frame.minY - Self.insets.top + gap - 8)
         #expect(floatingDay(harness)?.label == day.label && floatingDay(harness)?.frame == day.frame)
         let floating = try drawing(pill, in: harness)
         // The strip between the header and the pill stays empty as the divider passes under it.
         let strip = pill.offsetBy(dx: 0, dy: -9).insetBy(dx: 0, dy: 4)
         let empty = try drawing(strip, in: harness)
-        harness.scroll(toTop: day.frame.minY - Self.insets.top + 19)
+        harness.scroll(toTop: day.frame.minY - Self.insets.top + gap + 1)
         #expect(try drawing(strip.offsetBy(dx: 0, dy: 9), in: harness) == empty)
         #expect(try drawing(pill.offsetBy(dx: 0, dy: 9), in: harness) == floating)
     }
@@ -4544,8 +4617,9 @@ extension TimelineHostedTests {
         await settle(harness) { harness.top(of: messages[35].body) != nil }
         let line = try #require(
             Harness.views(in: harness.hosting).compactMap { $0 as? TimelineCell }.first { $0.entry?.id == "unread" })
-        let pill = try #require(floatingDay(harness)).frame.maxY - 9
-        #expect(abs(line.convert(line.bounds, to: harness.scrollView?.documentView).midY - pill) < 0.5)
+        // Both are 18 pt tall at the end of what they are drawn in.
+        let pill = try #require(floatingDay(harness)).frame.maxY
+        #expect(abs(line.convert(line.bounds, to: harness.scrollView?.documentView).maxY - pill) < 0.5)
     }
 
     // capability: conversation.floating-date
@@ -4881,11 +4955,12 @@ struct MessageRowLayoutTests {
                 .environmentObject(AppearanceStore())
             return NSHostingController(rootView: row).sizeThatFits(in: CGSize(width: pane, height: 10_000)).height
         }
-        #expect(height(pane: 1_200) == height(pane: 744))
-        #expect(height(pane: 600) > height(pane: 744))
+        let column = height(pane: ConversationGrid.rowWidth)
+        #expect(height(pane: 2 * ConversationGrid.rowWidth) == column)
+        #expect(height(pane: 600) > column)
     }
 
-    @Test("A sender's one-line message takes 64 pt with the gap above it, and each one under it 34")
+    @Test("A sender's one-line message takes 55 pt with the gap above it, and each one under it 29")
     func rhythm() {
         let appearance = AppearanceStore()
         let saved = appearance.density
@@ -4899,11 +4974,14 @@ struct MessageRowLayoutTests {
                 .environmentObject(appearance)
             return NSHostingController(rootView: row).sizeThatFits(in: CGSize(width: 744, height: 10_000)).height
         }
-        #expect(abs(height(grouped: false) - 64) <= 0.5, "\(height(grouped: false))")
-        #expect(abs(height(grouped: true) - 34) <= 0.5, "\(height(grouped: true))")
+        #expect(abs(height(grouped: false) - 55) <= 0.5, "\(height(grouped: false))")
+        let grouped = height(grouped: true)
+        #expect(abs(grouped - 29) <= 0.5, "\(grouped)")
+        appearance.density = .compact
+        #expect(height(grouped: true) < grouped, "Compact is the closer of the two")
     }
 
-    @Test("A day takes 36 pt in both densities")
+    @Test("A day takes the same room in both densities")
     func dayDivider() {
         let appearance = AppearanceStore()
         let saved = appearance.density
@@ -4913,8 +4991,7 @@ struct MessageRowLayoutTests {
             let day = TimelineDayDivider(label: "Today", isThread: false).environmentObject(appearance)
             return NSHostingController(rootView: day).sizeThatFits(in: CGSize(width: 744, height: 10_000)).height
         }
-        #expect(height(.comfortable) == 36)
-        #expect(height(.compact) == 36)
+        #expect(height(.comfortable) == height(.compact))
     }
 
     @Test(

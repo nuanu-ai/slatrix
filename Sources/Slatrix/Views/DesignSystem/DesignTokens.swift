@@ -9,7 +9,7 @@ enum TextRole: CaseIterable {
     case caption
     /// 13/16: the sidebar, lists, buttons and fields. Unread is semibold.
     case body
-    /// 15/24: messages and the composer. Looser than the macOS scale, whose lines are set for labels.
+    /// 14/19: messages and the composer. A step above the macOS scale, whose lines are set for labels.
     case reading
     /// 15/20: window, thread and sheet titles; the space name. A message's h3 to h6.
     case title3
@@ -27,7 +27,7 @@ enum TextRole: CaseIterable {
         case .subheadline: 11
         case .caption: 12
         case .body: 13
-        case .reading: 15
+        case .reading: 14
         case .title3: 15
         case .title2: 17
         case .title1: 22
@@ -41,7 +41,7 @@ enum TextRole: CaseIterable {
         switch self {
         case .subheadline: 14
         case .caption, .body: 16
-        case .reading: 24
+        case .reading: 19
         case .title3: 20
         case .title2: 22
         case .title1: 26
