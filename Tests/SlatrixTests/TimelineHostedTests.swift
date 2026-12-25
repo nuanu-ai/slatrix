@@ -3077,7 +3077,8 @@ struct TimelineHostedTests {
         let cell = try #require(harness.cell(showing: "Message-119"))
         var top = harness.clip.bounds.minY
         while cell.entry?.id == "Message-119" || cell.window == nil, top > 1000 {
-            top -= 20
+            // Fast enough that the reaction is still growing when the cell goes to another message.
+            top -= 100
             harness.scroll(toTop: top)
             // The table hands on the cells of rows that left only once the main thread goes on.
             await Task.yield()
@@ -3087,12 +3088,13 @@ struct TimelineHostedTests {
             return
         }
         try #require(entry.message.eventID != "Message-119", "The table kept the cell")
+        let shown = harness.picture(of: entry.message.eventID)
         // The same message, in a cell of its own.
         let other = try await conversation(messages)
         defer { other.close() }
         other.scroll(toTop: top)
         let settled = try #require(other.picture(of: entry.message.eventID))
-        #expect(harness.picture(of: entry.message.eventID) == settled)
+        #expect(shown == settled)
     }
 
     @Test("A jump during an arrival takes none of it to the rows it lands on")
