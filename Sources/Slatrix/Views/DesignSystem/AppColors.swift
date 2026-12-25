@@ -212,6 +212,8 @@ struct AppColors {
     private struct Neutrals {
         var text, body, secondary, tertiary, canvas, rowHover, raised, surfaceCard, sidebar, overlay, control: UInt32
         var ink: UInt32
+        /// What a conversation stands on: a step under the canvas, so that a sheet shows on it.
+        var ground: UInt32
         /// How much stronger lines and the selection are than the default theme's.
         var lines = 1.0
         var onAccent: UInt32 = 0xffffff
@@ -224,39 +226,39 @@ struct AppColors {
             case (true, false, false):
                 (text, body, secondary, tertiary) = (0x231f1a, 0x302b24, 0x60574c, 0x6e655a)
                 (canvas, rowHover, raised, surfaceCard) = (0xfdfbf7, 0xf7f3eb, 0xf2ece2, 0xfffdfa)
-                (sidebar, overlay, control, ink) = (0xf2ece2, 0xfffdfa, 0xffffff, 0x3c2814)
+                (sidebar, overlay, control, ink, ground) = (0xf2ece2, 0xfffdfa, 0xffffff, 0x3c2814, 0xf2eee7)
             case (true, false, true):
                 (text, body, secondary, tertiary) = (0x000000, 0x000000, 0x3e372f, 0x574f45)
                 (canvas, rowHover, raised, surfaceCard) = (0xfdfbf7, 0xf7f3eb, 0xf2ece2, 0xfffdfa)
-                (sidebar, overlay, control, ink) = (0xf2ece2, 0xfffdfa, 0xffffff, 0x3c2814)
+                (sidebar, overlay, control, ink, ground) = (0xf2ece2, 0xfffdfa, 0xffffff, 0x3c2814, 0xf2eee7)
                 lines = 2
             case (true, true, false):
                 (text, body, secondary, tertiary) = (0xf2ede6, 0xdbd5cc, 0xaaa195, 0x9b9286)
                 (canvas, rowHover, raised, surfaceCard) = (0x171512, 0x1f1c18, 0x27231e, 0x27231e)
-                (sidebar, overlay, control, ink) = (0x221f1a, 0x2e2a24, 0x26221d, 0xfff0dc)
+                (sidebar, overlay, control, ink, ground) = (0x221f1a, 0x2e2a24, 0x26221d, 0xfff0dc, 0x14120f)
             case (true, true, true):
                 (text, body, secondary, tertiary) = (0xffffff, 0xffffff, 0xccc5bc, 0xb5ada2)
                 (canvas, rowHover, raised, surfaceCard) = (0x050403, 0x13110e, 0x1e1a16, 0x1e1a16)
-                (sidebar, overlay, control, ink) = (0x161310, 0x27231d, 0x181512, 0xfff0dc)
+                (sidebar, overlay, control, ink, ground) = (0x161310, 0x27231d, 0x181512, 0xfff0dc, 0x050403)
                 lines = 2
             // Neutral graphite base shared by Glass, Neutral, Aubergine, Jade and Ocean.
             case (false, false, false):
                 (text, body, secondary, tertiary) = (0x1d1d1f, 0x2b2b30, 0x58585e, 0x6c6c72)
                 (canvas, rowHover, raised, surfaceCard) = (0xffffff, 0xf6f6f8, 0xf2f2f5, 0xffffff)
-                (sidebar, overlay, control, ink) = (0xf3f3f5, 0xfbfbfd, 0xffffff, 0x000000)
+                (sidebar, overlay, control, ink, ground) = (0xf3f3f5, 0xfbfbfd, 0xffffff, 0x000000, 0xeef0f3)
             case (false, false, true):
                 (text, body, secondary, tertiary) = (0x000000, 0x000000, 0x3d3d42, 0x55555b)
                 (canvas, rowHover, raised, surfaceCard) = (0xffffff, 0xf5f5f7, 0xf0f0f2, 0xffffff)
-                (sidebar, overlay, control, ink) = (0xf0f0f2, 0xffffff, 0xffffff, 0x000000)
+                (sidebar, overlay, control, ink, ground) = (0xf0f0f2, 0xffffff, 0xffffff, 0x000000, 0xeef0f3)
                 lines = 2
             case (false, true, false):
                 (text, body, secondary, tertiary) = (0xf5f5f7, 0xdcdce2, 0x9e9ea5, 0x8e8e94)
                 (canvas, rowHover, raised, surfaceCard) = (0x141416, 0x1b1b1f, 0x222227, 0x222227)
-                (sidebar, overlay, control, ink) = (0x1d1d20, 0x27272d, 0x1f1f22, 0xffffff)
+                (sidebar, overlay, control, ink, ground) = (0x1d1d20, 0x27272d, 0x1f1f22, 0xffffff, 0x111316)
             case (false, true, true):
                 (text, body, secondary, tertiary) = (0xffffff, 0xffffff, 0xc7c7cc, 0xaeaeb2)
                 (canvas, rowHover, raised, surfaceCard) = (0x000000, 0x101012, 0x19191d, 0x19191d)
-                (sidebar, overlay, control, ink) = (0x141416, 0x222226, 0x161618, 0xffffff)
+                (sidebar, overlay, control, ink, ground) = (0x141416, 0x222226, 0x161618, 0xffffff, 0x000000)
                 lines = 2
             }
             if theme.isTranslucent || theme.isColored {
@@ -329,11 +331,12 @@ struct AppColors {
     /// Faint repeating doodles behind messages when Chat wallpaper is enabled: subtle theme-tinted ink in light mode
     /// and soft white in dark mode.
     var wallpaperDoodle: Color {
-        if dark { return .white.opacity(0.04) }
+        // Fainter than a read sheet, so the sheets come forward.
+        if dark { return .white.opacity(0.03) }
         if let surface = neutrals.sidebarSurface, surface.colored {
-            return Color(hex: surface.start).opacity(0.04)
+            return Color(hex: surface.start).opacity(0.024)
         }
-        return Color(hex: neutrals.ink).opacity(0.04)
+        return Color(hex: neutrals.ink).opacity(0.024)
     }
     /// The colors of what sits inside the floating sidebar: deeper text over translucent glass, and crisp light text
     /// with a white accent over colored sidebar islands.
@@ -442,6 +445,36 @@ struct AppColors {
 
     /// The window: the conversation, panes and modals. Near black in dark mode, as Apple's own apps are.
     var canvas: Color { Color(hex: neutrals.canvas) }
+    /// What the conversation's messages stand on.
+    var ground: Color { Color(hex: neutrals.ground) }
+    /// How the sheet a long message lies on is drawn: solid, so the wallpaper never shows through.
+    func look(of sheet: MessageSheet) -> SheetLook {
+        let ink = dark ? NSColor.white : .black
+        func edge(_ color: NSColor, _ alpha: Double) -> NSColor {
+            color.withAlphaComponent(min(1, alpha * neutrals.lines))
+        }
+        let shadow =
+            dark
+            ? SheetLook.Shadow(color: .black, opacity: 0.34, radius: 14, y: 10)
+            : SheetLook.Shadow(color: Self.nsColor(hex: 0x141e3c), opacity: 0.1, radius: 11, y: 8)
+        switch sheet {
+        case .read:
+            let fill = Self.mix(0xffffff, dark ? 0.038 : 0.44, over: neutrals.ground)
+            return SheetLook(fill: Self.nsColor(hex: fill), edge: edge(ink, dark ? 0.05 : 0.055))
+        case .new:
+            let fill = dark ? Self.mix(0xd6e2ff, 0.092, over: neutrals.ground) : 0xffffff
+            return SheetLook(fill: Self.nsColor(hex: fill), edge: edge(ink, dark ? 0.12 : 0.07), shadow: shadow)
+        case .mention:
+            return SheetLook(
+                fill: Self.nsColor(hex: dark ? 0x3a3021 : 0xfff5d8),
+                edge: edge(Self.nsColor(hex: dark ? 0xf0b846 : 0xb07400), dark ? 0.42 : 0.34), shadow: shadow)
+        }
+    }
+    /// A sheet under the pointer: one quiet step, and a read one comes forward.
+    func sheetHover(_ sheet: MessageSheet) -> Color {
+        if dark { return .white.opacity(0.022) }
+        return sheet == .read ? .white.opacity(0.3) : .black.opacity(0.028)
+    }
     /// Opaque hover band for message and list rows, keeping wallpaper doodles from bleeding through.
     var rowHover: Color { Color(hex: neutrals.rowHover) }
     /// Grouped cards, secondary panels and footers that sit on the canvas.

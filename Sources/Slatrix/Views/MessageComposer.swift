@@ -208,6 +208,8 @@ struct MessageComposer: View {
                     }
                 }.padding(.bottom, m(6)).padding(.leading, m.sp4).disabled(sending)
             }.padding(.leading, compact ? m.sp8 : m(6)).padding(.trailing, m(6))
+                // What is typed starts where the messages' text does.
+                .padding(.horizontal, isThread ? 0 : m.conversationInset(thread: false) - m.sp8)
         }
         .background(colors.control, in: shape)
         .animation(Motion.content, value: [isEditing, showFormattingBar, !attachments.isEmpty])

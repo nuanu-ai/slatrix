@@ -260,7 +260,7 @@ struct TimelineHostedTests {
                 let began = [layer, cell.layer].compactMap { layer in
                     layer?.animationKeys()?.compactMap { layer?.animation(forKey: $0)?.beginTime }.max()
                 }.max()
-                for layer in [layer, (cell.superview as? TimelineRowView)?.clearing].compactMap(\.self) {
+                for layer in [layer] + ((cell.superview as? TimelineRowView)?.under ?? []) {
                     layer.speed = time == nil ? 1 : 0
                     layer.timeOffset = time.map { (began ?? CACurrentMediaTime()) + $0 } ?? 0
                 }
@@ -620,14 +620,15 @@ struct TimelineHostedTests {
         }
     }
 
-    /// How much shows at once is what a channel of them is read for. 0.2.70 took 396 pt for the same report.
-    @Test("An agent's report of ten lines takes no more than 300 pt in a window of an ordinary size")
+    /// How much shows at once is what a channel of them is read for. 0.2.70 took 396 pt for the same report,
+    /// 0.2.72 took 293; the sheet's own margins are the rest.
+    @Test("An agent's report of ten lines takes no more than 305 pt in a window of an ordinary size")
     func reportHeight() async throws {
         let harness = Harness(messages: AgentReports.reviews(in: Self.room.id), width: 1_110, height: 900)
         defer { harness.close() }
         await settle(harness) { harness.cell(showing: "report-3") != nil }
         let report = try #require(harness.cell(showing: "report-3"))
-        #expect(report.frame.height <= 300, "\(report.frame.height)")
+        #expect(report.frame.height <= 305, "\(report.frame.height)")
     }
 
     @Test("Zooming with the pointer on a message keeps its buttons in its row", arguments: [1.25, 0.8])
@@ -1758,6 +1759,73 @@ struct TimelineHostedTests {
             harness.layout()
             guard harness.top(of: "Older 29") != nil || harness.service.messages.count == 60 else { return false }
             after = harness.top(of: "Message 2")
+            return true
+        }
+        #expect(abs(try #require(after) - before) < 0.5)
+    }
+
+    private static func report(_ index: Int, sender: String = "@agent:example.org") -> ChatMessage {
+        var message = messages(index..<(index + 1), prefix: "Report")[0]
+        message.senderID = sender
+        message.formattedBody =
+            "<h3>Report \(index)</h3><ul><li>Build is green</li><li>Tests passed</li></ul><p>Ready to ship.</p>"
+        return message
+    }
+
+    @Test("A sheet lies under its row from edge to edge, as the row grows and as it scrolls")
+    func sheetUnderRow() async throws {
+        let harness = Harness(messages: Self.messages(0..<20) + [Self.report(20)] + Self.messages(21..<24))
+        let reportID = Self.report(20).eventID
+        defer { harness.close() }
+        await settle(harness) { harness.cell(showing: reportID) != nil }
+        /// How far the sheet stops short of the row, over and under it.
+        func margins() -> [CGFloat]? {
+            harness.layout()
+            guard let row = harness.cell(showing: reportID)?.superview as? TimelineRowView, !row.sheet.isHidden,
+                let table = row.superview?.layer, let holder = row.sheet.superlayer
+            else { return nil }
+            let sheet = holder.convert(row.sheet.frame, to: table)
+            return [sheet.minY - row.frame.minY, row.frame.maxY - sheet.maxY]
+        }
+        #expect(await eventually { margins() == [12, 4] })
+        #expect((harness.cell(showing: "Message-21")?.superview as? TimelineRowView)?.sheet.isHidden == true)
+        let height = try #require(harness.cell(showing: reportID)).frame.height
+        harness.service.messages[20].reactions = [
+            MessageReaction(key: "👍", count: 1, mine: false, senders: ["@alice:example.org"])
+        ]
+        #expect(await eventually { harness.cell(showing: reportID)?.frame.height ?? 0 > height })
+        #expect(margins() == [12, 4])
+        harness.scroll(toTop: harness.clip.bounds.minY - 60)
+        #expect(margins() == [12, 4])
+    }
+
+    @Test("History that comes above a sheet, which then stands further from the message before it, moves no word of it")
+    func historyAboveSheet() async throws {
+        let current = [Self.report(0)] + Self.messages(1..<30)
+        let older = Self.messages(0..<30, prefix: "Older")
+        let harness = Harness(messages: current)
+        defer { harness.close() }
+        harness.timeline.gate.arm()
+        harness.timeline.onPage = {
+            harness.service.messages = older + current
+            return false
+        }
+        await settle(harness)
+        /// Where the report's first line is.
+        func words() -> CGFloat? {
+            harness.cell(showing: Self.report(0).eventID).flatMap { cell in
+                Harness.views(in: cell).compactMap { $0 as? MessageTextView }.first
+            }.map { $0.convert($0.bounds, to: nil).maxY }
+        }
+        harness.scroll(toTop: 60)
+        #expect(await eventually { harness.timeline.gate.isWaiting })
+        let before = try #require(words())
+        harness.timeline.gate.release()
+        var after: CGFloat?
+        _ = await eventually {
+            harness.layout()
+            guard harness.service.messages.count == 60 else { return false }
+            after = words()
             return true
         }
         #expect(abs(try #require(after) - before) < 0.5)

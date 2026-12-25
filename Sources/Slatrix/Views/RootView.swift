@@ -1040,7 +1040,7 @@ struct RootView: View {
             WindowDragArea().frame(height: m.paneHeader)
                 .background(WindowButtonsCentering())
         }
-        .background(colors.canvas)
+        .background(colors.ground)
         .foregroundStyle(colors.textBody).ignoresSafeArea(.container, edges: .top)
     }
 
@@ -1415,7 +1415,7 @@ struct RootView: View {
                     // A pane in its place covers all but the toolbar.
                     .covered(coverage.pane)
                 } header: {
-                    channelHeader(room).scrollEdge(.top, colors.canvas)
+                    channelHeader(room).scrollEdge(.top, colors.ground)
                 } footer: {
                     VStack(spacing: 0) {
                         if room.canPostMessages == false {
@@ -1505,8 +1505,9 @@ struct RootView: View {
                         }
                     }
                     .animation(Motion.content, value: editTarget?.id)
-                    .conversationColumn(m, isThread: false).scrollEdge(
-                        .bottom, colors.canvas, wallpaper: appearance.chatWallpaper ? colors.wallpaperDoodle : nil
+                    // As wide as the sheets above it.
+                    .padding(.horizontal, m.sp8).conversationRow(m, isThread: false).scrollEdge(
+                        .bottom, colors.ground, wallpaper: appearance.chatWallpaper ? colors.wallpaperDoodle : nil
                     )
                     .covered(coverage.pane)
                 }

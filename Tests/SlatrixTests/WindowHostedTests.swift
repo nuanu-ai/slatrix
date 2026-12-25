@@ -454,7 +454,7 @@ struct WindowHostedTests {
         func toastShown() -> Bool {
             harness.longestRun(in: bottom) {
                 abs($0.redComponent - ink.redComponent) + abs($0.greenComponent - ink.greenComponent)
-                    + abs($0.blueComponent - ink.blueComponent) < 0.1
+                    + abs($0.blueComponent - ink.blueComponent) < 0.05
             } > 120
         }
         #expect(await eventually { toastShown() })

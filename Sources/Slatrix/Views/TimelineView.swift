@@ -266,7 +266,7 @@ struct TimelineView: View {
         }
         // Repeating doodles behind the messages, staying put while messages scroll over them.
         .background { if appearance.chatWallpaper { WallpaperBackground(ink: colors.wallpaperDoodle) } }
-        .background(colors.canvas)
+        .background(thread ? colors.canvas : colors.ground)
         // Every message redraws the timeline; it fills what it is given, so that never lays out the window.
         .layoutIsolated()
         .onDisappear {
@@ -345,7 +345,7 @@ struct TimelineView: View {
             sendFailures: failures, waitingToReconnect: waitingToReconnect, externalFailure: externalFailure,
             pendingSendActions: matrix.pendingSendActions, sendActions: sendActions,
             collapsedMedia: matrix.collapsedMedia,
-            unreadThreadRootIDs: thread ? [] : matrix.unreadThreadRootIDs)
+            unreadThreadRootIDs: thread ? [] : matrix.unreadThreadRootIDs, sheets: layout.sheets)
         return layout.entries(for: inputs) {
             buildEntries(
                 rows, showOlder: showOlder, olderBusy: olderBusy, failures: failures,
@@ -383,10 +383,14 @@ struct TimelineView: View {
         let seen = matrix.user.map { SeenPolicy.headers(rows, me: $0.id) } ?? [:]
         var sawFailureInPane = false
         var previousHadAttachment = false
+        let sheets = layout.sheets
+        var followsGround = false
         let joining = TimelineLayout.photosJoining(rows) {
             failures[SendQueueMessageKey(roomID: $0.roomID, messageID: $0.eventID)] != nil
         }
         for row in rows {
+            let afterGround = followsGround
+            followsGround = false
             switch row.kind {
             case .day(let label):
                 entries.append(TimelineEntry(id: row.id, kind: .day(label)))
@@ -429,7 +433,9 @@ struct TimelineView: View {
                     seenBy: seen[row.id],
                     mediaCollapsed: !collapsed.isEmpty && collapsed.contains(message.eventID),
                     unreadReplies: !unreadThreads.isEmpty && unreadThreads.contains(message.eventID),
-                    repliesDay: message.lastReply == nil ? nil : Calendar.current.startOfDay(for: now))
+                    repliesDay: message.lastReply == nil ? nil : Calendar.current.startOfDay(for: now),
+                    sheet: sheets[message.eventID], apart: afterGround && sheets[message.eventID] != nil)
+                followsGround = sheets[message.eventID] == nil
                 if joining.contains(row.id), case .message(var first)? = entries.last?.kind {
                     // Held only here while it grows, or every picture would copy the ones before it.
                     entries[entries.count - 1].kind = .end
@@ -674,6 +680,12 @@ private struct JumpLabel: View {
 /// conversation that opens before its read marker takes the line from the fully-read event it opened at.
 @MainActor final class TimelineLayoutCache {
     private var input: (messages: [ChatMessage], unread: String?, groups: Bool, repliesLine: Int?, now: Date)?
+    /// What each message lies on, by event; those on the ground have none.
+    private(set) var sheets: [String: MessageSheet] = [:]
+    /// The messages whose place is settled until the conversation is opened again: neither reading nor an edit moves
+    /// one between the ground and a sheet.
+    private var settled = Set<String>()
+    private var openedAt = Date.distantFuture
     private var rows: [TimelineLayout.Row] = []
     private var unreadBoundary: String?
     private var opened = false
@@ -702,6 +714,7 @@ private struct JumpLabel: View {
         var sendActions: Set<String>
         var collapsedMedia: Set<String>
         var unreadThreadRootIDs: Set<String>
+        var sheets: [String: MessageSheet]
     }
     private var entryInputs: EntryInputs?
     private var entries: [TimelineEntry] = []
@@ -754,11 +767,39 @@ private struct JumpLabel: View {
         {
             return rows
         }
+        lay(messages, me: me, now: now, sheets: groups && threadRootEventID == nil)
         rows = TimelineLayout.rows(
             messages, unreadBoundaryEventID: unreadBoundary, groups: groups, threadRootEventID: threadRootEventID,
-            repliesLine: repliesLine, now: now, calendar: .current, locale: .current)
+            repliesLine: repliesLine, sheets: sheets, now: now, calendar: .current, locale: .current)
         input = (messages, unreadBoundary, groups, repliesLine, now)
         return rows
+    }
+
+    /// Settles what the messages that just came lie on. Until the unread line has its place, nothing is new yet.
+    private func lay(_ messages: [ChatMessage], me: String?, now: Date, sheets shows: Bool) {
+        guard shows else {
+            (sheets, settled) = ([:], [])
+            return
+        }
+        if opened { openedAt = min(openedAt, now) }
+        var unread = false
+        for message in messages where !message.isSystem {
+            unread = unread || message.eventID == unreadBoundary
+            // A deleted message has nothing left to read, and one still encrypted may yet turn out long.
+            guard !message.isRedacted, message.kind != "m.room.encrypted", message.showsMessageBody else {
+                sheets[message.eventID] = nil
+                continue
+            }
+            guard !settled.contains(message.eventID) else { continue }
+            let isNew = message.senderID != me && (unread || message.timestamp > openedAt)
+            // HTML was rendered as it arrived; plain text is worth it only to find who a new message names.
+            let runs =
+                message.formattedBody == nil && !isNew
+                ? [MessageBodyRun(text: message.body)]
+                : MessageBodyRenderer.shared.render(body: message.body, formattedBody: message.formattedBody).runs
+            sheets[message.eventID] = MessageSheet.of(runs, isNew: isNew, me: me)
+            if opened { settled.insert(message.eventID) }
+        }
     }
 }
 
@@ -791,6 +832,10 @@ struct MessageRow: View {
     var grouped = false
     /// Immediately follows an attachment row from the same sender, so it needs structural breathing space above it.
     var followsAttachment = false
+    /// The sheet it lies on, which the timeline draws under the row, and whether it stands apart from a message on the
+    /// ground above.
+    var sheet: MessageSheet? = nil
+    var apart = false
     var isThread = false
     var own = false
     var highlighted = false
@@ -836,6 +881,8 @@ struct MessageRow: View {
         return nil
     }
     private var compact: Bool { appearance.density == .compact }
+    /// On a tint, where the time needs more contrast.
+    private var emphasized: Bool { highlighted || sheet == .mention }
     private var time: String { timeLabel ?? message.timestamp.formatted(.dateTime.hour().minute()) }
     private var gutterTime: String {
         TimelineLayout.gutterTime(message.timestamp, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
@@ -843,25 +890,27 @@ struct MessageRow: View {
     private var fullTime: String {
         TimelineLayout.fullTime(message.timestamp, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
     }
-    private var topInset: CGFloat {
-        Self.topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
+    private var space: Space {
+        Self.space(
+            m, grouped: grouped, compact: compact, followsAttachment: followsAttachment, sheet: sheet != nil,
+            apart: apart)
     }
     var body: some View {
-        // The bands leave out the extra space above a new sender, so they reach as far over the content as under it.
-        let gapAbove = Self.gapAbove(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
-        let band = RoundedRectangle(cornerRadius: m.radius)
+        let space = space
+        let band = RoundedRectangle(cornerRadius: sheet == nil ? m.radius : m.radiusLarge)
         layout
             .frame(maxWidth: m(ConversationGrid.rowWidth))
             .background {
                 // A cell shows another message after a scroll; that one's highlight starts afresh, never fading in.
                 band.fill(colors.jumpHighlight).opacity(highlighted ? 1 : 0)
                     .animation(highlighted ? nil : Motion.highlight, value: highlighted).id(message.id)
-                    .padding(.horizontal, m.sp8).padding(.top, gapAbove)
+                    .padding(.horizontal, m.sp8).padding(.top, space.above).padding(.bottom, space.below)
             }
             .background {
                 // Clear enough for the wallpaper to go on under it. A cell showing another message starts afresh.
-                Color.clear.hoverFill(hovered, colors.rowHoverTint, in: band).id(message.id)
-                    .padding(.horizontal, m.sp8).padding(.top, gapAbove)
+                Color.clear.hoverFill(hovered, sheet.map(colors.sheetHover) ?? colors.rowHoverTint, in: band)
+                    .id(message.id)
+                    .padding(.horizontal, m.sp8).padding(.top, space.above).padding(.bottom, space.below)
             }
             .conversationRow(m, isThread: isThread)
             .contentShape(Rectangle())
@@ -873,8 +922,8 @@ struct MessageRow: View {
         let gutter = m(ConversationGrid.gap(thread: isThread))
         return content(gutter: gutter)
             .padding(.horizontal, m.conversationInset(thread: isThread))
-            .padding(.top, topInset)
-            .padding(.bottom, Self.bottomInset(m, compact: compact))
+            .padding(.top, space.above + space.top)
+            .padding(.bottom, space.bottom + space.below)
     }
     /// Pinned and saved, after the time on a header and in the gutter of a row without one, where they come and go
     /// without moving anything.
@@ -896,19 +945,21 @@ struct MessageRow: View {
         let bottom = band.maxY - end < m.sp4 ? band.maxY : end
         return CGRect(x: band.minX, y: band.minY, width: band.width, height: bottom - band.minY)
     }
-    /// The space above a row's first line. With `bottomInset`, more than a blank line leaves between two paragraphs of
-    /// one message, and more again above a new sender.
-    static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
-        if compact { return m(5) }
-        return m(grouped && !followsAttachment ? 6 : 14)
+    /// The space a row keeps around its content: inside the band its hover, a jump and its sheet fill, and past that
+    /// band, so the band sits evenly around what it marks.
+    struct Space: Equatable {
+        var above, top, bottom, below: CGFloat
     }
-    /// The same under every row: grouping can change as history arrives, and the text keeps its distance from the
-    /// next row.
-    static func bottomInset(_ m: Metrics, compact: Bool) -> CGFloat { m(compact ? 5 : 6) }
-    /// The gap above a row that its hover and jump bands leave out, so they sit evenly around what they mark.
-    static func gapAbove(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
-        topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
-            - topInset(m, grouped: true, compact: compact)
+    /// Between two rows, more than a blank line leaves between two paragraphs of one message, and more again above a
+    /// new sender. The space under a row on the ground is always the same: grouping can change as history arrives, and
+    /// the text keeps its distance from the next row.
+    static func space(
+        _ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false, sheet: Bool = false,
+        apart: Bool = false
+    ) -> Space {
+        if compact { return Space(above: 0, top: m(5), bottom: m(5), below: 0) }
+        if sheet { return Space(above: m(apart ? 12 : 4), top: m(10), bottom: m(11), below: m(4)) }
+        return Space(above: grouped && !followsAttachment ? 0 : m(8), top: m(6), bottom: m(6), below: 0)
     }
     @ViewBuilder private func content(gutter: CGFloat) -> some View {
         if compact {
@@ -957,7 +1008,7 @@ struct MessageRow: View {
                     // One line: a wrap would grow the row on hover.
                     Text(hovered ? gutterTime : "").font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
                         .fixedSize()
-                        .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
+                        .foregroundStyle(emphasized ? colors.textSecondary : colors.textTertiary)
                         .help(fullTime)
                         // With or without the time in it, so the wallpaper doesn't come and go under the pointer.
                         .frame(width: m.avatar, alignment: .trailing).rowPart()
@@ -997,7 +1048,7 @@ struct MessageRow: View {
                             }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor()
                                 .help("View \(message.senderName)’s profile").accessibilityLabel(message.senderName)
                             Text(time).font(m.font(.subheadline)).monospacedDigit()
-                                .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
+                                .foregroundStyle(emphasized ? colors.textSecondary : colors.textTertiary)
                                 .lineLimit(1).layoutPriority(1).help(fullTime)
                             if let seen, !pendingSend {
                                 ReadTicks(read: seen.read).help(seen.tooltip ?? "")

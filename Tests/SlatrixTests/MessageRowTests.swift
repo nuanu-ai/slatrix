@@ -399,9 +399,13 @@ struct MessageRowTests {
         defer { UserDefaults.standard.set(saved, forKey: "appearance.density") }
         let appearance = AppearanceStore()
         appearance.density = .comfortable
-        let regularGrouped = MessageRow.topInset(m, grouped: true, compact: false, followsAttachment: false)
-        let afterAttachment = MessageRow.topInset(m, grouped: true, compact: false, followsAttachment: true)
-        let newSender = MessageRow.topInset(m, grouped: false, compact: false, followsAttachment: false)
+        func over(grouped: Bool, followsAttachment: Bool) -> CGFloat {
+            let space = MessageRow.space(m, grouped: grouped, compact: false, followsAttachment: followsAttachment)
+            return space.above + space.top
+        }
+        let regularGrouped = over(grouped: true, followsAttachment: false)
+        let afterAttachment = over(grouped: true, followsAttachment: true)
+        let newSender = over(grouped: false, followsAttachment: false)
         #expect(afterAttachment > regularGrouped + 4)
         #expect(afterAttachment <= newSender)
 

@@ -52,6 +52,9 @@ struct TimelineMessageEntry: Hashable {
     var unreadReplies = false
     /// For a thread's root, the day its "Last reply" is counted to: a new day redraws the row.
     var repliesDay: Date? = nil
+    /// The sheet the message lies on, and whether that stands apart from a message on the ground above it.
+    var sheet: MessageSheet? = nil
+    var apart = false
     /// The pictures after this one that show with it as one grid.
     var joined: [TimelineMessageEntry] = []
     /// Every message the row shows, from the oldest.
@@ -60,6 +63,12 @@ struct TimelineMessageEntry: Hashable {
     var hidesMedia: Bool { mediaCollapsed || joined.contains(where: \.mediaCollapsed) }
     /// Whether the row itself is outlined for a jump; in an open grid the picture is.
     var marksRow: Bool { joined.isEmpty || hidesMedia ? all.contains(where: \.highlighted) : false }
+
+    func space(_ m: Metrics, compact: Bool) -> MessageRow.Space {
+        MessageRow.space(
+            m, grouped: grouped, compact: compact, followsAttachment: followsAttachment, sheet: sheet != nil,
+            apart: apart)
+    }
 }
 
 /// Isolated pin-permission state read only by the active hover toolbar and menus, never by resting rows.
@@ -235,6 +244,8 @@ struct TimelineTable: NSViewRepresentable {
         var showAvatars: Bool
         /// What the wallpaper makes way in for the rows, nil without one.
         var ground: Int?
+        /// What the sheets are drawn in.
+        var sheets: [SheetLook]
     }
     /// How far ahead of the reader rows are measured, in screens, and how long one pass between frames may take.
     private static let ahead: CGFloat = 2
@@ -441,7 +452,10 @@ struct TimelineTable: NSViewRepresentable {
             zoom: configuration.context.metrics.zoom, displayScale: configuration.context.displayScale,
             density: configuration.context.appearance?.density ?? .comfortable,
             showAvatars: configuration.context.appearance?.showAvatars ?? true,
-            ground: ground?.hashValue)
+            ground: ground?.hashValue,
+            sheets: (configuration.context.appearance?.colors).map { colors in
+                [MessageSheet.read, .new, .mention].map(colors.look)
+            } ?? [])
         let settingsChanged = settings != self.settings
         self.settings = settings
         // The timeline hands back the same array while nothing in it changed, which makes this check instant.
@@ -675,7 +689,7 @@ struct TimelineTable: NSViewRepresentable {
         let m = context.metrics
         return (
             PhotoGridLayout(m), Self.textWidth(rowWidth: rowWidth, m, compact: false, isThread: context.isThread),
-            row.joined.count + 1, MessageRow.bottomInset(m, compact: false)
+            row.joined.count + 1, row.space(m, compact: false).bottom
         )
     }
 
@@ -695,7 +709,11 @@ struct TimelineTable: NSViewRepresentable {
     }
 
     private var ground: NSColor? {
-        configuration?.context.appearance.flatMap { $0.chatWallpaper ? NSColor($0.colors.canvas) : nil }
+        configuration.flatMap { configuration in
+            configuration.context.appearance.flatMap {
+                $0.chatWallpaper ? NSColor(configuration.context.isThread ? $0.colors.canvas : $0.colors.ground) : nil
+            }
+        }
     }
 
     /// Has the wallpaper make way for what the rows show, once this change to them is laid out.
@@ -703,7 +721,8 @@ struct TimelineTable: NSViewRepresentable {
         table.enumerateAvailableRowViews { rowView, _ in (rowView as? TimelineRowView)?.groundChanged() }
     }
 
-    /// Keeps the wallpaper from running under what the rows that changed show.
+    /// Lays the sheets of the rows that changed, and keeps the wallpaper from running under them and what the other
+    /// rows show.
     private func clearGround() {
         guard let context = configuration?.context else { return }
         if clearings.frame != table.frame { clearings.frame = table.frame }
@@ -719,7 +738,20 @@ struct TimelineTable: NSViewRepresentable {
                 let cell = rowView.view(atColumn: 0) as? TimelineCell
             else { return }
             rowView.isGroundStale = false
-            let parts = patch == nil ? [] : cell.parts + cell.textFrames
+            var sheet: CGRect?
+            if case .message(let entry)? = cell.entry?.kind, let lies = entry.sheet, let appearance = context.appearance
+            {
+                let space = entry.space(m, compact: appearance.density == .compact)
+                let width = self.rowWidth - 2 * m.sp8
+                let frame = CGRect(
+                    x: (rowView.bounds.width - width) / 2, y: space.above, width: width,
+                    height: rowView.bounds.height - space.above - space.below)
+                rowView.lay(frame, look: appearance.colors.look(of: lies), radius: m.radiusLarge)
+                sheet = frame
+            } else {
+                rowView.lay(nil, look: nil, radius: 0)
+            }
+            let parts = patch == nil ? [] : sheet.map { [$0] } ?? cell.parts + cell.textFrames
             rowView.clear(
                 parts.map { $0.insetBy(dx: -margin.width, dy: -margin.height) }, with: patch,
                 scale: context.displayScale)
@@ -806,10 +838,9 @@ struct TimelineTable: NSViewRepresentable {
             }
             lines += max(1, ceil(characters / perLine))
             // The last line has no line spacing under it, and a header is one more line.
+            let space = row.space(m, compact: compact)
             let overhead =
-                MessageRow.topInset(
-                    m, grouped: row.grouped, compact: compact, followsAttachment: row.followsAttachment)
-                + MessageRow.bottomInset(m, compact: compact) - m.lineSpacing(.reading)
+                space.above + space.top + space.bottom + space.below - m.lineSpacing(.reading)
                 + (compact || row.grouped ? 0 : m(18))
             var height = overhead + lines * line + breaks * MessageBlocks.lineBreakSpacing(m.size(.reading))
             if !row.message.isRedacted {
@@ -1290,7 +1321,8 @@ struct TimelineTable: NSViewRepresentable {
             measureAnchor(id)
             let regrouped =
                 before.entry.grouped != entry.grouped
-                || before.entry.followsAttachment != entry.followsAttachment
+                || before.entry.followsAttachment != entry.followsAttachment || before.entry.apart != entry.apart
+                || before.entry.sheet != entry.sheet
             if let height = known[id], height != before.height || regrouped {
                 // If just the tail of the message remains, keep the next message still across day dividers too.
                 // A reaction below a readable paragraph must not scroll that paragraph away.
@@ -1323,6 +1355,7 @@ struct TimelineTable: NSViewRepresentable {
         var message = current
         message.grouped = previous.grouped
         message.followsAttachment = previous.followsAttachment
+        (message.sheet, message.apart) = (previous.sheet, previous.apart)
         let entry = TimelineEntry(id: id, kind: .message(message))
         let cell = TimelineCell(identifier: Self.cellID(for: entry))
         show(entry, in: cell)
@@ -1725,7 +1758,7 @@ struct TimelineTable: NSViewRepresentable {
     /// What moves and fades as the row does: the row and the ground it keeps clear.
     private static func layers(of rowView: NSTableRowView) -> [CALayer] {
         rowView.wantsLayer = true
-        return [rowView.layer, (rowView as? TimelineRowView)?.clearing].compactMap(\.self)
+        return [rowView.layer].compactMap(\.self) + ((rowView as? TimelineRowView)?.under ?? [])
     }
 
     private func shown(from row: Int, _ side: Int) -> NSTableRowView? {
@@ -2319,11 +2352,9 @@ struct TimelineTable: NSViewRepresentable {
         let compact = context.appearance?.density == .compact
         // The band the row draws, and the space in it above the first line.
         var band = frame(ofRow: row)
-        let gap = MessageRow.gapAbove(
-            m, grouped: entry.grouped, compact: compact, followsAttachment: entry.followsAttachment)
-        band.origin.y += gap
-        band.size.height -= gap
-        let inset = MessageRow.topInset(m, grouped: true, compact: compact)
+        let space = entry.space(m, compact: compact)
+        band.origin.y += space.above
+        band.size.height -= space.above + space.below
         let edge = band.midX + rowWidth / 2 - m.conversationInset(thread: context.isThread)
         // In the scroll view's flipped coordinates, from the viewport's top down, between the header and composer.
         let clip = scrollView.contentView.frame
@@ -2334,7 +2365,7 @@ struct TimelineTable: NSViewRepresentable {
         // Past the text's edge, so the last icon lines up with it; a compact row has its ticks there.
         let end = edge + (compact ? (context.isThread ? -m(2) : 0) : m(6))
         let line = NSRect(
-            x: end - width - m.sp12, y: band.minY + inset, width: width + m.sp12, height: m.naturalLine(.reading))
+            x: end - width - m.sp12, y: band.minY + space.top, width: width + m.sp12, height: m.naturalLine(.reading))
         let beside = MessageRow.toolbarBand(m, band: band, firstLine: line)
         let frame: NSRect
         if visible.minY <= beside.minY, beside.maxY <= visible.maxY, !occupied(line, in: cell) {
@@ -2658,8 +2689,10 @@ extension NSView {
     var timelineRow: TimelineRowView? { superview.flatMap { $0 as? TimelineRowView ?? $0.timelineRow } }
 }
 
-/// Holds the rows' clearings under the table, in its coordinates.
+/// Holds what lies under the rows, in the table's coordinates: their clearings, then the shadows of their sheets, then
+/// the sheets, so nothing of one row lies on another's sheet.
 final class TimelineClearingsView: NSView {
+    fileprivate let layers = [CALayer(), CALayer(), CALayer()]
     /// Places them, after the layout of the rows they are for and before the same frame shows both.
     var place: () -> Void = {}
     override var isFlipped: Bool { true }
@@ -2669,6 +2702,7 @@ final class TimelineClearingsView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        for under in layers { layer?.addSublayer(under) }
     }
 
     override func updateLayer() { place() }
@@ -2678,10 +2712,28 @@ final class TimelineClearingsView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// A row, with the ground it keeps clear of the wallpaper: under every row, since it reaches past this one's edges.
+/// How a sheet is drawn.
+struct SheetLook: Hashable {
+    var fill, edge: NSColor
+    /// Nil for one that lies flat.
+    var shadow: Shadow?
+    struct Shadow: Hashable {
+        var color: NSColor
+        var opacity: Float
+        var radius, y: CGFloat
+    }
+}
+
+/// A row, with the ground it keeps clear of the wallpaper and its sheet: under every row, since they reach past this
+/// one's edges.
 final class TimelineRowView: NSTableRowView {
-    /// Moves as the row does.
+    /// Moves as the row does, and so do the sheet's shadow and the sheet.
     let clearing = CALayer()
+    private let lift = CALayer()
+    private let paper = CALayer()
+    var under: [CALayer] { [clearing, lift, paper] }
+    /// The sheet itself; fades as `patches` do.
+    let sheet = CALayer()
     /// Fades as the cell does. A transition on the layer that moves would draw what it fades from out of place.
     let patches = CALayer()
     private weak var clearings: TimelineClearingsView?
@@ -2694,6 +2746,9 @@ final class TimelineRowView: NSTableRowView {
         self.clearings = clearings
         super.init(frame: .zero)
         clearing.addSublayer(patches)
+        paper.addSublayer(sheet)
+        sheet.isHidden = true
+        lift.shadowOpacity = 0
     }
 
     required init?(coder: NSCoder) { nil }
@@ -2702,6 +2757,27 @@ final class TimelineRowView: NSTableRowView {
     func groundChanged() {
         isGroundStale = true
         clearings?.needsDisplay = true
+    }
+
+    /// Draws the sheet the row's message lies on, or none.
+    func lay(_ frame: CGRect?, look: SheetLook?, radius: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        sheet.isHidden = frame == nil
+        lift.shadowOpacity = look?.shadow?.opacity ?? 0
+        guard let frame, let look else { return }
+        sheet.frame = frame
+        sheet.cornerRadius = radius
+        sheet.cornerCurve = .continuous
+        sheet.backgroundColor = look.fill.cgColor
+        sheet.borderColor = look.edge.cgColor
+        sheet.borderWidth = 1
+        guard let shadow = look.shadow else { return }
+        lift.shadowPath = CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        lift.shadowColor = shadow.color.cgColor
+        lift.shadowRadius = shadow.radius
+        lift.shadowOffset = CGSize(width: 0, height: shadow.y)
     }
 
     func clear(_ frames: [CGRect], with patch: CGImage?, scale: CGFloat) {
@@ -2728,9 +2804,23 @@ final class TimelineRowView: NSTableRowView {
 
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
-        guard superview != nil, let ground = clearings?.layer else { return clearing.removeFromSuperlayer() }
-        ground.addSublayer(clearing)
+        // The holders are no view's layers, so what joins or leaves them would fade.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard superview != nil, let clearings else {
+            for layer in under { layer.removeFromSuperlayer() }
+            return
+        }
+        for (layer, holder) in zip(under, clearings.layers) { holder.addSublayer(layer) }
         follow()
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        let changes = size != frame.size
+        super.setFrameSize(size)
+        // The sheet is as tall as the row.
+        if changes, !sheet.isHidden { groundChanged() }
     }
 
     override func setFrameOrigin(_ origin: NSPoint) {
@@ -2742,7 +2832,7 @@ final class TimelineRowView: NSTableRowView {
         guard clearing.position != frame.origin else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        clearing.position = frame.origin
+        for layer in under { layer.position = frame.origin }
         CATransaction.commit()
     }
 }
@@ -2824,7 +2914,7 @@ final class TimelineCell: NSView {
 
     func endFade() { for layer in fading { layer.removeAnimation(forKey: kCATransition) } }
 
-    private var fading: [CALayer] { [layer, timelineRow?.patches].compactMap(\.self) }
+    private var fading: [CALayer] { [layer, timelineRow?.patches, timelineRow?.sheet].compactMap(\.self) }
 
     /// The row's height at `width`, from the same views it is drawn with.
     func height(width: CGFloat) -> CGFloat { host.sizeThatFits(in: CGSize(width: width, height: 0)).height }
@@ -2945,7 +3035,7 @@ struct TimelineRow: View, Equatable {
                 let waiting = row.all.first { $0.sendWaitStatus != nil }
                 MessageRow(
                     message: message, grouped: row.grouped, followsAttachment: row.followsAttachment,
-                    isThread: context.isThread,
+                    sheet: row.sheet, apart: row.apart, isThread: context.isThread,
                     own: own, highlighted: row.marksRow,
                     isSaved: row.all.contains(where: \.saved),
                     isPinned: row.all.contains(where: \.pinned), hasUnreadReplies: row.unreadReplies,

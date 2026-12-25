@@ -677,6 +677,42 @@ struct Snapshots {
         }
     }
 
+    @Test(
+        "A channel's sheets: read, new, one that names the reader, and short messages between them",
+        arguments: Theme.allCases)
+    func sheets(theme: Theme) async throws {
+        _ = NSApplication.shared
+        let matrix = MatrixService.scratch()
+        matrix.enterPreview()
+        let room = try #require(matrix.selectedRoomID)
+        var messages = AgentReports.reviews(in: room)
+        func add(_ id: String, _ html: String, sender: String, name: String, minutes: Double) {
+            messages.append(
+                ChatMessage(
+                    id: id, roomID: room, senderID: sender, senderName: name, body: "text", formattedBody: html,
+                    timestamp: messages.last!.timestamp.addingTimeInterval(minutes * 60)))
+        }
+        add(
+            "s1", "212 пока не вливаем: жду ответ по типу сервера.", sender: "@olga:harbor.example", name: "Ольга",
+            minutes: 20)
+        add("s2", "Ок", sender: "@pavel:harbor.example", name: "Pavel", minutes: 1)
+        add(
+            "s3", "@room, глянь тип сервера, когда будет минута?",
+            sender: "@pavel:harbor.example", name: "Pavel", minutes: 1)
+        // What comes while the channel is open is new.
+        matrix.messages = Array(messages.prefix(4))
+        try await render(
+            RootView(scratch: matrix), theme: theme, name: "sheets", size: NSSize(width: 1_400, height: 860),
+            hovering: "PR #212"
+        ) {
+            matrix.messages += messages.dropFirst(4).enumerated().map { index, message in
+                var message = message
+                message.timestamp = Date().addingTimeInterval(Double(index + 1) * 60)
+                return message
+            }
+        }
+    }
+
     @Test("Later's In progress tab, with a reminder to come and one overdue", arguments: Theme.allCases)
     func later(theme: Theme) async throws {
         _ = NSApplication.shared
