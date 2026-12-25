@@ -4975,7 +4975,10 @@ struct MessageRowLayoutTests {
             return NSHostingController(rootView: row).sizeThatFits(in: CGSize(width: 744, height: 10_000)).height
         }
         #expect(abs(height(grouped: false) - 55) <= 0.5, "\(height(grouped: false))")
-        #expect(abs(height(grouped: true) - 29) <= 0.5, "\(height(grouped: true))")
+        let grouped = height(grouped: true)
+        #expect(abs(grouped - 29) <= 0.5, "\(grouped)")
+        appearance.density = .compact
+        #expect(height(grouped: true) < grouped, "Compact is the closer of the two")
     }
 
     @Test("A day takes the same room in both densities")

@@ -662,7 +662,9 @@ struct Snapshots {
     /// The sizes of a window on a laptop and on a 32-inch display.
     @Test(
         "Channels full of agents' reports",
-        arguments: [NSSize(width: 1_400, height: 860), NSSize(width: 2_560, height: 1_400)],
+        arguments: [
+            NSSize(width: 720, height: 1_300), NSSize(width: 1_400, height: 860), NSSize(width: 2_560, height: 1_400),
+        ],
         Theme.allCases)
     func reports(size: NSSize, theme: Theme) async throws {
         _ = NSApplication.shared

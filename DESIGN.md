@@ -82,7 +82,7 @@ Message bodies and the composer share reading line spacing, paragraph spacing, a
 
 - `textBody` steps subtly calmer than `textPrimary` in normal contrast (`#dcdce2` vs `#f5f5f7` in dark neutral themes, `#2b2b30` vs `#1d1d1f` in light, and `#dbd5cc` / `#302b24` in Sand) so author names and headings anchor the timeline while long threads stay comfortable to read. Increase contrast returns `textBody` to full `textPrimary`.
 - The font is the system's. A conversation is scanned before it is read, so what counts is how many messages show at once. At `15 / 24` (0.2.70) an ordinary window held two of an agent's reports; at `14 / 19` it holds three. Tighter lines than that run together at the column's width.
-- Each break is wider than the one before it. Baseline to baseline: `19 pt` for a wrapped line, `22 pt` for a line break (`\n`), `26 pt` for a paragraph, `29 pt` for the next message (`31 pt` in compact, where each starts with its sender), and more again before another sender's name.
+- Each break is wider than the one before it. Baseline to baseline: `19 pt` for a wrapped line, `22 pt` for a line break (`\n`), `26 pt` for a paragraph, `29 pt` for the next message (`27 pt` in compact, where each starts with its sender), and more again before another sender's name.
 - What belongs together stands closer than what doesn't. A list's items are a line break apart and the list `0.5` of the font size from the text around it. A heading has `12 pt` above it and `0.2` of the font size below.
 - Headings in a message are `22`, `18` and `16 pt`.
 - No line ends in a short word that belongs to the next (Russian prepositions and conjunctions of one or two letters), starts with a dash, or holds one short last word. A link never tears after `https://`. `PillLayoutManager` keeps these together where they fit on a line, and prose has `lineBreakStrategy = .pushOut`.
@@ -101,7 +101,7 @@ Slack runs messages across the whole pane, and here Slatrix parts from it on pur
 
 Horizontal insets are `20 pt` for conversations and `16 pt` for threads (`ConversationGrid.inset(thread:)`), with avatar-to-text gaps of `12 pt` and `8 pt`. Collection feeds (Activity, Threads, Later, Drafts, Search) cap content at `920 pt` (`ConversationGrid.collectionWidth`) so wide monitors stay scannable.
 
-Every message has `6 pt` below it. The space above is `6 pt` within a group, and `14 pt` after an attachment or when the sender changes. In compact density it is `7 pt` on both sides. Keeping the bottom inset constant lets the sender header disappear without moving the text when older messages join the group.
+Every message has `6 pt` below it. The space above is `6 pt` within a group, and `14 pt` after an attachment or when the sender changes. In compact density it is `5 pt` on both sides. Keeping the bottom inset constant lets the sender header disappear without moving the text when older messages join the group.
 
 Pinned and saved marks follow the time on a sender header. On a grouped row they sit in the avatar gutter, and the hovered time takes their place; in compact density they sit just before the time. They never move the text. Sender headers stay on one line, with the full name in the tooltip and available to VoiceOver. A time's tooltip gives the full date.
 

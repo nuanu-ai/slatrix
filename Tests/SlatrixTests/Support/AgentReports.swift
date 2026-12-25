@@ -35,9 +35,13 @@ enum AgentReports {
     private static func commit(_ text: String) -> String { "<code>\(link(text))</code>" }
 
     private static func review(
-        _ number: Int, _ title: String, _ hash: String, _ plan: String, _ items: [String], _ turn: String
+        _ number: Int, _ title: String, _ hash: String, _ plan: String, _ items: [String], _ turn: String,
+        heading: Bool = true
     ) -> String {
-        "<h3>\(link("PR #\(number)")) · \(title)</h3><p>Коммит \(commit(hash)) · CI: зелёный · Живой план: \(plan)</p>"
+        // Some agents write the title as a heading, some as a bold paragraph.
+        (heading
+            ? "<h3>\(link("PR #\(number)")) · \(title)</h3>" : "<p><b>\(link("PR #\(number)")) · \(title)</b></p>")
+            + "<p>Коммит \(commit(hash)) · CI: зелёный · Живой план: \(plan)</p>"
             + "<ul>\(items.map { "<li>\($0)</li>" }.joined())</ul><p><b>Ход:</b> \(turn)</p>"
     }
 
@@ -50,14 +54,14 @@ enum AgentReports {
                     "APPROVE — \(commit("5be20c7")). Замечаний нет.",
                     "План: очередь <code>export-night</code> и права на неё, без удалений.",
                     "После apply — проверить, что ночной запуск ушёл в новую очередь.",
-                ], "✅ Автор — влить в среду."),
+                ], "✅ Автор — влить в среду.", heading: false),
             review(
                 210, "Drop the unused staging bucket", "e81f4a3", link("прошёл"),
                 [
                     "APPROVE — \(commit("e81f4a3")). Технических блокеров нет.",
                     "RISK NOTE — в <code>staging-old</code> осталось 14 файлов, последний от марта.",
-                    "Автор просит подтверждение Норы перед удалением.",
-                ], "✍️ Нора — подтвердить, что файлы не нужны."),
+                    "<a href=\"https://matrix.to/#/@nora:harbor.example\">@Nora</a>, нужно подтверждение перед удалением: восстановить корзину потом нельзя.",
+                ], "✍️ Нора — подтвердить, что файлы не нужны.", heading: false),
             review(
                 211, "Rotate the backup keys every month", "77ab01c", "не запускался",
                 [
@@ -80,7 +84,7 @@ enum AgentReports {
                 213, "Wire a credential slot for the report builder's alert room", "c0914fe", "не запускался",
                 [
                     "REQUEST_CHANGES · \(commit("c0914fe"))",
-                    "Автор — подтвердить явный запрос Норы на изменение общего механизма выдачи секретов.",
+                    "<code>agent-slots</code> — подтвердить явный запрос Норы на изменение общего механизма выдачи секретов.",
                     "Автор — добавить проверку разрешённого профиля с пятью слотами и выбора токена в трёх workflows.",
                     "Сейчас новый слот не выдан ни одному стеку. Живой план не требуется.",
                 ], "📝 PR в черновике — посмотрю, когда он выйдет из черновика."),
