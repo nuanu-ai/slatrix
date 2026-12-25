@@ -117,6 +117,8 @@ A conversation stands on `colors.ground`, a step under the canvas. A long messag
 
 What a message lies on is settled when it first shows and stays until the conversation is opened again, so nothing changes color or height under the reader. A sheet is `12 pt` wider than the text column on each side and as wide as the composer, with `m.radiusLarge` corners and `8 pt` between two in a row. It always shows its sender. Threads and compact density have no sheets.
 
+On Android talk stays in bubbles, and only a long message from someone else takes a sheet, in threads too: your own stays a bubble. A sheet there is a bubble as wide as the screen, `8 dp` from each side and `600 dp` at most, with its sender inside. `AppColors.on` makes its colors from the theme's own roles, so every theme and Material You get them by one rule. A new message that names you turns warm and stays the bubble or sheet it is.
+
 The conversation fades into the ground over the `16 pt` under the header, with no line there: a line would cut the sheet that passes under it.
 
 Your own messages, edits and deletions draw at full strength from the first frame. A clock shows by one still going after 2 seconds.
