@@ -571,7 +571,7 @@ struct MessageRowTests {
         #expect(try picture(unread: true, width: 340) != picture(unread: false, width: 340), "The dot shows")
     }
 
-    @Test("A hovered message lights up inside the pane's edges, and what is behind it still shows")
+    @Test("A hovered message lights up inside the pane's edges, and nothing behind it shows")
     func hoveredRowTint() throws {
         let savedMode = UserDefaults.standard.object(forKey: "appearance.mode")
         let savedTheme = UserDefaults.standard.object(forKey: "appearance.theme")
@@ -623,7 +623,7 @@ struct MessageRowTests {
             far(
                 try sample(hovered: true, backdrop: .systemRed, x: inside),
                 try sample(hovered: true, backdrop: .systemBlue, x: inside))
-                > 0.3)
+                < 0.005)
     }
 
     // capability: message.deleted

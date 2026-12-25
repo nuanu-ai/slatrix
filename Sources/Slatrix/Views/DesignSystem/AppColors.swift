@@ -243,7 +243,7 @@ struct AppColors {
                 lines = 2
             // Neutral graphite base shared by Glass, Neutral, Aubergine, Jade and Ocean.
             case (false, false, false):
-                (text, body, secondary, tertiary) = (0x1d1d1f, 0x2b2b30, 0x58585e, 0x6c6c72)
+                (text, body, secondary, tertiary) = (0x1d1d1f, 0x2b2b30, 0x58585e, 0x67676d)
                 (canvas, rowHover, raised, surfaceCard) = (0xffffff, 0xf6f6f8, 0xf2f2f5, 0xffffff)
                 (sidebar, overlay, control, ink, ground) = (0xf3f3f5, 0xfbfbfd, 0xffffff, 0x000000, 0xeef0f3)
             case (false, false, true):
@@ -252,7 +252,7 @@ struct AppColors {
                 (sidebar, overlay, control, ink, ground) = (0xf0f0f2, 0xffffff, 0xffffff, 0x000000, 0xeef0f3)
                 lines = 2
             case (false, true, false):
-                (text, body, secondary, tertiary) = (0xf5f5f7, 0xdcdce2, 0x9e9ea5, 0x8e8e94)
+                (text, body, secondary, tertiary) = (0xf5f5f7, 0xdcdce2, 0x9e9ea5, 0x919197)
                 (canvas, rowHover, raised, surfaceCard) = (0x141416, 0x1b1b1f, 0x222227, 0x222227)
                 (sidebar, overlay, control, ink, ground) = (0x1d1d20, 0x27272d, 0x1f1f22, 0xffffff, 0x111316)
             case (false, true, true):

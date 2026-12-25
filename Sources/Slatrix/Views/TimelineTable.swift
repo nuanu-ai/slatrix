@@ -556,9 +556,10 @@ struct TimelineTable: NSViewRepresentable {
                 knownWidth = [:]
                 toolbarEntry = nil
             }
-            var regrouped = false
+            var reordered = false
             for row in rows.indices where rows[row] != next[row] || settingsChanged {
-                regrouped = regrouped || rows[row].isGrid || next[row].isGrid
+                // A day that began with New leaves its row to the New line when earlier messages of it land above.
+                reordered = reordered || rows[row].isGrid || next[row].isGrid || rows[row].isDay != next[row].isDay
                 if rows[row].loses(to: next[row]) {
                     cell(ofRow: row)?.endFade()
                 } else if before != nil, rows[row].crosses(to: next[row]) {
@@ -571,7 +572,7 @@ struct TimelineTable: NSViewRepresentable {
                 knownWidth[rows[row].id] = nil
                 changed.insert(row)
             }
-            if regrouped { reindex() }
+            if reordered { reindex() }
             if !changed.isEmpty {
                 noteHeights(changed)
                 for row in changed { refresh(row, watched: before != nil) }
@@ -604,7 +605,7 @@ struct TimelineTable: NSViewRepresentable {
             guard case .message(let entry) = entry.kind else { continue }
             for (place, photo) in entry.all.enumerated() { pictures[Self.picture(photo.message.id)] = (row, place) }
         }
-        days = rows.indices.filter { if case .day = rows[$0].kind { true } else { false } }
+        days = rows.indices.filter { rows[$0].isDay }
     }
 
     private func refresh(_ row: Int, watched: Bool = false) {
@@ -1355,8 +1356,16 @@ struct TimelineTable: NSViewRepresentable {
                 if nearTop && tail <= limit {
                     held = .anchored(rowID: id, offset: offset + before.height - height, next: next)
                 } else if regrouped {
-                    // A reaction can arrive in the same update. Only the sender above the text moves it.
-                    let shift = changed ? groupingShift(id, entry, before.entry) : before.height - height
+                    // A reaction can arrive in the same update. Only what is above the text moves it: the sender, and
+                    // not the room a sheet takes below.
+                    let compact = configuration?.context.appearance?.density == .compact
+                    func below(_ entry: TimelineMessageEntry) -> CGFloat {
+                        let space = entry.space(metrics, compact: compact)
+                        return space.bottom + space.below
+                    }
+                    let shift =
+                        (changed ? groupingShift(id, entry, before.entry) : before.height - height)
+                        + below(entry) - below(before.entry)
                     held = .anchored(rowID: id, offset: offset + shift, next: next)
                 }
             }
@@ -2377,7 +2386,7 @@ struct TimelineTable: NSViewRepresentable {
         let line = NSRect(
             x: end - width - m.sp12, y: band.minY + space.top, width: width + m.sp12, height: m.naturalLine(.reading))
         let beside = MessageRow.toolbarBand(m, band: band, firstLine: line)
-        let frame: NSRect
+        var frame: NSRect
         if visible.minY <= beside.minY, beside.maxY <= visible.maxY, !occupied(line, in: cell) {
             content.band = MessageToolbar.Band(height: beside.height, line: line.midY - beside.minY)
             frame = NSRect(x: end - width, y: beside.minY, width: width, height: beside.height)
@@ -2390,6 +2399,12 @@ struct TimelineTable: NSViewRepresentable {
                 x: max(visible.minX + m.sp4, end + padding - size.width),
                 y: min(max(top, visible.minY + m.sp4), visible.maxY - size.height), width: size.width,
                 height: size.height)
+            // Under the header the card comes down over the message, where a reaction may be waiting for a click.
+            let reactions = reactionFrames.values.map { scrollView.convert($0, from: cell.content) }
+            if reactions.contains(where: frame.intersects) {
+                let clear = reactions.reduce(frame.minY) { max($0, $1.maxY + m.sp4) }
+                frame.origin.y = min(clear, visible.maxY - size.height)
+            }
         }
         if toolbarEntry != target || toolbar.rootView?.band != content.band {
             toolbarEntry = target
@@ -2528,6 +2543,10 @@ extension TimelineEntry {
 
     fileprivate var isGrid: Bool {
         if case .message(let entry) = kind { !entry.joined.isEmpty } else { false }
+    }
+
+    fileprivate var isDay: Bool {
+        if case .day = kind { true } else { false }
     }
 
     /// The space at a conversation's ends has no place of its own.

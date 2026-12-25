@@ -671,8 +671,10 @@ private struct JumpLabel: View {
 /// conversation that opens before its read marker takes the line from the fully-read event it opened at.
 @MainActor final class TimelineLayoutCache {
     private var input: (messages: [ChatMessage], unread: String?, groups: Bool, repliesLine: Int?, now: Date)?
-    /// What each message lies on, by event; those on the ground have none.
-    private(set) var sheets: [String: MessageSheet] = [:]
+    /// What each message lies on, by event; those on the ground have none. Compact density and threads have no sheets.
+    var sheets: [String: MessageSheet] { showsSheets ? laid : [:] }
+    private var laid: [String: MessageSheet] = [:]
+    private var showsSheets = false
     /// The messages whose place is settled until the conversation is opened again: neither reading nor an edit moves
     /// one between the ground and a sheet.
     private var settled = Set<String>()
@@ -758,7 +760,8 @@ private struct JumpLabel: View {
         {
             return rows
         }
-        lay(messages, me: me, now: now, sheets: groups && threadRootEventID == nil)
+        showsSheets = groups && threadRootEventID == nil
+        if showsSheets { lay(messages, me: me, now: now) }
         rows = TimelineLayout.rows(
             messages, unreadBoundaryEventID: unreadBoundary, groups: groups, threadRootEventID: threadRootEventID,
             repliesLine: repliesLine, sheets: sheets, now: now, calendar: .current, locale: .current)
@@ -767,28 +770,29 @@ private struct JumpLabel: View {
     }
 
     /// Settles what the messages that just came lie on. Until the unread line has its place, nothing is new yet.
-    private func lay(_ messages: [ChatMessage], me: String?, now: Date, sheets shows: Bool) {
-        guard shows else {
-            (sheets, settled) = ([:], [])
-            return
-        }
+    private func lay(_ messages: [ChatMessage], me: String?, now: Date) {
         if opened { openedAt = min(openedAt, now) }
+        let name = me.map(MatrixID.localpart)
         var unread = false
         for message in messages where !message.isSystem {
             unread = unread || message.eventID == unreadBoundary
             // A deleted message has nothing left to read, and one still encrypted may yet turn out long.
             guard !message.isRedacted, message.kind != "m.room.encrypted", message.showsMessageBody else {
-                sheets[message.eventID] = nil
+                laid[message.eventID] = nil
+                settled.remove(message.eventID)
                 continue
             }
             guard !settled.contains(message.eventID) else { continue }
             let isNew = message.senderID != me && (unread || message.timestamp > openedAt)
-            // HTML was rendered as it arrived; plain text is worth it only to find who a new message names.
+            // HTML was rendered as it arrived; plain text is worth it only where it may name the reader.
+            let plain =
+                message.formattedBody == nil
+                && !["@room", name].contains { $0.map(message.body.contains) ?? false }
             let runs =
-                message.formattedBody == nil && !isNew
+                plain
                 ? [MessageBodyRun(text: message.body)]
                 : MessageBodyRenderer.shared.render(body: message.body, formattedBody: message.formattedBody).runs
-            sheets[message.eventID] = MessageSheet.of(runs, isNew: isNew, me: me)
+            laid[message.eventID] = MessageSheet.of(runs, isNew: isNew, me: me)
             if opened { settled.insert(message.eventID) }
         }
     }

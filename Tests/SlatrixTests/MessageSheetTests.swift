@@ -101,17 +101,34 @@ struct MessageSheetTests {
         #expect(grouped() == [false, false, false, true])
     }
 
-    @Test("A sheet keeps the text where it is on the ground and adds its own margin around it")
-    func geometry() {
-        let m = Metrics()
-        let ground = MessageRow.space(m, grouped: false, compact: false)
-        let sheet = MessageRow.space(m, grouped: false, compact: false, sheet: true)
-        let apart = MessageRow.space(m, grouped: false, compact: false, sheet: true, apart: true)
-        // Ten points of paper over the text, four to the row's edge, and eight more after a message on the ground.
-        #expect((sheet.above, sheet.top) == (4, 10))
-        #expect((apart.above, apart.top) == (12, 10))
-        #expect(ground.above + ground.top == 14)
-        // Two sheets stand eight points apart.
-        #expect(sheet.below + sheet.above == 8)
+    @Test("Compact density has no sheets, and they come back as they were when it is left")
+    func density() {
+        let cache = TimelineLayoutCache()
+        let report = message("$a", minutesAgo: 9, html: Self.report)
+        #expect(sheets(cache, [report]) == ["read"])
+        var edited = report
+        (edited.formattedBody, edited.isEdited) = (nil, true)
+        _ = cache.rows([edited], firstUnreadEventID: nil, me: "@me:example.org", groups: false, now: Self.now)
+        #expect(cache.sheets.isEmpty)
+        #expect(sheets(cache, [edited]) == ["read"])
+    }
+
+    @Test("A long caption that is removed and written again has its sheet again")
+    func captionReturns() {
+        let cache = TimelineLayoutCache()
+        var file = message("$a", minutesAgo: 9, html: Self.report)
+        file.attachment = MessageAttachment(name: "report.pdf", url: "mxc://example.org/report")
+        #expect(sheets(cache, [file]) == ["read"])
+        var bare = file
+        (bare.body, bare.formattedBody) = ("report.pdf", nil)
+        #expect(!bare.showsMessageBody && sheets(cache, [bare]) == ["ground"])
+        #expect(sheets(cache, [file]) == ["read"])
+    }
+
+    @Test("Text with links to people is as long read as it was new")
+    func sameLengthOnceRead() {
+        let text = [message("$a", body: String(repeating: "[A](https://matrix.to/#/@a:example.org) ", count: 8))]
+        let new = sheets(TimelineLayoutCache(), text, unread: "$a")
+        #expect((new == ["ground"]) == (sheets(TimelineLayoutCache(), text) == ["ground"]))
     }
 }

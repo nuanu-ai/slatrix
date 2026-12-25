@@ -713,6 +713,42 @@ struct Snapshots {
         }
     }
 
+    @Test(
+        "A channel opened at its unread reports, which begin a new day or come later in one",
+        arguments: Theme.allCases, [ColorTheme.glass, .sand])
+    func unreadReports(theme: Theme, colorTheme: ColorTheme) async throws {
+        _ = NSApplication.shared
+        let saved = UserDefaults.standard.object(forKey: "appearance.theme")
+        defer { UserDefaults.standard.set(saved, forKey: "appearance.theme") }
+        for (name, read) in [("day", 1), ("later", 2)] {
+            let matrix = MatrixService.scratch()
+            matrix.enterPreview()
+            let room = try #require(matrix.rooms.first { $0.id == matrix.selectedRoomID })
+            let messages = AgentReports.reviews(in: room.id).map { message in
+                var message = message
+                message.timelineEventID = "$" + message.id
+                return message
+            }
+            matrix.messages = messages
+            let appearance = AppearanceStore()
+            appearance.theme = colorTheme
+            let colors = AppColors(dark: theme == .dark, theme: colorTheme)
+            try await render(
+                TimelineUnderBars { insets in
+                    TimelineView(
+                        matrix: matrix, room: room, savedIDs: [], onThread: { _ in }, onReply: { _ in },
+                        onEdit: { _ in }, onSave: { _ in }, unreadAnchor: messages[read].timelineEventID,
+                        insets: insets)
+                } header: {
+                    ChannelHeader(matrix: matrix, room: room, panel: .constant(nil)) { _ in }
+                        .frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, 20).frame(height: 52)
+                        .scrollEdge(.top, colors.ground)
+                } footer: {
+                    Color.clear.frame(height: 12)
+                }, theme: theme, name: "unread-\(name)-\(colorTheme.rawValue)", size: NSSize(width: 1_120, height: 700))
+        }
+    }
+
     @Test("Later's In progress tab, with a reminder to come and one overdue", arguments: Theme.allCases)
     func later(theme: Theme) async throws {
         _ = NSApplication.shared

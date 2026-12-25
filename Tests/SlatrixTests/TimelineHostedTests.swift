@@ -3496,6 +3496,15 @@ extension TimelineHostedTests {
         return try #require(toolbar(harness))
     }
 
+    /// Scrolls up to a message and leaves it `gap` under the header.
+    private func reach(_ eventID: String, in harness: Harness, below gap: CGFloat) throws {
+        while harness.rowFrame(showing: eventID) == nil, harness.clip.bounds.minY > -Self.insets.top {
+            harness.scroll(toTop: harness.clip.bounds.minY - 150)
+        }
+        let row = try #require(harness.rowFrame(showing: eventID))
+        harness.scroll(toTop: row.minY - Self.insets.top - gap)
+    }
+
     /// Where the buttons are, in the window.
     private func frame(_ toolbar: TimelineToolbarView) throws -> NSRect {
         try #require(toolbar.superview).convert(toolbar.buttons, to: nil)
@@ -4181,6 +4190,27 @@ extension TimelineHostedTests {
         #expect(harness.window.firstResponder !== text)
     }
 
+    // capability: message.reactions.toggle
+    @Test("Under the header the buttons keep clear of a reaction beside the text")
+    func toolbarClearsReaction() async throws {
+        var messages = Self.actionable(0..<30)
+        // One line and no name over it, long enough to reach the buttons' place.
+        messages[20].body = "Words that reach most of the way across the column, or so"
+        messages[20].timestamp = messages[19].timestamp + 5
+        messages[20].reactions = [MessageReaction(key: "👍", count: 1, mine: false, senders: ["@bea:x"])]
+        let harness = Harness(messages: messages)
+        defer { harness.close() }
+        await settle(harness) { harness.cell(showing: messages[29].eventID) != nil }
+        try reach(messages[20].eventID, in: harness, below: 0)
+        _ = try hover(harness, messages[20].body)
+        let buttons = try frame(try await shownToolbar(harness))
+        let cell = try #require(harness.cell(showing: messages[20].eventID))
+        let last = try #require(cell.parts.max { $0.maxX < $1.maxX })
+        let reaction = cell.content.convert(last, to: nil)
+        try #require(cell.bounds.height < 40 && buttons.minX < reaction.maxX)
+        #expect(!buttons.intersects(reaction), "\(buttons) over \(reaction)")
+    }
+
     @Test("The pointer over a day divider or the New line hovers the message below it, as if the line weren't there")
     func dividersLetThePointerThrough() async throws {
         // The table on its own, as `Harness` has no way to put the New line in.
@@ -4754,6 +4784,93 @@ extension TimelineHostedTests {
         harness.scroll(toTop: day.frame.minY - Self.insets.top + gap + 1)
         #expect(try drawing(strip.offsetBy(dx: 0, dy: 9), in: harness) == empty)
         #expect(try drawing(pill.offsetBy(dx: 0, dy: 9), in: harness) == floating)
+    }
+
+    // capability: conversation.floating-date
+    @Test("A day that began with New floats on once earlier messages of it land above")
+    func dayOutlivesItsNewLine() async throws {
+        let context = TimelineRowContext()
+        context.matrix = MatrixService.scratch()
+        context.appearance = AppearanceStore()
+        let messages = Self.actionable(0..<30).map { message in
+            TimelineEntry(
+                id: message.id,
+                kind: .message(
+                    TimelineMessageEntry(
+                        message: message, grouped: false, time: "10:00 AM", saved: false, pinned: false,
+                        highlighted: false, sendBusy: false)))
+        }
+        func table(_ entries: [TimelineEntry]) -> TimelineTable {
+            TimelineTable(
+                entries: entries, context: context, live: true, bottomAligned: true, focusedEventID: nil, jumpID: nil,
+                startsAtUnread: false, memoryKey: nil, canLoadOlder: false, canLoadNewer: false,
+                scroller: TimelineScroller(), onLoadOlder: {}, onLoadNewer: {}, onScroll: { _, _ in })
+        }
+        let window = offscreenWindow(NSSize(width: 620, height: 400))
+        let hosting = NSHostingView(
+            rootView: table([TimelineEntry(id: "unread", kind: .day("Today", new: true))] + messages[5...]))
+        window.contentView = hosting
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        let scrollView = try #require(
+            await { () -> TimelineScrollView? in
+                _ = await eventually {
+                    hosting.layoutSubtreeIfNeeded()
+                    return Harness.views(in: hosting).contains { ($0 as? TimelineCell)?.entry?.id == messages[29].id }
+                }
+                return Harness.views(in: hosting).compactMap { $0 as? TimelineScrollView }.first
+            }())
+        /// The day that floats once the reader has scrolled up a little.
+        func floating() -> String? {
+            for _ in 0..<2 {
+                scrollView.contentView.setBoundsOrigin(
+                    NSPoint(x: 0, y: scrollView.contentView.bounds.minY - 60))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+                hosting.layoutSubtreeIfNeeded()
+            }
+            return Harness.views(in: hosting).compactMap { $0 as? TimelineFloatingDayView }.first { !$0.isHidden }?
+                .rootView?.label
+        }
+        try #require(floating() == "Today")
+        hosting.rootView = table(
+            [TimelineEntry(id: "day", kind: .day("Today", new: false))] + messages[..<5]
+                + [TimelineEntry(id: "unread", kind: .unread)] + messages[5...])
+        hosting.layoutSubtreeIfNeeded()
+        #expect(floating() == "Today")
+    }
+
+    // capability: conversation.sheets
+    @Test("The line being read stays put when the read marker lands late and gives its message a sheet")
+    func lateSheetKeepsText() async throws {
+        var messages = Self.actionable(0..<40)
+        // Too short for a sheet until it is new and names the reader, and tall enough to be what is being read.
+        let words = String(repeating: "a few words ", count: 24)
+        messages[20].body = "Reader, \(words)"
+        messages[20].formattedBody = "<a href=\"https://matrix.to/#/\(Self.user)\">Reader</a>, \(words)"
+        messages[20].senderID = "@other:example.org"
+        let harness = Harness(messages: Array(messages[10...]))
+        defer { harness.close() }
+        var fixture = harness.fixture(Self.room)
+        (fixture.unreadAnchor, fixture.timeline) = (messages[5].eventID, 1)
+        harness.hosting.rootView = fixture
+        await settle(harness) { harness.cell(showing: messages[39].eventID) != nil }
+        try reach(messages[20].eventID, in: harness, below: -4)
+        /// The top of the message's words, in the window.
+        func top() throws -> CGFloat {
+            let cell = try #require(harness.cell(showing: messages[20].eventID))
+            let text = try #require(Harness.views(in: cell).compactMap { $0 as? MessageTextView }.first)
+            return text.convert(text.bounds, to: nil).maxY
+        }
+        let before = try top()
+        let height = try #require(harness.rowFrame(showing: messages[20].eventID)).height
+        harness.service.messages = messages
+        await settle(harness) {
+            harness.rowFrame(showing: messages[20].eventID).map { $0.height > height } == true
+        }
+        #expect(try #require(harness.rowFrame(showing: messages[20].eventID)).height > height)
+        #expect(abs(try top() - before) < 0.5)
     }
 
     // capability: conversation.floating-date

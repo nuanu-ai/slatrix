@@ -89,16 +89,22 @@ struct ThemeTests {
                 "\(theme) dark=\(dark) hc=\(highContrast) fileGlyph \(kind)")
         }
         // What a conversation's messages stand and lie on, and what a mention of the reader looks like there.
-        for (name, surface) in [("ground", colors.ground)]
-            + [MessageSheet.read, .new, .mention].map({ ("\($0) sheet", Color(nsColor: colors.look(of: $0).fill)) })
+        let sheets = [MessageSheet.read, .new, .mention].flatMap { sheet in
+            let fill = Color(nsColor: colors.look(of: sheet).fill)
+            return [("\(sheet) sheet", fill), ("hovered \(sheet) sheet", over(colors.sheetHover(sheet), fill))]
+        }
+        for (name, surface) in [("ground", colors.ground), ("hovered ground", colors.groundHover(thread: false))]
+            + sheets
         {
             for (role, text) in [
                 ("primary", colors.textPrimary), ("body", colors.textBody), ("secondary", colors.textSecondary),
                 ("tertiary", colors.textTertiary), ("accent", colors.accent),
             ] {
                 // The warm sheet's time is in the secondary color.
-                guard role != "tertiary" || name != "mention sheet" else { continue }
-                #expect(contrast(text, surface) >= 4.5, "\(role) on \(name): \(contrast(text, surface))")
+                guard role != "tertiary" || !name.hasSuffix("mention sheet") else { continue }
+                #expect(
+                    contrast(text, surface) >= 4.5,
+                    "\(theme) dark=\(dark) hc=\(highContrast) \(role) on \(name): \(contrast(text, surface))")
             }
             let chip = contrast(colors.mentionYouText, over(colors.mentionYouFill, surface))
             #expect(chip >= 4.5, "a mention of you on \(name): \(chip)")
