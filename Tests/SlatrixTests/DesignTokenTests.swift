@@ -51,7 +51,9 @@ struct DesignTokenTests {
     func colors(theme: ColorTheme) throws {
         let roles: [String: KeyPath<AppColors, Color>] = [
             "textPrimary": \.textPrimary, "textBody": \.textBody, "textSecondary": \.textSecondary,
-            "textTertiary": \.textTertiary, "canvas": \.canvas, "rowHover": \.rowHover, "raised": \.raised,
+            "textTertiary": \.textTertiary, "canvas": \.canvas, "ground": \.ground,
+            "sheetRead": \.sheets[.read], "sheetNew": \.sheets[.new], "sheetMention": \.sheets[.mention],
+            "rowHover": \.rowHover, "raised": \.raised,
             "surfaceCard": \.surfaceCard, "sunken": \.sunken,
             "overlay": \.overlay, "control": \.control, "tooltip": \.tooltip, "onTooltip": \.onTooltip,
             "scrim": \.scrim, "sidebar": \.sidebar, "border": \.border, "borderStrong": \.borderStrong,
@@ -197,5 +199,14 @@ struct DesignTokenTests {
         let resolved = color.resolve(in: .init())
         let drawn = [resolved.red, resolved.green, resolved.blue, resolved.opacity].map(Double.init)
         return zip(drawn, expected).allSatisfy { abs($0 - $1) < 0.5 / 255 }
+    }
+}
+
+extension AppColors {
+    /// What each sheet is filled with.
+    fileprivate var sheets: Sheets { Sheets(colors: self) }
+    fileprivate struct Sheets {
+        let colors: AppColors
+        subscript(_ sheet: MessageSheet) -> Color { Color(nsColor: colors.look(of: sheet).fill) }
     }
 }

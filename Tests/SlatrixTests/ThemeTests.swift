@@ -88,11 +88,32 @@ struct ThemeTests {
                 contrast(colors.fileGlyph(kind), tile) >= 3.0,
                 "\(theme) dark=\(dark) hc=\(highContrast) fileGlyph \(kind)")
         }
+        // What a conversation's messages stand and lie on, and what a mention of the reader looks like there.
+        let sheets = [MessageSheet.read, .new, .mention].flatMap { sheet in
+            let fill = Color(nsColor: colors.look(of: sheet).fill)
+            return [("\(sheet) sheet", fill), ("hovered \(sheet) sheet", over(colors.sheetHover(sheet), fill))]
+        }
+        for (name, surface) in [("ground", colors.ground), ("hovered ground", colors.groundHover(thread: false))]
+            + sheets
+        {
+            for (role, text) in [
+                ("primary", colors.textPrimary), ("body", colors.textBody), ("secondary", colors.textSecondary),
+                ("tertiary", colors.textTertiary), ("accent", colors.accent),
+            ] {
+                // The warm sheet's time is in the secondary color.
+                guard role != "tertiary" || !name.hasSuffix("mention sheet") else { continue }
+                #expect(
+                    contrast(text, surface) >= 4.5,
+                    "\(theme) dark=\(dark) hc=\(highContrast) \(role) on \(name): \(contrast(text, surface))")
+            }
+            let chip = contrast(colors.mentionYouText, over(colors.mentionYouFill, surface))
+            #expect(chip >= 4.5, "a mention of you on \(name): \(chip)")
+        }
         // The doodles fill empty canvas in every theme and stay faint there. Messages have clean ground; the line under
         // a thread's composer lies on them.
         let doodleAlpha = NSColor(colors.wallpaperDoodle).usingColorSpace(.sRGB)!.alphaComponent
         #expect(
-            (0.03...0.05).contains(doodleAlpha),
+            (0.02...0.03).contains(doodleAlpha),
             "\(theme) dark=\(dark) hc=\(highContrast) wallpaperDoodle alpha=\(doodleAlpha)")
         let doodled = over(colors.wallpaperDoodle, colors.canvas)
         #expect(contrast(colors.textSecondary, over(colors.hover, doodled)) >= 4.5)

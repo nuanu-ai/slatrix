@@ -8,7 +8,8 @@ enum TimelineLayout {
 
     struct Row: Identifiable, Equatable {
         enum Kind: Equatable {
-            case day(String)
+            /// `new` where the unread messages begin with the day, whose line is then theirs too.
+            case day(String, new: Bool)
             case unread
             /// Under a thread's root, as Slack sets the root apart from its replies.
             case replies(Int)
@@ -43,7 +44,7 @@ enum TimelineLayout {
     /// `threadRootEventID` is a thread's root, with `repliesLine` the count on the line under it, nil for none.
     static func rows(
         _ messages: [ChatMessage], unreadBoundaryEventID: String?, groups: Bool, threadRootEventID: String? = nil,
-        repliesLine: Int? = nil, now: Date, calendar: Calendar, locale: Locale
+        repliesLine: Int? = nil, sheets: [String: MessageSheet] = [:], now: Date, calendar: Calendar, locale: Locale
     ) -> [Row] {
         let time = Date.FormatStyle(
             date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone)
@@ -56,6 +57,8 @@ enum TimelineLayout {
         var currentDay: DateInterval?
         var dayIDs = Set<String>()
         for message in messages {
+            let unread =
+                !message.isSystem && unreadBoundaryEventID != nil && message.eventID == unreadBoundaryEventID
             let newDay = currentDay.map { !($0.start <= message.timestamp && message.timestamp < $0.end) } ?? true
             if newDay {
                 currentDay = calendar.dateInterval(of: .day, for: message.timestamp)
@@ -72,19 +75,20 @@ enum TimelineLayout {
                 let dayID = "day-\(components.year ?? 0)-\(components.month ?? 0)-\(components.day ?? 0)"
                 // Server timestamps can return to a day already shown.
                 let id = dayIDs.insert(dayID).inserted ? dayID : "\(dayID)-\(message.id)"
-                rows.append(Row(id: id, kind: .day(label)))
+                rows.append(Row(id: unread ? "unread" : id, kind: .day(label, new: unread)))
             }
             if message.isSystem {
                 rows.append(Row(id: message.id, kind: .system(message, time: message.timestamp.formatted(time))))
                 previous = nil
                 continue
             }
-            let unread = unreadBoundaryEventID != nil && message.eventID == unreadBoundaryEventID
-            if unread { rows.append(Row(id: "unread", kind: .unread)) }
+            if unread, !newDay { rows.append(Row(id: "unread", kind: .unread)) }
             let grouped =
                 groups && !newDay && !unread && (threadRootEventID == nil || previous?.eventID != threadRootEventID)
+                // A sheet names its author, and so does the message after it.
+                && sheets[message.eventID] == nil
                 && previous.map {
-                    $0.senderID == message.senderID
+                    $0.senderID == message.senderID && sheets[$0.eventID] == nil
                         && abs(message.timestamp.timeIntervalSince($0.timestamp)) < groupingInterval
                 } == true
             rows.append(

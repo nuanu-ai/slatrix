@@ -240,7 +240,7 @@ private struct SavedMessageRow: View {
     }
 
     private var toolbar: some View {
-        ToolbarCapsule {
+        HStack(spacing: m.sp2) {
             if let primary = commands.first {
                 IconButton(symbol: primary.symbol, label: primary.title, role: .body, action: primary.run)
             }
@@ -264,7 +264,7 @@ private struct SavedMessageRow: View {
                 icon("ellipsis")
             }.menuStyle(.button).buttonStyle(.icon).menuIndicator(.hidden).help("More actions")
                 .accessibilityLabel("More actions")
-        }
+        }.frame(height: m.control)
     }
 
     private func icon(_ symbol: String) -> some View {

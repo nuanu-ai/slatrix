@@ -120,9 +120,6 @@ struct RootView: View {
     @State private var pinPermissionRoomID: String?
     @State private var pinPermission = false
     @State private var threadRoot: ChatMessage?
-    /// Whether messages sit under the conversation's and the thread's headers, which then draw their lines.
-    @State private var conversationScrollEdge = ScrollEdgeState()
-    @State private var threadScrollEdge = ScrollEdgeState()
     /// Threads left open in a conversation, by room, for this session: coming back opens them again, as in Slack.
     @State private var leftThreads: [String: ChatMessage] = [:]
     /// The thread whose "Also send to #channel" is checked; another thread starts unchecked, as in Slack.
@@ -1040,7 +1037,8 @@ struct RootView: View {
             WindowDragArea().frame(height: m.paneHeader)
                 .background(WindowButtonsCentering())
         }
-        .background(colors.canvas)
+        // The header has no background of its own: it goes on from the conversation, or from the list in its place.
+        .background(screen.route == .home ? colors.ground : colors.canvas)
         .foregroundStyle(colors.textBody).ignoresSafeArea(.container, edges: .top)
     }
 
@@ -1409,13 +1407,13 @@ struct RootView: View {
                         onEditCaption: startCaption,
                         onOpenMedia: { [viewer] in viewer.open($0, surface: .conversation) },
                         inlineVideo: viewer.inlineVideo, inlineAudio: viewer.inlineAudio,
-                        scrollEdge: conversationScrollEdge, insets: insets
+                        insets: insets
                     )
                     .id("\(room.id):\(matrix.shownTimelineID)")
                     // A pane in its place covers all but the toolbar.
                     .covered(coverage.pane)
                 } header: {
-                    channelHeader(room).scrollEdge(.top, colors.canvas)
+                    channelHeader(room).scrollEdge(.top, colors.ground)
                 } footer: {
                     VStack(spacing: 0) {
                         if room.canPostMessages == false {
@@ -1505,8 +1503,9 @@ struct RootView: View {
                         }
                     }
                     .animation(Motion.content, value: editTarget?.id)
-                    .conversationColumn(m, isThread: false).scrollEdge(
-                        .bottom, colors.canvas, wallpaper: appearance.chatWallpaper ? colors.wallpaperDoodle : nil
+                    // As wide as the sheets above it.
+                    .padding(.horizontal, m.sp8).conversationRow(m, isThread: false).scrollEdge(
+                        .bottom, colors.ground, wallpaper: appearance.chatWallpaper ? colors.wallpaperDoodle : nil
                     )
                     .covered(coverage.pane)
                 }
@@ -1605,7 +1604,7 @@ struct RootView: View {
                 readKey: matrix.threadReadIdentity, onForward: startForward, onEditCaption: startCaption,
                 onOpenMedia: { [viewer] in viewer.open($0, surface: .thread(rootID: root.eventID)) },
                 inlineVideo: viewer.inlineVideo, inlineAudio: viewer.inlineAudio,
-                scrollEdge: threadScrollEdge, insets: insets
+                insets: insets
             ).id("\(root.eventID):\(matrix.threadSelection)")
         } header: {
             PaneHeader(title: "Thread", subtitle: room.writtenName, closeLabel: "Close thread", onClose: closeThread)

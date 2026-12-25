@@ -677,6 +677,78 @@ struct Snapshots {
         }
     }
 
+    @Test(
+        "A channel's sheets: read, new, one that names the reader, and short messages between them",
+        arguments: Theme.allCases)
+    func sheets(theme: Theme) async throws {
+        _ = NSApplication.shared
+        let matrix = MatrixService.scratch()
+        matrix.enterPreview()
+        let room = try #require(matrix.selectedRoomID)
+        var messages = AgentReports.reviews(in: room)
+        func add(_ id: String, _ html: String, sender: String, name: String, minutes: Double) {
+            messages.append(
+                ChatMessage(
+                    id: id, roomID: room, senderID: sender, senderName: name, body: "text", formattedBody: html,
+                    timestamp: messages.last!.timestamp.addingTimeInterval(minutes * 60)))
+        }
+        add(
+            "s1", "212 пока не вливаем: жду ответ по типу сервера.", sender: "@olga:harbor.example", name: "Ольга",
+            minutes: 20)
+        add("s2", "Ок", sender: "@pavel:harbor.example", name: "Pavel", minutes: 1)
+        add(
+            "s3", "@room, глянь тип сервера, когда будет минута?",
+            sender: "@pavel:harbor.example", name: "Pavel", minutes: 1)
+        // What comes while the channel is open is new.
+        matrix.messages = Array(messages.prefix(4))
+        try await render(
+            RootView(scratch: matrix), theme: theme, name: "sheets", size: NSSize(width: 1_400, height: 860),
+            hovering: "PR #212"
+        ) {
+            matrix.messages += messages.dropFirst(4).enumerated().map { index, message in
+                var message = message
+                message.timestamp = Date().addingTimeInterval(Double(index + 1) * 60)
+                return message
+            }
+        }
+    }
+
+    @Test(
+        "A channel opened at its unread reports, which begin a new day or come later in one",
+        arguments: Theme.allCases, [ColorTheme.glass, .sand])
+    func unreadReports(theme: Theme, colorTheme: ColorTheme) async throws {
+        _ = NSApplication.shared
+        let saved = UserDefaults.standard.object(forKey: "appearance.theme")
+        defer { UserDefaults.standard.set(saved, forKey: "appearance.theme") }
+        for (name, read) in [("day", 1), ("later", 2)] {
+            let matrix = MatrixService.scratch()
+            matrix.enterPreview()
+            let room = try #require(matrix.rooms.first { $0.id == matrix.selectedRoomID })
+            let messages = AgentReports.reviews(in: room.id).map { message in
+                var message = message
+                message.timelineEventID = "$" + message.id
+                return message
+            }
+            matrix.messages = messages
+            let appearance = AppearanceStore()
+            appearance.theme = colorTheme
+            let colors = AppColors(dark: theme == .dark, theme: colorTheme)
+            try await render(
+                TimelineUnderBars { insets in
+                    TimelineView(
+                        matrix: matrix, room: room, savedIDs: [], onThread: { _ in }, onReply: { _ in },
+                        onEdit: { _ in }, onSave: { _ in }, unreadAnchor: messages[read].timelineEventID,
+                        insets: insets)
+                } header: {
+                    ChannelHeader(matrix: matrix, room: room, panel: .constant(nil)) { _ in }
+                        .frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, 20).frame(height: 52)
+                        .scrollEdge(.top, colors.ground)
+                } footer: {
+                    Color.clear.frame(height: 12)
+                }, theme: theme, name: "unread-\(name)-\(colorTheme.rawValue)", size: NSSize(width: 1_120, height: 700))
+        }
+    }
+
     @Test("Later's In progress tab, with a reminder to come and one overdue", arguments: Theme.allCases)
     func later(theme: Theme) async throws {
         _ = NSApplication.shared
@@ -1954,6 +2026,9 @@ struct Snapshots {
         let (window, hosting) = try themedWindow(
             VStack(spacing: 0) {
                 TimelineRow(entry: TimelineEntry(id: "unread", kind: .unread), hovered: false, context: context)
+                MessageRow(message: message, timeLabel: "10:42 AM")
+                TimelineRow(
+                    entry: TimelineEntry(id: "day", kind: .day("Today", new: true)), hovered: false, context: context)
                 MessageRow(message: message, timeLabel: "10:42 AM")
             }.frame(width: 560),
             theme: theme, appearance: appearance)

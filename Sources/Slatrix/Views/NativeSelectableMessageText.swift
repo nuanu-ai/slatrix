@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import os
 
 /// How mention pills look to this reader: a mention of `me`, or of the room, is the yellow one.
 struct MentionPalette: Equatable {
@@ -224,6 +225,24 @@ struct InlineSenderPrefix: Equatable {
     var color: NSColor
 }
 
+/// Where a message's last line ends at each width its text was measured at, for what stands after it.
+final class LastLine: Sendable {
+    struct End {
+        /// How far across the line reaches, and how far its middle is above the text's bottom.
+        var x, up: CGFloat
+    }
+    private let ends = OSAllocatedUnfairLock(initialState: [CGFloat: End]())
+
+    /// Text is laid out at whole points.
+    static func layoutWidth(_ width: CGFloat) -> CGFloat { floor(width) }
+
+    subscript(width: CGFloat) -> End? {
+        get { ends.withLock { $0[Self.layoutWidth(width)] } }
+        set { ends.withLock { $0[Self.layoutWidth(width)] = newValue } }
+    }
+    func clear() { ends.withLock { $0 = [:] } }
+}
+
 struct NativeSelectableMessageText: NSViewRepresentable {
     /// Layout width until SwiftUI proposes one; never seen on screen.
     private static let fallbackWidth: CGFloat = 480
@@ -240,6 +259,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
     var onOpenSender: (() -> Void)? = nil
     /// Muted text after the last word, such as "(edited)".
     var suffix: NSAttributedString? = nil
+    var lastLine: LastLine? = nil
     var menuCommands: () -> [MessageMenuCommand]
     var onOpenURL: (URL) -> Void
     @Environment(\.lineLimit) private var lineLimit
@@ -297,7 +317,9 @@ struct NativeSelectableMessageText: NSViewRepresentable {
             || context.coordinator.quoteColor != quoteColor || context.coordinator.linkColor != linkColor
             || context.coordinator.mentions != mentions || context.coordinator.senderPrefix != senderPrefix
             || context.coordinator.senderLinkable != (onOpenSender != nil) || context.coordinator.suffix != suffix
-        if textChanged || limitChanged {
+        if textChanged || limitChanged || context.coordinator.lastLine !== lastLine {
+            context.coordinator.lastLine = lastLine
+            lastLine?.clear()
             context.coordinator.sizes = [:]
             context.coordinator.singleLine = nil
         }
@@ -379,7 +401,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageTextView, context: Context) -> CGSize? {
         let isProbe = proposal.width == nil
         let width = max(1, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? Self.fallbackWidth)
-        let layoutWidth = floor(width)
+        let layoutWidth = LastLine.layoutWidth(width)
         let line = CGFloat(ceil(fontSize + 3))
         // Stacks probe with a zero width; laying text out a glyph per line would be the costliest layout of all.
         guard layoutWidth >= fontSize * 2 else { return CGSize(width: width, height: line) }
@@ -391,6 +413,7 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         if let single = context.coordinator.singleLine, layoutWidth >= single.minWidth {
             let size = CGSize(width: width, height: single.height)
             context.coordinator.sizes[layoutWidth] = size
+            lastLine?[layoutWidth] = single.end
             return size
         }
         guard let container = nsView.textContainer, let layout = nsView.layoutManager else {
@@ -410,6 +433,12 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         let height = max(line, ceil(used.height))
         let size = CGSize(width: width, height: height)
         context.coordinator.sizes[layoutWidth] = size
+        var end: LastLine.End?
+        if layout.numberOfGlyphs > 0 {
+            let last = layout.lineFragmentUsedRect(forGlyphAt: layout.numberOfGlyphs - 1, effectiveRange: nil)
+            end = LastLine.End(x: last.maxX, up: height - last.midY)
+        }
+        lastLine?[layoutWidth] = end
         // Plain single-line text stays the exact same height at any wider column width without re-running TextKit.
         if context.coordinator.maximumNumberOfLines == 0,
             let storage = nsView.textStorage, storage.length > 0, !storage.string.contains("\n"),
@@ -418,8 +447,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         {
             var firstLine = NSRange()
             _ = layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: &firstLine)
-            if NSMaxRange(firstLine) >= layout.numberOfGlyphs {
-                context.coordinator.singleLine = (minWidth: ceil(used.maxX) + 4, height: height)
+            if let end, NSMaxRange(firstLine) >= layout.numberOfGlyphs {
+                context.coordinator.singleLine = (minWidth: ceil(used.maxX) + 4, height: height, end: end)
             }
         }
         if restoreLive {
@@ -447,7 +476,8 @@ struct NativeSelectableMessageText: NSViewRepresentable {
         /// Laid-out sizes by width for the current text; a timeline row is measured at one or two widths, many times.
         var sizes: [CGFloat: CGSize] = [:]
         /// When the message fits on a single unwrapped line, any width at or above `minWidth` has this exact height.
-        var singleLine: (minWidth: CGFloat, height: CGFloat)?
+        var singleLine: (minWidth: CGFloat, height: CGFloat, end: LastLine.End)?
+        var lastLine: LastLine?
         var onOpenURL: (URL) -> Void
         var onOpenSender: (() -> Void)?
         init(onOpenURL: @escaping (URL) -> Void) { self.onOpenURL = onOpenURL }

@@ -13,7 +13,7 @@ struct WindowHostedTests {
     @MainActor private final class Harness {
         let matrix = MatrixService.scratch()
         let appearance = AppearanceStore()
-        let window: NSWindow
+        let window: OffscreenWindow
         let hosting: NSHostingView<AnyView>
         let messages: [ChatMessage]
 
@@ -144,6 +144,22 @@ struct WindowHostedTests {
             return NSBitmapImageRep(cgImage: cgImage)
         }
 
+        /// The window as shown, four bytes a pixel.
+        func screen() -> (bytes: [UInt8], width: Int, height: Int)? {
+            hosting.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+            guard let image = compositedBitmap()?.cgImage,
+                let context = CGContext(
+                    data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                    bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return nil }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return context.data.map {
+                let bytes = Array(UnsafeRawBufferPointer(start: $0, count: image.width * image.height * 4))
+                return (bytes, image.width, image.height)
+            }
+        }
         /// Samples a composited window pixel at AppKit window coordinates `(x, y)` in sRGB.
         func compositedColor(in bitmap: NSBitmapImageRep, at point: CGPoint) -> NSColor? {
             let scale = CGFloat(bitmap.pixelsWide) / hosting.bounds.width
@@ -454,7 +470,7 @@ struct WindowHostedTests {
         func toastShown() -> Bool {
             harness.longestRun(in: bottom) {
                 abs($0.redComponent - ink.redComponent) + abs($0.greenComponent - ink.greenComponent)
-                    + abs($0.blueComponent - ink.blueComponent) < 0.1
+                    + abs($0.blueComponent - ink.blueComponent) < 0.05
             } > 120
         }
         #expect(await eventually { toastShown() })
@@ -877,22 +893,6 @@ struct WindowHostedTests {
         #expect(await harness.settle())
         let scroll = try #require(try harness.newest().enclosingScrollView)
 
-        /// The window as shown, four bytes a pixel.
-        func screen() -> (bytes: [UInt8], width: Int, height: Int)? {
-            harness.hosting.layoutSubtreeIfNeeded()
-            CATransaction.flush()
-            guard let image = harness.compositedBitmap()?.cgImage,
-                let context = CGContext(
-                    data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
-                    bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            else { return nil }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-            return context.data.map {
-                let bytes = Array(UnsafeRawBufferPointer(start: $0, count: image.width * image.height * 4))
-                return (bytes, image.width, image.height)
-            }
-        }
         /// How many pixels the wallpaper changes, under text and past its end, as the window stands.
         func doodles() -> (under: Int, past: Int) {
             defer { harness.appearance.chatWallpaper = true }
@@ -909,9 +909,9 @@ struct WindowHostedTests {
             let empty = texts.filter { $0.width < 350 }.map {
                 CGRect(x: $0.maxX + 60, y: $0.midY - 8, width: 200, height: 16)
             }
-            guard texts.count > 2, !empty.isEmpty, let with = screen() else { return (-1, -1) }
+            guard texts.count > 2, !empty.isEmpty, let with = harness.screen() else { return (-1, -1) }
             harness.appearance.chatWallpaper = false
-            guard let without = screen(), without.width == with.width, without.height == with.height else {
+            guard let without = harness.screen(), without.width == with.width, without.height == with.height else {
                 return (-1, -1)
             }
             let scale = CGFloat(with.width) / harness.hosting.bounds.width
@@ -947,11 +947,139 @@ struct WindowHostedTests {
         }
         // One look each: turning the wallpaper off and on for the last one clears the ground anew.
         #expect(makesWay())
-        _ = screen()
+        _ = harness.screen()
         harness.appearance.mode = .light
         harness.window.appearance = NSAppearance(named: .aqua)
         await drainMainActor()
         #expect(makesWay())
+    }
+
+    // capability: app.themes
+    @Test("Under the header the conversation fades into the ground with no line across it, sheets and pattern too")
+    func fadesUnderHeader() async throws {
+        let saved = ["appearance.chatWallpaper", "appearance.mode"].map {
+            ($0, UserDefaults.standard.object(forKey: $0))
+        }
+        defer { for (key, value) in saved { UserDefaults.standard.set(value, forKey: key) } }
+        let harness = Harness()
+        defer { harness.close() }
+        harness.appearance.chatWallpaper = true
+        harness.appearance.mode = .dark
+        harness.window.appearance = NSAppearance(named: .darkAqua)
+        let room = try #require(harness.matrix.selectedRoomID)
+        let newest = harness.messages[harness.messages.count - 1]
+        harness.matrix.messages =
+            AgentReports.reviews(in: room)
+            + AgentReports.reviews(in: room).map {
+                var message = $0
+                message.id += "-again"
+                return message
+            } + [newest]
+        #expect(await harness.settle())
+        let scroll = try #require(try harness.newest().enclosingScrollView)
+        let table = try #require(scroll.documentView as? NSTableView)
+        // A sheet's middle under the header's edge.
+        let edge = scroll.contentView.bounds.minY + scroll.contentInsets.top
+        let row = try #require(
+            (0..<table.numberOfRows).last { table.rect(ofRow: $0).height > 150 && table.rect(ofRow: $0).midY < edge })
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: row).midY - scroll.contentInsets.top))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await drainMainActor()
+
+        let pane = scroll.convert(scroll.bounds, to: nil).insetBy(dx: 16, dy: 0)
+        /// How far the picture strays from the header at worst, `down` points under it.
+        func strays(_ down: CGFloat) -> CGFloat {
+            guard let image = harness.compositedBitmap() else { return 1 }
+            let edge = pane.maxY - scroll.contentInsets.top
+            return stride(from: pane.minX, to: pane.maxX, by: 4).compactMap { x in
+                guard let ground = harness.compositedColor(in: image, at: CGPoint(x: x, y: edge + 3)),
+                    let pixel = harness.compositedColor(in: image, at: CGPoint(x: x, y: edge - down))
+                else { return nil }
+                return max(
+                    abs(pixel.redComponent - ground.redComponent), abs(pixel.greenComponent - ground.greenComponent),
+                    abs(pixel.blueComponent - ground.blueComponent))
+            }.max() ?? 1
+        }
+        #expect(await eventually(timeout: .seconds(2)) { strays(0.5) < 0.012 }, "\(strays(0.5))")
+        #expect(strays(17) > 0.02)
+    }
+
+    // capability: app.themes
+    @Test("Under the header a list such as Later goes on in the header's own color")
+    func headerMatchesList() async throws {
+        let saved = UserDefaults.standard.object(forKey: "appearance.mode")
+        defer { UserDefaults.standard.set(saved, forKey: "appearance.mode") }
+        let harness = Harness()
+        defer { harness.close() }
+        harness.appearance.mode = .light
+        harness.window.appearance = NSAppearance(named: .aqua)
+        #expect(await harness.settle())
+        harness.menu("later")
+        /// How far the empty foot of the list is from the header over it, where neither holds anything.
+        func apart() -> CGFloat {
+            let size = harness.hosting.bounds.size
+            guard let image = harness.compositedBitmap(),
+                let header = harness.compositedColor(in: image, at: CGPoint(x: size.width / 2, y: size.height - 4)),
+                let list = harness.compositedColor(in: image, at: CGPoint(x: size.width / 2, y: 20))
+            else { return 1 }
+            return max(
+                abs(header.redComponent - list.redComponent), abs(header.greenComponent - list.greenComponent),
+                abs(header.blueComponent - list.blueComponent))
+        }
+        #expect(await eventually(timeout: .seconds(2)) { apart() < 0.005 }, "\(apart())")
+    }
+
+    // capability: app.themes
+    @Test("Under the pointer a message's band is solid: no wallpaper shows past its words")
+    func bandCoversWallpaper() async throws {
+        let saved = ["appearance.chatWallpaper", "appearance.mode"].map {
+            ($0, UserDefaults.standard.object(forKey: $0))
+        }
+        defer { for (key, value) in saved { UserDefaults.standard.set(value, forKey: key) } }
+        let harness = Harness()
+        defer { harness.close() }
+        harness.appearance.chatWallpaper = true
+        harness.appearance.mode = .dark
+        harness.window.appearance = NSAppearance(named: .darkAqua)
+        var messages = Array(harness.messages.suffix(20))
+        messages[18].body = "Got it"
+        messages[18].formattedBody = nil
+        harness.matrix.messages = messages
+        #expect(await harness.settle())
+        let short = try #require(harness.shown().first { ($0 as? MessageTextView)?.string == "Got it" })
+        let scroll = try #require(short.enclosingScrollView as? TimelineScrollView)
+        let cell = try #require(sequence(first: short, next: \.superview).first { $0 is TimelineCell })
+        let row = cell.convert(cell.bounds, to: nil)
+        let words = short.convert(short.bounds, to: nil)
+        harness.window.pointer = NSPoint(x: words.midX, y: words.midY)
+        scroll.onPointer?(harness.window.pointer)
+        // The band past the words and short of the buttons, and the pane beside the column.
+        let band = CGRect(x: words.minX + 420, y: row.minY + 8, width: 140, height: 18)
+        let pane = scroll.convert(scroll.bounds, to: nil)
+        let beside = CGRect(x: pane.maxX - 80, y: pane.midY, width: 60, height: 200)
+        /// Whether the wallpaper shows in each, told from the same two looks at the window: with it and without.
+        func shows() -> (band: Bool, beside: Bool)? {
+            defer { harness.appearance.chatWallpaper = true }
+            guard let with = harness.screen() else { return nil }
+            harness.appearance.chatWallpaper = false
+            guard let without = harness.screen(), without.bytes.count == with.bytes.count else { return nil }
+            let scale = CGFloat(with.width) / harness.hosting.bounds.width
+            func differs(_ rect: CGRect) -> Bool {
+                let top = with.height - Int(rect.maxY * scale)
+                return (top..<top + Int(rect.height * scale)).contains { y in
+                    let line = y * with.width + Int(rect.minX * scale)
+                    let bytes = line * 4..<(line + Int(rect.width * scale)) * 4
+                    return with.bytes[bytes] != without.bytes[bytes]
+                }
+            }
+            return (differs(band), differs(beside))
+        }
+        #expect(await eventually(timeout: .seconds(2)) { shows().map { !$0.band && $0.beside } == true })
+        harness.window.pointer = nil
+        scroll.onPointer?(nil)
+        #expect(
+            await eventually(timeout: .seconds(2)) { shows()?.band == true },
+            "Without the pointer there is wallpaper there to cover")
     }
 
     // capability: app.themes

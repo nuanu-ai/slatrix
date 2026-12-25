@@ -44,9 +44,6 @@ struct TimelineView: View {
     var inlineVideo: InlineVideo? = nil
     /// The window's one inline audio/voice player.
     var inlineAudio: InlineAudio? = nil
-    /// Messages scrolled up under the header, which then gets its line. Held by the pane in an isolated observable
-    /// state so toggling the hairline never redraws the window or timeline shell.
-    var scrollEdge: ScrollEdgeState? = nil
     /// The header's and the composer's heights, which float over the timeline's ends.
     var insets = EdgeInsets()
     @State private var loadingHistory = false
@@ -171,11 +168,8 @@ struct TimelineView: View {
                 highlighted = target
                 landing = jump
             },
-            onScroll: { atBottom, scrolled, report in
+            onScroll: { atBottom, report in
                 self.atBottom = atBottom
-                if let scrolled, let scrollEdge, scrolled != scrollEdge.contentAbove {
-                    scrollEdge.contentAbove = scrolled
-                }
                 onReport?(report)
             }, onRecent: { jumps.recent = $0 }, isRead: thread ? matrix.readsThread : matrix.readsConversation,
             readKey: readKey, insets: insets,
@@ -201,9 +195,6 @@ struct TimelineView: View {
                 SkeletonRows(count: 6).fixedSize(horizontal: false, vertical: true)
                     .conversationRow(m, isThread: true).padding(.top, insets.top)
             }
-        }
-        .overlay(alignment: .top) {
-            if let scrollEdge { ScrollEdgeHairline(state: scrollEdge, top: insets.top) }
         }
         .overlay(alignment: .bottom) {
             if !messages.isEmpty {
@@ -266,7 +257,7 @@ struct TimelineView: View {
         }
         // Repeating doodles behind the messages, staying put while messages scroll over them.
         .background { if appearance.chatWallpaper { WallpaperBackground(ink: colors.wallpaperDoodle) } }
-        .background(colors.canvas)
+        .background(colors.ground(thread: thread))
         // Every message redraws the timeline; it fills what it is given, so that never lays out the window.
         .layoutIsolated()
         .onDisappear {
@@ -345,7 +336,7 @@ struct TimelineView: View {
             sendFailures: failures, waitingToReconnect: waitingToReconnect, externalFailure: externalFailure,
             pendingSendActions: matrix.pendingSendActions, sendActions: sendActions,
             collapsedMedia: matrix.collapsedMedia,
-            unreadThreadRootIDs: thread ? [] : matrix.unreadThreadRootIDs)
+            unreadThreadRootIDs: thread ? [] : matrix.unreadThreadRootIDs, sheets: layout.sheets)
         return layout.entries(for: inputs) {
             buildEntries(
                 rows, showOlder: showOlder, olderBusy: olderBusy, failures: failures,
@@ -383,13 +374,17 @@ struct TimelineView: View {
         let seen = matrix.user.map { SeenPolicy.headers(rows, me: $0.id) } ?? [:]
         var sawFailureInPane = false
         var previousHadAttachment = false
+        let sheets = layout.sheets
+        var followsGround = false
         let joining = TimelineLayout.photosJoining(rows) {
             failures[SendQueueMessageKey(roomID: $0.roomID, messageID: $0.eventID)] != nil
         }
         for row in rows {
+            let afterGround = followsGround
+            followsGround = false
             switch row.kind {
-            case .day(let label):
-                entries.append(TimelineEntry(id: row.id, kind: .day(label)))
+            case .day(let label, let new):
+                entries.append(TimelineEntry(id: row.id, kind: .day(label, new: new)))
                 previousHadAttachment = false
             case .unread:
                 entries.append(TimelineEntry(id: row.id, kind: .unread))
@@ -429,7 +424,9 @@ struct TimelineView: View {
                     seenBy: seen[row.id],
                     mediaCollapsed: !collapsed.isEmpty && collapsed.contains(message.eventID),
                     unreadReplies: !unreadThreads.isEmpty && unreadThreads.contains(message.eventID),
-                    repliesDay: message.lastReply == nil ? nil : Calendar.current.startOfDay(for: now))
+                    repliesDay: message.lastReply == nil ? nil : Calendar.current.startOfDay(for: now),
+                    sheet: sheets[message.eventID], apart: afterGround && sheets[message.eventID] != nil)
+                followsGround = sheets[message.eventID] == nil
                 if joining.contains(row.id), case .message(var first)? = entries.last?.kind {
                     // Held only here while it grows, or every picture would copy the ones before it.
                     entries[entries.count - 1].kind = .end
@@ -674,6 +671,14 @@ private struct JumpLabel: View {
 /// conversation that opens before its read marker takes the line from the fully-read event it opened at.
 @MainActor final class TimelineLayoutCache {
     private var input: (messages: [ChatMessage], unread: String?, groups: Bool, repliesLine: Int?, now: Date)?
+    /// What each message lies on, by event; those on the ground have none. Compact density and threads have no sheets.
+    var sheets: [String: MessageSheet] { showsSheets ? laid : [:] }
+    private var laid: [String: MessageSheet] = [:]
+    private var showsSheets = false
+    /// The messages whose place is settled until the conversation is opened again: neither reading nor an edit moves
+    /// one between the ground and a sheet.
+    private var settled = Set<String>()
+    private var openedAt = Date.distantFuture
     private var rows: [TimelineLayout.Row] = []
     private var unreadBoundary: String?
     private var opened = false
@@ -702,6 +707,7 @@ private struct JumpLabel: View {
         var sendActions: Set<String>
         var collapsedMedia: Set<String>
         var unreadThreadRootIDs: Set<String>
+        var sheets: [String: MessageSheet]
     }
     private var entryInputs: EntryInputs?
     private var entries: [TimelineEntry] = []
@@ -754,11 +760,43 @@ private struct JumpLabel: View {
         {
             return rows
         }
+        showsSheets = groups && threadRootEventID == nil
+        if showsSheets { lay(messages, me: me, now: now) }
         rows = TimelineLayout.rows(
             messages, unreadBoundaryEventID: unreadBoundary, groups: groups, threadRootEventID: threadRootEventID,
-            repliesLine: repliesLine, now: now, calendar: .current, locale: .current)
+            repliesLine: repliesLine, sheets: sheets, now: now, calendar: .current, locale: .current)
         input = (messages, unreadBoundary, groups, repliesLine, now)
         return rows
+    }
+
+    /// Settles what the messages that just came lie on. Until the unread line has its place, only what comes from now
+    /// on is new.
+    private func lay(_ messages: [ChatMessage], me: String?, now: Date) {
+        openedAt = min(openedAt, now)
+        let name = me.map(MatrixID.localpart)
+        var unread = false
+        for message in messages where !message.isSystem {
+            unread = unread || message.eventID == unreadBoundary
+            // A deleted message has nothing left to read, and one still encrypted may yet turn out long.
+            guard !message.isRedacted, message.kind != "m.room.encrypted", message.showsMessageBody else {
+                laid[message.eventID] = nil
+                settled.remove(message.eventID)
+                continue
+            }
+            guard !settled.contains(message.eventID) else { continue }
+            let isNew = message.senderID != me && (unread || message.timestamp > openedAt)
+            // HTML was rendered as it arrived; plain text is worth it only where it may name the reader.
+            let plain =
+                message.formattedBody == nil
+                && !(message.body.utf8.contains { $0 == UInt8(ascii: "@") || $0 == UInt8(ascii: ":") }
+                    && ["@room", name].contains { $0.map(message.body.contains) ?? false })
+            let runs =
+                plain
+                ? [MessageBodyRun(text: message.body)]
+                : MessageBodyRenderer.shared.render(body: message.body, formattedBody: message.formattedBody).runs
+            laid[message.eventID] = MessageSheet.of(runs, isNew: isNew, me: me)
+            if opened { settled.insert(message.eventID) }
+        }
     }
 }
 
@@ -791,6 +829,10 @@ struct MessageRow: View {
     var grouped = false
     /// Immediately follows an attachment row from the same sender, so it needs structural breathing space above it.
     var followsAttachment = false
+    /// The sheet it lies on, which the timeline draws under the row, and whether it stands apart from a message on the
+    /// ground above.
+    var sheet: MessageSheet? = nil
+    var apart = false
     var isThread = false
     var own = false
     var highlighted = false
@@ -821,6 +863,7 @@ struct MessageRow: View {
     var actions = MessageRowActions()
     /// Where each reaction sits while the row is hovered, for the timeline's tooltip naming who reacted.
     var reactionFrame: ((String, CGRect) -> Void)? = nil
+    @State private var lastLine = LastLine()
     @Environment(\.metrics) private var m
     @Environment(\.mentions) private var mentions
     private var colors: AppColors { appearance.colors }
@@ -836,6 +879,8 @@ struct MessageRow: View {
         return nil
     }
     private var compact: Bool { appearance.density == .compact }
+    /// On a tint, where the time needs more contrast.
+    private var emphasized: Bool { highlighted || sheet == .mention }
     private var time: String { timeLabel ?? message.timestamp.formatted(.dateTime.hour().minute()) }
     private var gutterTime: String {
         TimelineLayout.gutterTime(message.timestamp, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
@@ -843,25 +888,29 @@ struct MessageRow: View {
     private var fullTime: String {
         TimelineLayout.fullTime(message.timestamp, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
     }
-    private var topInset: CGFloat {
-        Self.topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
+    private var space: Space {
+        Self.space(
+            m, grouped: grouped, compact: compact, followsAttachment: followsAttachment, sheet: sheet != nil,
+            apart: apart)
     }
     var body: some View {
-        // The bands leave out the extra space above a new sender, so they reach as far over the content as under it.
-        let gapAbove = Self.gapAbove(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
-        let band = RoundedRectangle(cornerRadius: m.radius)
+        let space = space
+        let band = RoundedRectangle(cornerRadius: sheet == nil ? m.radius : m.radiusLarge)
         layout
             .frame(maxWidth: m(ConversationGrid.rowWidth))
             .background {
                 // A cell shows another message after a scroll; that one's highlight starts afresh, never fading in.
                 band.fill(colors.jumpHighlight).opacity(highlighted ? 1 : 0)
                     .animation(highlighted ? nil : Motion.highlight, value: highlighted).id(message.id)
-                    .padding(.horizontal, m.sp8).padding(.top, gapAbove)
+                    .padding(.horizontal, m.sp8).padding(.top, space.above).padding(.bottom, space.below)
             }
             .background {
-                // Clear enough for the wallpaper to go on under it. A cell showing another message starts afresh.
-                Color.clear.hoverFill(hovered, colors.rowHoverTint, in: band).id(message.id)
-                    .padding(.horizontal, m.sp8).padding(.top, gapAbove)
+                // A cell showing another message starts afresh.
+                Color.clear.hoverFill(
+                    hovered, sheet.map(colors.sheetHover) ?? colors.groundHover(thread: isThread), in: band
+                )
+                .id(message.id)
+                .padding(.horizontal, m.sp8).padding(.top, space.above).padding(.bottom, space.below)
             }
             .conversationRow(m, isThread: isThread)
             .contentShape(Rectangle())
@@ -873,8 +922,8 @@ struct MessageRow: View {
         let gutter = m(ConversationGrid.gap(thread: isThread))
         return content(gutter: gutter)
             .padding(.horizontal, m.conversationInset(thread: isThread))
-            .padding(.top, topInset)
-            .padding(.bottom, Self.bottomInset(m, compact: compact))
+            .padding(.top, space.above + space.top)
+            .padding(.bottom, space.bottom + space.below)
     }
     /// Pinned and saved, after the time on a header and in the gutter of a row without one, where they come and go
     /// without moving anything.
@@ -896,19 +945,21 @@ struct MessageRow: View {
         let bottom = band.maxY - end < m.sp4 ? band.maxY : end
         return CGRect(x: band.minX, y: band.minY, width: band.width, height: bottom - band.minY)
     }
-    /// The space above a row's first line. With `bottomInset`, more than a blank line leaves between two paragraphs of
-    /// one message, and more again above a new sender.
-    static func topInset(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
-        if compact { return m(5) }
-        return m(grouped && !followsAttachment ? 6 : 14)
+    /// The space a row keeps around its content: inside the band its hover, a jump and its sheet fill, and past that
+    /// band, so the band sits evenly around what it marks.
+    struct Space: Equatable {
+        var above, top, bottom, below: CGFloat
     }
-    /// The same under every row: grouping can change as history arrives, and the text keeps its distance from the
-    /// next row.
-    static func bottomInset(_ m: Metrics, compact: Bool) -> CGFloat { m(compact ? 5 : 6) }
-    /// The gap above a row that its hover and jump bands leave out, so they sit evenly around what they mark.
-    static func gapAbove(_ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false) -> CGFloat {
-        topInset(m, grouped: grouped, compact: compact, followsAttachment: followsAttachment)
-            - topInset(m, grouped: true, compact: compact)
+    /// Between two rows, more than a blank line leaves between two paragraphs of one message, and more again above a
+    /// new sender. The space under a row on the ground is always the same: grouping can change as history arrives, and
+    /// the text keeps its distance from the next row.
+    static func space(
+        _ m: Metrics, grouped: Bool, compact: Bool, followsAttachment: Bool = false, sheet: Bool = false,
+        apart: Bool = false
+    ) -> Space {
+        if compact { return Space(above: 0, top: m(5), bottom: m(5), below: 0) }
+        if sheet { return Space(above: m(apart ? 12 : 4), top: m(10), bottom: m(11), below: m(4)) }
+        return Space(above: grouped && !followsAttachment ? 0 : m(8), top: m(6), bottom: m(6), below: 0)
     }
     @ViewBuilder private func content(gutter: CGFloat) -> some View {
         if compact {
@@ -957,7 +1008,7 @@ struct MessageRow: View {
                     // One line: a wrap would grow the row on hover.
                     Text(hovered ? gutterTime : "").font(m.font(.subheadline)).monospacedDigit().lineLimit(1)
                         .fixedSize()
-                        .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
+                        .foregroundStyle(emphasized ? colors.textSecondary : colors.textTertiary)
                         .help(fullTime)
                         // With or without the time in it, so the wallpaper doesn't come and go under the pointer.
                         .frame(width: m.avatar, alignment: .trailing).rowPart()
@@ -997,7 +1048,7 @@ struct MessageRow: View {
                             }.buttonStyle(.row).disabled(actions.openProfile == nil).linkCursor()
                                 .help("View \(message.senderName)’s profile").accessibilityLabel(message.senderName)
                             Text(time).font(m.font(.subheadline)).monospacedDigit()
-                                .foregroundStyle(highlighted ? colors.textSecondary : colors.textTertiary)
+                                .foregroundStyle(emphasized ? colors.textSecondary : colors.textTertiary)
                                 .lineLimit(1).layoutPriority(1).help(fullTime)
                             if let seen, !pendingSend {
                                 ReadTicks(read: seen.read).help(seen.tooltip ?? "")
@@ -1010,8 +1061,17 @@ struct MessageRow: View {
                         }.rowPart()
                     }
                     if !message.isRedacted, let replyPreview { replyPreview.id(message.id).rowPart() }
-                    messageText
-                    if !message.isRedacted { messageExtras }
+                    ReactionTrail(
+                        lastLine: endsInText ? lastLine : nil, line: m.lineHeight(.reading), spacing: m.sp4,
+                        gap: m.sp8, above: m(5)
+                    ) {
+                        VStack(alignment: .leading, spacing: m.sp2) {
+                            messageText
+                            if !message.isRedacted { media }
+                        }
+                        if showsReactions { reactions }
+                    }
+                    if !message.isRedacted { underReactions }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -1047,7 +1107,7 @@ struct MessageRow: View {
             } else if message.showsMessageBody {
                 NativeMessageBody(
                     messageID: message.id, body: message.body, formattedBody: message.formattedBody,
-                    edited: message.isEdited, menuCommands: actions.menu
+                    edited: message.isEdited, lastLine: lastLine, menuCommands: actions.menu
                 )
             }
             if message.isEdited && (!message.showsMessageBody || message.kind == "m.room.encrypted") {
@@ -1056,25 +1116,35 @@ struct MessageRow: View {
         }
     }
     @ViewBuilder private var messageExtras: some View {
+        media
+        if showsReactions { WrappingRow(spacing: m.sp4) { reactions }.padding(.top, m(3)) }
+        underReactions
+    }
+    @ViewBuilder private var media: some View {
         // A reused cell shows another message: a download or preview in flight must not carry over.
         if let photos {
             photos.rowPart().padding(.top, m(6)).id(message.id)
         } else {
             if let attachment { attachment.rowPart().padding(.top, m(6)).id(message.id) }
             if let linkCard { linkCard.rowPart().padding(.top, m(6)).id(message.id) }
-            answers
-        }
-        if pendingSend, let failure = sendFailure {
-            undelivered(failure)
         }
     }
-    @ViewBuilder private var answers: some View {
-        if !message.reactions.isEmpty { reactions.padding(.top, m(3)) }
-        if !isThread, let count = message.replyCount, count > 0 {
+    /// A grid's pictures carry their own.
+    private var showsReactions: Bool { !message.isRedacted && photos == nil && !message.reactions.isEmpty }
+    private var endsInText: Bool {
+        showsReactions && attachment == nil && linkCard == nil && message.showsMessageBody
+            && message.kind != "m.room.encrypted"
+            && NativeMessageBody.endsInText(body: message.body, formattedBody: message.formattedBody)
+    }
+    @ViewBuilder private var underReactions: some View {
+        if photos == nil, !isThread, let count = message.replyCount, count > 0 {
             ThreadRepliesBar(
                 count: count, lastReply: message.lastReply, avatar: replierAvatar, isUnread: hasUnreadReplies,
                 prepare: actions.prepareThread, action: actions.openReplies
             ).rowPart().padding(.top, m.sp4)
+        }
+        if pendingSend, let failure = sendFailure {
+            undelivered(failure)
         }
     }
     private func undelivered(_ failure: MessageSendFailure) -> some View {
@@ -1098,8 +1168,9 @@ struct MessageRow: View {
         }.font(m.font(.subheadline)).rowPart().padding(.top, m.sp2)
     }
 
-    private var reactions: some View {
-        WrappingRow(spacing: m.sp4) {
+    @ViewBuilder private var reactions: some View {
+        // A reused cell shows another message: nothing still easing may carry over to it.
+        Group {
             ForEach(message.reactions, id: \.key) { reaction in
                 Button {
                     actions.react?(reaction.key)
@@ -1137,9 +1208,7 @@ struct MessageRow: View {
             }.buttonStyle(.chip).disabled(actions.openReactions == nil).help("Add reaction").rowPart()
                 .opacity(hovered ? 1 : 0).animation(Motion.hover(hovered), value: hovered)
                 .allowsHitTesting(hovered).accessibilityHidden(!hovered)
-        }
-        // A reused cell shows another message: nothing still easing may carry over to it.
-        .id(message.id)
+        }.id(message.id)
     }
 }
 
@@ -1312,7 +1381,8 @@ private struct SendingClock: View {
     }
 }
 
-/// A reaction's pill: 24 pt, gray at rest with a hairline border; yours are tinted with an accent edge.
+/// A reaction's pill: 22 pt, or as tall as the line of text it stands in. Gray at rest; yours are tinted with an accent
+/// edge.
 private struct ReactionChip<Content: View>: View {
     let mine: Bool
     @ViewBuilder let content: Content
@@ -1323,7 +1393,7 @@ private struct ReactionChip<Content: View>: View {
         let colors = appearance.colors
         // The emoji and its count on one baseline: centered frames put the count low, as an emoji's line is taller.
         HStack(alignment: .firstTextBaseline, spacing: m.sp4) { content }.padding(.horizontal, m.sp8)
-            .frame(height: m.sp24)
+            .frame(minHeight: 0, idealHeight: m(22), maxHeight: .infinity)
             .background(mine ? colors.accentTint : colors.sunken, in: Capsule())
             .overlay {
                 Capsule().fill(colors.hover).opacity(hovering ? 1 : 0)
@@ -1379,6 +1449,59 @@ private struct RollingCount: View, Animatable {
     }
 }
 
+/// A message and its reactions, its other views: after the last word where they all fit on that line, or else in lines of
+/// their own under the message.
+private struct ReactionTrail: Layout {
+    /// Nil where what ends the message is no line of text.
+    let lastLine: LastLine?
+    /// How tall a line of the message is, and so a reaction in it: the first one adds no height.
+    let line: CGFloat
+    /// Between reactions, before the first one on the last line, and over them on their own.
+    let spacing, gap, above: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (message, reactions) = frames(proposal, subviews)
+        let bottom = beside(message, reactions) ? message.maxY : reactions.last?.maxY ?? message.maxY
+        return CGSize(width: max(message.width, reactions.map(\.maxX).max() ?? 0), height: bottom)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (message, reactions) = frames(ProposedViewSize(width: bounds.width, height: nil), subviews)
+        for (view, frame) in zip(subviews, [message] + reactions) {
+            view.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    /// The first reaction on a line of its own starts below the message.
+    private func beside(_ message: CGRect, _ reactions: [CGRect]) -> Bool {
+        reactions.first.map { $0.minY < message.maxY } ?? true
+    }
+
+    private func frames(_ proposal: ProposedViewSize, _ subviews: Subviews) -> (message: CGRect, reactions: [CGRect]) {
+        guard let body = subviews.first else { return (.zero, []) }
+        // Measuring the message finds where its last line ends.
+        let message = CGRect(
+            origin: .zero, size: body.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)))
+        let chips = subviews.dropFirst()
+        let width = proposal.width ?? .infinity
+        if !chips.isEmpty, let end = lastLine?[width] {
+            var x = end.x + gap
+            let beside = chips.map { chip in
+                let frame = CGRect(
+                    x: x, y: message.maxY - end.up - line / 2, width: chip.sizeThatFits(.unspecified).width,
+                    height: line)
+                x = frame.maxX + spacing
+                return frame
+            }
+            if x - spacing <= width { return (message, beside) }
+        }
+        let below = WrappingRow(spacing: spacing).frames(width: width, chips).frames
+        return (message, below.map { $0.offsetBy(dx: 0, dy: message.maxY + above) })
+    }
+}
+
 /// Its views in lines as wide as the column, as Slack wraps reactions, so none is ever squeezed.
 struct WrappingRow: Layout {
     let spacing: CGFloat
@@ -1394,7 +1517,9 @@ struct WrappingRow: Layout {
         }
     }
 
-    private func frames(width: CGFloat, _ subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+    fileprivate func frames(
+        width: CGFloat, _ subviews: some Collection<LayoutSubview>
+    ) -> (frames: [CGRect], size: CGSize) {
         var frames: [CGRect] = []
         var origin = CGPoint.zero
         var size = CGSize.zero
@@ -1919,24 +2044,6 @@ extension TimelineRowContext {
             surface = .conversation
         }
         return matrix.captureMessagePermalink(message: message, surface: surface)
-    }
-}
-
-/// Isolated scroll-edge hairline state held by the pane so scrolling across the header never redraws the window.
-@Observable @MainActor final class ScrollEdgeState {
-    var contentAbove = false
-}
-
-private struct ScrollEdgeHairline: View {
-    let state: ScrollEdgeState
-    let top: CGFloat
-    @ThemeColors private var colors
-    var body: some View {
-        Rectangle().fill(colors.border).frame(height: 1)
-            .opacity(state.contentAbove ? 1 : 0)
-            .animation(Motion.overlay, value: state.contentAbove)
-            .padding(.top, top)
-            .allowsHitTesting(false)
     }
 }
 

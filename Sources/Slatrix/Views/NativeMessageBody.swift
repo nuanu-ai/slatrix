@@ -30,6 +30,7 @@ struct NativeMessageBody: View {
     /// Compact mode's sender name, flowed inline before plain/inline text or stacked above block elements.
     private var senderName: String?
     private var onOpenSender: (() -> Void)?
+    private var lastLine: LastLine?
     private var menuCommands: () -> [MessageMenuCommand]
     @EnvironmentObject private var appearance: AppearanceStore
     @Environment(\.metrics) private var m
@@ -46,6 +47,7 @@ struct NativeMessageBody: View {
         messageID: String? = nil, body: String, formattedBody: String?, edited: Bool = false,
         showsSpoilerControl: Bool = true, largeEmoji: Bool = true, role: TextRole = .reading,
         textColor: Color? = nil, senderName: String? = nil, onOpenSender: (() -> Void)? = nil,
+        lastLine: LastLine? = nil,
         menuCommands: @escaping () -> [MessageMenuCommand] = { [] }
     ) {
         self.messageID = messageID
@@ -58,12 +60,22 @@ struct NativeMessageBody: View {
         self.textColor = textColor
         self.senderName = senderName
         self.onOpenSender = onOpenSender
+        self.lastLine = lastLine
         self.menuCommands = menuCommands
     }
 
     static func canFlowInlineSender(_ rendered: RenderedMessageBody) -> Bool {
         guard !rendered.isJumbomoji, let first = rendered.runs.first else { return false }
         return first.block == MessageBlock() && !first.marker && !first.text.hasPrefix("\n")
+    }
+
+    /// Whether the message ends in a line of ordinary text, which reactions can stand after.
+    static func endsInText(body: String, formattedBody: String?) -> Bool {
+        let rendered = MessageBodyRenderer.shared.render(body: body, formattedBody: formattedBody)
+        guard !rendered.isJumbomoji, !rendered.containsSpoilers, let last = rendered.runs.last?.block else {
+            return false
+        }
+        return last.quote == 0 && !last.code && last.heading == 0 && last.cell == nil
     }
 
     private var source: SourceKey { SourceKey(body: messageBody, html: formattedBody) }
@@ -124,7 +136,7 @@ struct NativeMessageBody: View {
                             ? senderName.map { InlineSenderPrefix(name: $0, color: colors.nsTextPrimary) }
                             : nil,
                         onOpenSender: isFirst && flowSender ? onOpenSender : nil,
-                        suffix: isLast ? editedSuffix : nil,
+                        suffix: isLast ? editedSuffix : nil, lastLine: isLast ? lastLine : nil,
                         menuCommands: menuCommands, onOpenURL: { openURL($0) })
                 case .codeBlock(let code, let language):
                     CodeBlockView(code: code, language: language, messageID: messageID).rowPart()
