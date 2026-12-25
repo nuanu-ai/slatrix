@@ -91,7 +91,7 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
      */
     private val recent = LinkedHashMap<String, Pair<MatrixConversation, Room>>()
     private val recentThreads = LinkedHashMap<String, Pair<MatrixConversation, Room>>()
-    private data class TimelineSnapshot(val rows: List<ConversationRow>, val ownUserId: String?, val firstUnread: String?)
+    private data class TimelineSnapshot(val rows: List<ConversationRow>, val ownUserId: String?)
     /** Lightweight last-known rows per room/thread so cold opens never slide in a blank screen. */
     private val snapshots = LinkedHashMap<String, TimelineSnapshot>()
     private var warmJob: Job? = null
@@ -120,6 +120,8 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                     // opens fresh, and one marked unread on its last visit holds its reads back.
                     val cache = cacheFor(requested.threadRoot)
                     val key = cacheKey(requested.room.id, requested.threadRoot)
+                    // Before a live timeline that can't be kept closes, since it knows more than the rows saved from it.
+                    val seeded = if (cache[key]?.let { canReuse(requested, it.first) } == true) requested else attachSnapshot(requested)
                     val kept = cache.remove(key)?.let { (conversation, room) ->
                         if (canReuse(requested, conversation)) conversation to room
                         else {
@@ -128,7 +130,6 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
                             null
                         }
                     }
-                    val seeded = if (kept == null) attachSnapshot(requested) else requested
                     if (kept == null && generation.get() == token && mutableSelected.value?.conversation != null) {
                         mutableSelected.value = seeded
                     }
@@ -337,14 +338,19 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
     private fun attachSnapshot(requested: OpenChannel): OpenChannel {
         if (requested.at != null && !requested.resume) return requested
         val key = cacheKey(requested.room.id, requested.threadRoot)
-        val keptState = cacheFor(requested.threadRoot)[key]?.first?.state?.value
-        val snapshot = keptState?.takeIf { !it.loading && !it.preview && !it.focused && it.error == null && it.rows.isNotEmpty() }
-            ?.let { snapshot(it, requested.threadRoot != null) }
-            ?: snapshots[key]
-            ?: return requested
-        val rows = if (requested.room.direct) snapshot.rows.filterNot { it is SystemNotice }.dropLastWhile { it is DayDivider }
-            else snapshot.rows
-        return requested.copy(cachedRows = rows, cachedOwnUserId = snapshot.ownUserId, cachedUnread = snapshot.firstUnread.takeIf { requested.resume })
+        val isThread = requested.threadRoot != null
+        val live = cacheFor(requested.threadRoot)[key]?.first?.state?.value
+            ?.takeIf { !it.loading && !it.preview && !it.focused && it.error == null && it.rows.isNotEmpty() }
+        val saved = snapshots[key]
+        val all = live?.rows ?: saved?.rows ?: return requested
+        // Rows saved on an earlier visit tell only by what is read now; a live timeline also has the SDK's marker.
+        val unread = if (requested.resume) UnreadLine.first(all.map {
+            if (it is ConversationMessage) UnreadLine.Mark(shown = it.eventId, own = it.own) else UnreadLine.Mark()
+        }, requested.at) ?: live?.firstUnread else null
+        val rows = snapshotRows(all, isThread, unread)
+        return requested.copy(
+            cachedRows = if (requested.room.direct) rows.filterNot { it is SystemNotice }.dropLastWhile { it is DayDivider } else rows,
+            cachedOwnUserId = if (live != null) live.ownUserId else saved?.ownUserId, cachedUnread = unread)
     }
 
     private fun attachKept(requested: OpenChannel): OpenChannel {
@@ -353,20 +359,19 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
         return if (kept != null) requested.copy(conversation = kept) else attachSnapshot(requested)
     }
 
-    private fun snapshot(state: ConversationState, isThread: Boolean): TimelineSnapshot {
-        val rows = state.rows
-        val unread = rows.indexOfFirst { it is ConversationMessage && it.eventId != null && it.eventId == state.firstUnread }
+    private fun snapshotRows(rows: List<ConversationRow>, isThread: Boolean, unread: String? = null): List<ConversationRow> {
         // Threads read top-down from their root, so cached snapshots keep the head (root + first replies), never the tail.
+        if (isThread) return rows.take(SNAPSHOT_ROWS)
         // A channel's reach back to its unread messages, and the row above them.
-        return TimelineSnapshot(if (isThread) rows.take(SNAPSHOT_ROWS) else rows.takeLast(maxOf(SNAPSHOT_ROWS, if (unread < 0) 0 else rows.size - unread + 1)),
-            state.ownUserId, state.firstUnread)
+        val line = if (unread == null) -1 else rows.indexOfFirst { it is ConversationMessage && it.eventId == unread }
+        return rows.takeLast(maxOf(SNAPSHOT_ROWS, if (line < 0) 0 else rows.size - line + 1))
     }
 
     private fun saveSnapshot(key: String, isThread: Boolean, conversation: MatrixConversation) {
         val state = conversation.state.value
         if (state.loading || state.preview || state.focused || state.error != null || state.rows.isEmpty()) return
         snapshots.remove(key)
-        snapshots[key] = snapshot(state, isThread)
+        snapshots[key] = TimelineSnapshot(snapshotRows(state.rows, isThread), state.ownUserId)
         while (snapshots.size > SNAPSHOT_LIMIT) {
             val oldest = snapshots.keys.firstOrNull() ?: break
             snapshots.remove(oldest)

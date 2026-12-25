@@ -860,6 +860,39 @@ class MatrixWorkspaceTest {
         workspace.close()
     }
 
+    // capability: conversation.unread-line
+    @Test fun rowsKeptFromAnEarlierVisitOpenAtWhatIsUnreadNowAndNotAtThatVisitsLine() = runTest {
+        var gate: CompletableDeferred<Unit>? = null
+        val client = WorkspaceClient(beforeTimeline = { gate?.await() })
+        val workspace = MatrixWorkspace(backgroundScope, client, StandardTestDispatcher(testScheduler))
+        val alpha = workspaceRoom("!alpha:example.org", "Alpha")
+        workspace.open(alpha)
+        val first = workspace.selected.first { it?.room?.id == alpha.id && it.conversation != null }!!.conversation!!
+        first.state.first { !it.loading }
+        client.emit(listOf(TimelineDiff.Reset((1..20).map { conversationItem("m$it", "\$m$it", "Message $it") } + readMarker() +
+            (21..35).map { conversationItem("m$it", "\$m$it", "Message $it") })))
+        first.state.first { it.firstUnread == "\$m21" }
+        // Pushes it out of the conversations kept live, so only its rows are left.
+        for (i in 1..11) {
+            val other = workspaceRoom("!other$i:example.org", "Other $i")
+            workspace.open(other)
+            workspace.selected.first { it?.room?.id == other.id && it.composer != null }
+        }
+        workspace.back()
+        runCurrent()
+
+        val openGate = CompletableDeferred<Unit>()
+        gate = openGate
+        for ((read, unread) in listOf("\$m33" to "\$m34", "\$m35" to null)) {
+            workspace.open(alpha.copy(unread = UnreadBadge.Bold, resumeAt = read))
+            val waiting = requireNotNull(workspace.selected.value).waiting()
+            assertEquals("Read through $read", unread, waiting.firstUnread)
+            assertEquals("Message 35", (waiting.rows.last() as ConversationMessage).body)
+        }
+        openGate.complete(Unit)
+        workspace.close()
+    }
+
     @Test fun warmingASparseRoomBackPaginatesOnePageSoFirstOpenIsNotBlank() = runTest {
         val paged = java.util.concurrent.CopyOnWriteArrayList<String>()
         val betaStarted = CompletableDeferred<Unit>()

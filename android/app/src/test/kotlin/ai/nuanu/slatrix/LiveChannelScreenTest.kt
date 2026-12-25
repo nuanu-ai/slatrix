@@ -912,6 +912,39 @@ class LiveChannelScreenTest {
         assertEquals(1, landed)
     }
 
+    // capability: conversation.unread-line
+    @Test fun aConversationThatFailsToLoadFromItsCachedRowsStillOpensAtItsNewLineOnceItLoads() {
+        val many = (1..60).map { message("Message $it", minutes = it) }
+        var landed = 0
+        val cached = ConversationState(many, preview = true, hasMore = false, firstUnread = "\$Message 40", startsAtUnread = true)
+        val state = mutableStateOf(cached)
+        compose.setContent {
+            SlatrixTheme { LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}, onLanded = { landed++ }) }
+        }
+        val opened = compose.onNodeWithText("New").fetchSemanticsNode().boundsInRoot
+        state.value = cached.copy(rows = emptyList(), loading = false, preview = false, error = "Couldn’t load this conversation.", failed = true)
+        compose.waitForIdle()
+        assertEquals("Nothing opened yet", 0, landed)
+        state.value = ConversationState(many.map { it.copy(id = "live-${it.id}") }, loading = false, firstUnread = "\$Message 40", startsAtUnread = true)
+        assertEquals(opened, compose.onNodeWithText("New").assertIsDisplayed().fetchSemanticsNode().boundsInRoot)
+        assertEquals(1, landed)
+    }
+
+    // capability: conversation.unread-line
+    @Test fun liveRowsThatTakeOverUnderAFingerKeepWhatItIsReading() {
+        val many = (1..60).map { message("Message $it", minutes = it) }
+        val state = mutableStateOf(ConversationState(many, preview = true, hasMore = false, firstUnread = "\$Message 40", startsAtUnread = true))
+        compose.setContent {
+            SlatrixTheme { LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}) }
+        }
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { down(center); moveBy(Offset(0f, -viewConfiguration.touchSlop - 40f)) }
+        val read = compose.onNodeWithText("Message 42").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        state.value = ConversationState((many + (61..160).map { message("Message $it", minutes = it) }).map { it.copy(id = "live-${it.id}") }, loading = false,
+            firstUnread = "\$Message 40", startsAtUnread = true)
+        assertEquals(read, compose.onNodeWithText("Message 42").assertIsDisplayed().fetchSemanticsNode().boundsInRoot)
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { up() }
+    }
+
     // capability: conversation.jump-to-newest
     @Test fun aReaderWhoScrolledUpGetsBackToTheNewestFromAButtonOverTheComposer() {
         val many = (1..200).map { message("Message $it", minutes = it) }

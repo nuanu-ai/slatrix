@@ -192,6 +192,14 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     // Counts messages, not the list's rows, where a run of photos is one.
     val messages by rememberUpdatedState(state.rows)
     val position = remember(list) { ReadingPosition(seen, ways, pendingWay, { messages }, { around }) }
+    // Only opening hides the list until it is where it opens; a jump from there starts from what is on screen.
+    var opened by remember { mutableStateOf(false) }
+    // The cached rows went as loading failed, so the conversation has yet to open.
+    if (newLine.decided && !opened && state.rows.isEmpty()) {
+        newLine.decided = false
+        newLine.at = null
+        newLine.start = null
+    }
     // Decided as it opens: nothing that arrives while it's open, read as it comes, adds a line. Cached rows that hold it will do.
     if (!newLine.decided && (ready || state.startsAtUnread) && state.rows.any { it is ConversationMessage && it.eventId != null && it.eventId == state.firstUnread }) {
         newLine.at = state.firstUnread
@@ -245,8 +253,6 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val opensAt = state.highlight?.takeUnless { landed } ?: newLine.start ?: newLine.back?.first
     fun opens(row: ConversationRow) = opensAt != null && row.holds(opensAt)
     var jumped by remember(opensAt, state.jump, newLine.decided) { mutableStateOf(opensAt == null) }
-    // Only opening hides the list until it is where it opens; a jump from there starts from what is on screen.
-    var opened by remember { mutableStateOf(false) }
     SideEffect { if (jumped && ready && state.rows.isNotEmpty()) opened = true }
     val still = isSystemMotionReduced(context)
     val reach = with(LocalDensity.current) { UiMetrics.JumpReach.toPx() }.takeUnless { still }
@@ -349,7 +355,6 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     var lit by remember(opensAt, state.jump) { mutableStateOf<String?>(null) }
     val highlightAlpha = remember(opensAt, state.jump) { Animatable(0f) }
     val land by rememberUpdatedState(onLanded)
-    val live by rememberUpdatedState(ready)
     LaunchedEffect(opensAt, state.jump, newLine.decided, isThread) {
         val target = opensAt ?: return@LaunchedEffect
         val index = snapshotFlow {
@@ -386,7 +391,7 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                     }
                     jumped = true
                     // The conversation counts it as opened only once it has rows of its own.
-                    snapshotFlow { live }.first { it }
+                    snapshotFlow { opened }.first { it }
                     land()
                     return@LaunchedEffect
                 }
@@ -493,10 +498,15 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
                     if (index >= 0) list.requestScrollToItem(index + 1, -checkNotNull(anchor).offset)
                 }
             } else if ((changed || shown.lastOrNull()?.id != previous.rows.lastOrNull()?.id) &&
-                jumped && !arrivals.riding && !list.isScrollInProgress && !list.atBottom(false)) {
+                jumped && !arrivals.riding && !list.atBottom(false)) {
                 // Reverse layout anchors the bottom row, and finds it again only within 100 rows of where it was. While
                 // reading history, keep an unchanged in-viewport reading row instead, however many came.
-                held()?.let { list.requestScrollToItem(shown.size - now(it.key), jumpRoomPixels - previous.room - it.offset) }
+                held()?.let {
+                    val index = shown.size - now(it.key)
+                    // It ends a scroll under way, worth it only where other rows would put the reader somewhere else.
+                    if (!list.isScrollInProgress || kept.isEmpty() && index != it.index)
+                        list.requestScrollToItem(index, jumpRoomPixels - previous.room - it.offset)
+                }
             }
             previous.rows = shown
         }
