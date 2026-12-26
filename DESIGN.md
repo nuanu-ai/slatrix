@@ -109,7 +109,7 @@ A hovered message lies on one rounded band as wide as the column with `12 pt` pa
 
 ## Sheets
 
-A conversation stands on `colors.ground`, a step under the canvas. A long message from someone else lies on a sheet over it, and a short one stands on the ground, so a report and a two-word answer look like the different things they are. A sheet means "written for you to read", so your own message never has one, however long. For the rest `MessageSheet` decides by the text alone, at any width or zoom: eight lines of about 100 characters, or four with a heading, code or 150 characters in all.
+A conversation stands on `colors.ground`, a step under the canvas. A long message from someone else lies on a sheet over it, and a short one stands on the ground, so a report and a two-word answer look like the different things they are. A sheet means "written for you to read", so your own message never has one, however long. For the rest `MessageSheet` decides by the text alone, at any width or zoom: eight lines of about 100 characters, or four under a title, which is a heading or a first line that is bold throughout. A reply of a paragraph or two stays on the ground: in a channel where people and agents talk it is most of what there is, and a sheet under nearly every message marks nothing.
 
 - Read (`sheetRead`): flat, one quiet step over the ground.
 - New (`sheetNew`): brighter, with an edge and a soft shadow. New means after the New line, or arrived while the conversation is open.
