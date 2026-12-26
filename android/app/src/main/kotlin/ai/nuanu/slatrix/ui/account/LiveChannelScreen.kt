@@ -324,10 +324,15 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     val attend by rememberUpdatedState(onPresent)
     LaunchedEffect(lifecycle) {
         // Leaving the app stops its frames, so this ends with the lifecycle rather than with a recomposition.
+        launch {
+            // Behind a dialog of the system the conversation still shows.
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try { snapshotFlow { opened }.collect { attend(it) } } finally { attend(false) }
+            }
+        }
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            try {
-                snapshotFlow { opened to (showsNewest && following) }.collect { (there, newest) -> attend(there); watch(newest) }
-            } finally { watch(false); attend(false) }
+            // Told again once it opens: until then there is no conversation to tell.
+            try { snapshotFlow { opened to (showsNewest && following) }.collect { (_, newest) -> watch(newest) } } finally { watch(false) }
         }
     }
     LaunchedEffect(if (isThread) newest else newest?.id) {

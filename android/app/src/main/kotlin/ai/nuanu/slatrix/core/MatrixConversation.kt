@@ -74,6 +74,7 @@ import org.matrix.rustcomponents.sdk.TimelineListener
 import org.matrix.rustcomponents.sdk.VirtualTimelineItem
 import uniffi.matrix_sdk_ui.TimelineEventFocusThreadMode
 import uniffi.matrix_sdk_ui.TimelineReadReceiptTracking
+import kotlin.time.Duration
 
 /**
  * What a conversation shows: its timeline, its pinned messages, which the SDK fetches itself, or every message threads
@@ -269,6 +270,8 @@ internal fun opening(root: ConversationMessage?, error: String? = null, openedWi
 private const val NOTICE_MILLIS = 4_000L
 /** Longer than a page takes to slide away. */
 private const val LEAVING_MILLIS = 1_000L
+/** A message older than this as it lands was sent while the reader was away; the Mac's `justSent`. */
+private const val JUST_SENT_MILLIS = 60_000L
 /** Waits before a read receipt the network lost goes out again. */
 private val READ_RETRY_MILLIS = listOf(1_000L, 5_000L, 25_000L)
 private val RECEIPT_TYPES = listOf(ReceiptType.READ, ReceiptType.READ_PRIVATE)
@@ -313,7 +316,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** What the account's session sends, which goes on when only its screen closes. */
     sends: Job? = null,
     private val work: CoroutineDispatcher = Dispatchers.Default,
-    private val trip: Trip = Trip()) {
+    private val trip: Trip = Trip(),
+    private val clock: () -> Long = System::currentTimeMillis) {
     @Volatile private var target = at
     /** The event an unread conversation opened at; it places the New line until the SDK's marker arrives, this visit only. */
     @Volatile private var anchor = at.takeIf { resume }
@@ -383,13 +387,15 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         }
     }
     /** Null while no one shows the conversation, when each batch lays the messages anew. */
-    @Volatile private var visit: Visit? = if (ahead) null else Visit(System.currentTimeMillis(), cachedRows)
+    @Volatile private var visit: Visit? = if (ahead) null else Visit(clock(), cachedRows)
     @Volatile private var leaving: Job? = null
     /** Whether the reader is at the conversation, and at its newest messages, where one that comes is read as it comes. */
     @Volatile private var present = false
     @Volatile private var watching = false
-    /** They have been at the conversation since the newest sheets came, so they have seen those. */
+    /** They have been at the newest message since the last one came past them, so they have seen the sheets. */
     @Volatile private var beenBack = false
+    /** When the app last came back into sight: sync rests while it is hidden, so what was sent before comes past the reader. */
+    @Volatile private var returnedAt = 0L
     /** Marked unread on this visit, so reading stops; guarded by [readLock]. */
     private var heldUnread = false
     private val unreadFlag by lazy { UnreadFlag.of(room.id()) }
@@ -1384,12 +1390,20 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         leaving = operations.launch { delay(LEAVING_MILLIS); layAgain(null) }
     }
 
-    fun present(now: Boolean) {
-        present = now
-        if (now) beenBack = true
+    fun present(now: Boolean) { present = now }
+
+    fun watching(now: Boolean) {
+        if (now || watching) beenBack = true
+        watching = now
     }
 
-    fun watching(now: Boolean) { watching = now }
+    /** The app was hidden for [away]. After more than a moment that opens the conversation anew for what its messages lie on. */
+    fun returned(away: Duration) {
+        returnedAt = clock()
+        if (away.inWholeMilliseconds < JUST_SENT_MILLIS) return
+        val next = Visit(returnedAt)
+        operations.launch { if (visit != null) layAgain(next) }
+    }
 
     private fun layAgain(next: Visit?) {
         visit = next
@@ -1404,7 +1418,7 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         target = null
         if (anchor != null) forgetLine()
         val left = leaving
-        val next = Visit(System.currentTimeMillis())
+        val next = Visit(clock())
         // Back before it was gone, the visit goes on. On the thread that ends the visit, so they can't cross.
         operations.launch { if (left?.isActive == true) left.cancel() else layAgain(next) }
         val needsReset = !visitCleared
@@ -1836,9 +1850,9 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             (item as? ConversationMessage)?.takeIf { it.eventId == unread }?.let { unread to it.timestamp }
         }
         val place = visit.unread
-        // Once the reader has been back and left, the next to come is what's new, and the sheets before it go.
-        if (!present && beenBack && items.any { it is ConversationMessage && it.arrives(visit) }) {
-            visit.laid.replaceAll { _, _ -> MessageSurface.Bubble }
+        // Once the reader has seen the newest and left, the next to come is what's new, and the sheets before it go.
+        if (items.any { it is ConversationMessage && it.arrives(visit) }) {
+            if (beenBack && !present) visit.laid.replaceAll { _, _ -> MessageSurface.Bubble }
             beenBack = false
         }
         val from = items.indexOfFirst { place != null && (it as? ConversationMessage)?.eventId == place.first }
@@ -1892,14 +1906,18 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     }
 
     private fun ConversationMessage.arrives(visit: Visit) =
-        !own && timestamp > visit.since && eventId != null && eventId !in visit.laid && MessageSurface.of(this, true, ownUserId) != null
+        !own && timestamp > visit.since && !seenAsItComes() && eventId != null && eventId !in visit.laid &&
+            MessageSurface.of(this, true, ownUserId) != null
+
+    /** One sent a while ago, as after the app was hidden or had no network, came past the reader too. */
+    private fun ConversationMessage.seenAsItComes() =
+        watching && timestamp >= returnedAt && clock() - timestamp < JUST_SENT_MILLIS
 
     private fun lay(row: ConversationMessage, visit: Visit, after: Boolean): MessageSurface? {
         val id = row.eventId ?: return null
         if (id == threadRoot) return MessageSurface.Bubble
         // Turning warm or into a sheet once shown would break its lines anew.
-        // One that comes in front of the reader is read as it comes.
-        val new = if (row.timestamp > visit.since) !watching else after
+        val new = if (row.timestamp > visit.since) !row.seenAsItComes() else after
         return visit.laid[id] ?: MessageSurface.of(row, new, ownUserId)?.also { visit.laid[id] = it }
     }
 

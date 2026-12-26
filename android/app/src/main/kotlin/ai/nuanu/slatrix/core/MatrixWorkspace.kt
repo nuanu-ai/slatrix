@@ -23,6 +23,7 @@ import org.matrix.rustcomponents.sdk.Client
 import org.matrix.rustcomponents.sdk.MessageLikeEventContent
 import org.matrix.rustcomponents.sdk.Room
 import org.matrix.rustcomponents.sdk.TimelineEventContent
+import kotlin.time.Duration
 
 data class OpenChannel(
     val room: RoomSummary,
@@ -238,6 +239,9 @@ class MatrixWorkspace(private val scope: CoroutineScope, private val client: Cli
     }
 
     fun back() = select(null)
+
+    /** The app shows again after it was hidden for [away]. */
+    fun returned(away: Duration) { conversation?.returned(away) }
 
     /**
      * Reads [open] through [eventId], then says how far that went, for its alerts, Activity and thread dots to clear as

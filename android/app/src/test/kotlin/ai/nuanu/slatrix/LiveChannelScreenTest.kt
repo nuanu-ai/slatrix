@@ -715,6 +715,25 @@ class LiveChannelScreenTest {
         compose.runOnIdle { assertEquals(true, told.lastOrNull()) }
     }
 
+    // capability: conversation.sheets
+    @Test fun theReaderIsStillAtAConversationBehindADialogOfTheSystem() {
+        val owner = object : LifecycleOwner { override val lifecycle = LifecycleRegistry(this) }
+        compose.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        var present: Boolean? = null
+        var watching: Boolean? = null
+        compose.setContent {
+            SlatrixTheme { CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                LiveChannelScreen(room, ConversationState(listOf(message("Hello", minutes = 1)), loading = false), ComposerState(loading = false),
+                    {}, {}, {}, {}, {}, {}, {}, {}, onWatching = { watching = it }, onPresent = { present = it })
+            } }
+        }
+        compose.runOnIdle { assertEquals(listOf(true, true), listOf(present, watching)) }
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        compose.runOnIdle { assertEquals("What comes now is not read, but nothing on screen changes", listOf(true, false), listOf(present, watching)) }
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.CREATED }
+        compose.runOnIdle { assertEquals(false, present) }
+    }
+
     // capability: message.media-viewer
     @Test fun aPictureOverTheConversationKeepsNewMessagesUnread() {
         val picture = message("office.jpg", minutes = 1).copy(kind = MessageKind.Attachment, attachment = MessageAttachment(
