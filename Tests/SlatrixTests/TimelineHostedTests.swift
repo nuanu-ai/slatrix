@@ -1808,6 +1808,7 @@ struct TimelineHostedTests {
     func sheetsForUnseen() async throws {
         let harness = Harness(messages: Self.messages(0..<30))
         defer { harness.close() }
+        harness.service.status = .ready
         await settle(harness) { harness.distanceFromBottom < 1 }
         func comes(_ message: ChatMessage) {
             var message = message
@@ -1841,11 +1842,19 @@ struct TimelineHostedTests {
         harness.service.readsConversation = true
         await settle(harness) { harness.distanceFromBottom < 1 }
         #expect(hasSheet(32) == true)
+        func text(_ id: Int) -> CGFloat? {
+            harness.layout()
+            guard let cell = harness.cell(showing: Self.report(id).eventID) else { return nil }
+            return cell.textFrames.first.map { cell.convert($0, to: harness.clip.documentView).minY }
+        }
+        let place = try #require(text(32))
         harness.service.readsConversation = false
         await drainMainActor()
         comes(Self.messages(34..<35)[0])
         #expect(await eventually { hasSheet(32) == false })
-        #expect(await eventually { harness.distanceFromBottom < 1 })
+        await settle(harness) { harness.distanceFromBottom < 1 }
+        // Only what is drawn goes: its words stay where they were in the conversation.
+        #expect(text(32) == place)
     }
 
     @Test("History that comes above a sheet, which then stands further from the message before it, moves no word of it")

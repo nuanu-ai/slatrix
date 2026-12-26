@@ -207,6 +207,6 @@ extension AppColors {
     fileprivate var sheets: Sheets { Sheets(colors: self) }
     fileprivate struct Sheets {
         let colors: AppColors
-        subscript(_ sheet: MessageSheet) -> Color { Color(nsColor: colors.look(of: sheet).fill) }
+        subscript(_ sheet: MessageSheet) -> Color { Color(nsColor: colors.look(of: sheet)?.fill ?? .clear) }
     }
 }

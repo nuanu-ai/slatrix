@@ -89,8 +89,9 @@ struct ThemeTests {
                 "\(theme) dark=\(dark) hc=\(highContrast) fileGlyph \(kind)")
         }
         // What a conversation's messages stand and lie on, and what a mention of the reader looks like there.
-        let sheets = MessageSheet.allCases.flatMap { sheet in
-            let fill = Color(nsColor: colors.look(of: sheet).fill)
+        let sheets = MessageSheet.allCases.flatMap { sheet -> [(String, Color)] in
+            guard let look = colors.look(of: sheet) else { return [] }
+            let fill = Color(nsColor: look.fill)
             return [("\(sheet) sheet", fill), ("hovered \(sheet) sheet", over(colors.sheetHover, fill))]
         }
         for (name, surface) in [("ground", colors.ground), ("hovered ground", colors.groundHover(thread: false))]

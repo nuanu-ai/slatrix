@@ -181,6 +181,32 @@ struct ReadOnOpenHostedTests {
         #expect(receipts(harness).isEmpty)
     }
 
+    // capability: conversation.unread-line
+    @Test("Back from Later in a channel that was read, nothing is new: no New line, and no sheets under it")
+    func backToRead() async throws {
+        let harness = try open(Self.messages(0..<100), readTo: "$m19")
+        defer { harness.close() }
+        func hasNewLine() -> Bool {
+            harness.hosting.layoutSubtreeIfNeeded()
+            return ConversationSwitchHostedTests.Harness.views(in: harness.hosting).contains {
+                guard let cell = $0 as? TimelineCell, cell.window != nil else { return false }
+                return cell.entry?.id == "unread"
+            }
+        }
+        #expect(await harness.open(showing: "$m20"))
+        #expect(await eventually { receipts(harness) == ["read:$m99", "fully:$m99"] })
+        #expect(hasNewLine())
+        harness.matrix.rooms = [ChatRoom(id: harness.room.id(), name: "gate", fullyReadEventID: "$m99")]
+        func press(_ action: String) {
+            NotificationCenter.default.post(name: .menuAction, object: nil, userInfo: ["action": action])
+        }
+        press("later")
+        #expect(await eventually { !harness.shows("$m20") })
+        press("workspace-1")
+        #expect(await eventually { harness.shows("$m20") || harness.shows("$m99") })
+        #expect(!hasNewLine())
+    }
+
     // capability: conversation.read
     @Test("Opening a channel whose newest message can't be decrypted reads it; a new one on screen leaves it unread")
     func undecryptableNewest() async throws {

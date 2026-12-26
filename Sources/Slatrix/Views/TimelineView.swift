@@ -317,7 +317,8 @@ struct TimelineView: View {
         if holdsThreadEntries { return [] }
         let rows = layout.rows(
             messages, firstUnreadEventID: thread ? nil : matrix.firstUnreadEventID,
-            unreadAnchor: unreadAnchor, reads: matrix.readsConversation, atBottom: atBottom, me: matrix.user?.id,
+            unreadAnchor: unreadAnchor, present: matrix.readsConversation,
+            watching: matrix.readsConversation && matrix.status == .ready && atBottom, me: matrix.user?.id,
             groups: appearance.density != .compact, threadRootEventID: thread ? threadRootID : nil,
             repliesLine: thread ? matrix.threadRepliesLine : nil, now: now)
         let failures = matrix.displayedSendFailures()
@@ -679,7 +680,7 @@ private struct JumpLabel: View {
     /// one between the ground and a sheet.
     private var settled = Set<String>()
     private var openedAt = Date.distantFuture
-    /// The reader has been at the conversation since the newest sheets came, so they have seen those.
+    /// The reader has been at the newest message since the last one came past them, so they have seen the sheets.
     private var beenBack = false
     private var rows: [TimelineLayout.Row] = []
     private var unreadBoundary: String?
@@ -723,13 +724,15 @@ private struct JumpLabel: View {
         return entries
     }
 
-    /// A cache serves one timeline, so `threadRootEventID` never changes under it.
+    /// A cache serves one timeline, so `threadRootEventID` never changes under it. The reader is `present` while they
+    /// can read what shows, and `watching` while what comes is read as it comes.
     func rows(
-        _ messages: [ChatMessage], firstUnreadEventID: String?, unreadAnchor: String? = nil, reads: Bool = true,
-        atBottom: Bool = false, me: String? = nil, groups: Bool, threadRootEventID: String? = nil,
-        repliesLine: Int? = nil, now: Date
+        _ messages: [ChatMessage], firstUnreadEventID: String?, unreadAnchor: String? = nil,
+        present: Bool = true, watching: Bool = false, clock: Date = Date(), me: String? = nil, groups: Bool,
+        threadRootEventID: String? = nil, repliesLine: Int? = nil, now: Date
     ) -> [TimelineLayout.Row] {
-        if reads { beenBack = true }
+        // Once this batch is laid: what it brings past the reader, such as after sleep, they see from now on.
+        defer { if watching { beenBack = true } }
         if !opened, !messages.isEmpty {
             if openedNewestEventID == nil {
                 let confirmed = messages.last { !$0.isSystem && $0.eventID.hasPrefix("$") }
@@ -765,7 +768,11 @@ private struct JumpLabel: View {
             return rows
         }
         showsSheets = groups && threadRootEventID == nil
-        if showsSheets { lay(messages, reads: reads, atBottom: atBottom, me: me, now: now) }
+        if showsSheets {
+            lay(
+                messages, present: present, watching: watching, clock: clock, unread: firstUnreadEventID, me: me,
+                now: now)
+        }
         rows = TimelineLayout.rows(
             messages, unreadBoundaryEventID: unreadBoundary, groups: groups, threadRootEventID: threadRootEventID,
             repliesLine: repliesLine, sheets: sheets, now: now, calendar: .current, locale: .current)
@@ -774,31 +781,39 @@ private struct JumpLabel: View {
     }
 
     /// Settles what the messages that just came lie on. One that comes in front of the reader is read as it comes, so
-    /// only what comes past them is new. Once they have been back and left, the next to come is what's new, and the
-    /// sheets before it go.
-    private func lay(_ messages: [ChatMessage], reads: Bool, atBottom: Bool, me: String?, now: Date) {
+    /// only what comes past them is new. Once they have seen that and left, the next to come is what's new, and the
+    /// sheets before it are read.
+    private func lay(
+        _ messages: [ChatMessage], present: Bool, watching: Bool, clock: Date, unread firstUnread: String?,
+        me: String?, now: Date
+    ) {
         openedAt = min(openedAt, now)
         let name = me.map(MatrixID.localpart)
         var unread = false
         for message in messages where !message.isSystem {
-            unread = unread || message.eventID == unreadBoundary
+            // What comes late, sent before the conversation opened, goes by the server's marker as it is now.
+            unread = unread || message.eventID == unreadBoundary || message.eventID == firstUnread
             // A sheet is for what someone wrote to the reader, so their own never has one. A deleted message has nothing
             // left to read, and one still encrypted may yet turn out long.
             guard message.senderID != me, !message.isRedacted, message.kind != "m.room.encrypted",
                 message.showsMessageBody
             else {
-                laid[message.eventID] = nil
+                // A deleted one keeps the name under it.
+                laid[message.eventID] = message.isRedacted && laid[message.eventID] != nil ? .read : nil
                 settled.remove(message.eventID)
                 continue
             }
             guard !settled.contains(message.eventID) else { continue }
             let arrived = message.timestamp > openedAt
             if opened || arrived { settled.insert(message.eventID) }
-            if arrived, !reads, beenBack {
-                laid.removeAll()
+            // One sent a while ago, as after sleep or a lost connection, came past the reader too.
+            let live = clock.timeIntervalSince(message.timestamp) < TimelineTableCoordinator.justSent
+            let seen = arrived && watching && live
+            if arrived, !seen {
+                if beenBack, !present || !live { laid = laid.mapValues { _ in .read } }
                 beenBack = false
             }
-            guard arrived ? !(reads && atBottom) : unread else {
+            guard arrived ? !seen : unread else {
                 laid[message.eventID] = nil
                 continue
             }
@@ -923,7 +938,8 @@ struct MessageRow: View {
             .background {
                 // A cell showing another message starts afresh.
                 Color.clear.hoverFill(
-                    hovered, sheet == nil ? colors.groundHover(thread: isThread) : colors.sheetHover, in: band
+                    hovered, sheet == nil || sheet == .read ? colors.groundHover(thread: isThread) : colors.sheetHover,
+                    in: band
                 )
                 .id(message.id)
                 .padding(.horizontal, m.sp8).padding(.top, space.above).padding(.bottom, space.below)

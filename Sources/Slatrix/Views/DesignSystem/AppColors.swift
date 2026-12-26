@@ -454,7 +454,7 @@ struct AppColors {
             hex: Self.mix(neutrals.ink, dark ? 0.05 : 0.035, over: thread ? neutrals.canvas : neutrals.ground))
     }
     /// How the sheet a new message lies on is drawn: solid, so the wallpaper never shows through.
-    func look(of sheet: MessageSheet) -> SheetLook {
+    func look(of sheet: MessageSheet) -> SheetLook? {
         let ink = dark ? NSColor.white : .black
         func edge(_ color: NSColor, _ alpha: Double) -> NSColor {
             color.withAlphaComponent(min(1, alpha * neutrals.lines))
@@ -464,6 +464,7 @@ struct AppColors {
             ? SheetLook.Shadow(color: .black, opacity: 0.34, radius: 14, y: 10)
             : SheetLook.Shadow(color: Self.nsColor(hex: 0x141e3c), opacity: 0.1, radius: 11, y: 8)
         switch sheet {
+        case .read: return nil
         case .new:
             let fill = dark ? Self.mix(0xd6e2ff, 0.092, over: neutrals.ground) : 0xffffff
             return SheetLook(fill: Self.nsColor(hex: fill), edge: edge(ink, dark ? 0.12 : 0.07), shadow: shadow)

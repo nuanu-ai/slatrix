@@ -47,11 +47,11 @@ struct MessageSheetTests {
 
     private func sheets(
         _ cache: TimelineLayoutCache, _ messages: [ChatMessage], unread: String? = nil, anchor: String? = nil,
-        reads: Bool = true, atBottom: Bool = false, now: Date = Self.now
+        present: Bool = true, watching: Bool = false, now: Date = Self.now, late: TimeInterval = 1
     ) -> [String] {
         _ = cache.rows(
-            messages, firstUnreadEventID: unread, unreadAnchor: anchor, reads: reads, atBottom: atBottom,
-            me: "@me:example.org", groups: true, now: now)
+            messages, firstUnreadEventID: unread, unreadAnchor: anchor, present: present, watching: watching,
+            clock: messages.last.map { $0.timestamp + late } ?? now, me: "@me:example.org", groups: true, now: now)
         return messages.map { message in cache.sheets[message.eventID].map { "\($0)" } ?? "ground" }
     }
 
@@ -80,7 +80,7 @@ struct MessageSheetTests {
         #expect(sheets(cache, [messages[0]], anchor: "$elsewhere") == ["ground"])
         #expect(sheets(cache, messages, anchor: "$elsewhere") == ["ground", "new"])
         let more = messages + [message("$c", minutesAgo: -2)]
-        #expect(sheets(cache, more, anchor: "$elsewhere", atBottom: true) == ["ground", "new", "ground"])
+        #expect(sheets(cache, more, anchor: "$elsewhere", watching: true) == ["ground", "new", "ground"])
     }
 
     @Test("What a message lies on is settled once for as long as the conversation stays open")
@@ -108,29 +108,85 @@ struct MessageSheetTests {
             message("$c", minutesAgo: -2, html: mention),
         ]
         #expect(sheets(cache, [messages[0]]) == ["ground"])
-        #expect(sheets(cache, messages, atBottom: true) == ["ground", "ground", "ground"])
-        #expect(sheets(cache, messages, reads: false) == ["ground", "ground", "ground"])
+        #expect(sheets(cache, Array(messages.prefix(2)), watching: true) == ["ground", "ground"])
+        #expect(sheets(cache, messages, watching: true) == ["ground", "ground", "ground"])
+        #expect(sheets(cache, messages, present: false) == ["ground", "ground", "ground"])
     }
 
     // capability: conversation.sheets
-    @Test("What comes once the reader has been back and left takes the sheets from what they came back to")
-    func sheetsGoOnceRead() {
+    @Test("What was sent a while ago and comes only now, as after sleep, is new in front of the reader too")
+    func comesLate() {
         let cache = TimelineLayoutCache()
         let messages = [
             message("$a", minutesAgo: 9, html: Self.report), message("$b", minutesAgo: -1, html: Self.report),
             message("$c", minutesAgo: -2, html: Self.report), message("$d", minutesAgo: -3, html: Self.report),
-            message("$e", minutesAgo: -4),
         ]
-        func comes(_ count: Int, reads: Bool, atBottom: Bool = true) -> [String] {
-            sheets(cache, Array(messages.prefix(count)), unread: "$a", reads: reads, atBottom: atBottom)
+        #expect(sheets(cache, [messages[0]], unread: "$a", watching: true) == ["new"])
+        #expect(sheets(cache, Array(messages.prefix(3)), watching: true, late: 3_600) == ["read", "new", "new"])
+        // Seen since, though nothing else came while they watched.
+        #expect(sheets(cache, messages, present: false) == ["read", "read", "read", "new"])
+    }
+
+    // capability: conversation.sheets
+    @Test("What was sent before the conversation opened and comes after that is new past the server's read marker")
+    func comesAfterOpening() {
+        let cache = TimelineLayoutCache()
+        let messages = [
+            message("$a", minutesAgo: 90), message("$b", minutesAgo: 60, html: Self.report),
+            message("$c", minutesAgo: 30, html: Self.report),
+        ]
+        #expect(sheets(cache, [messages[0]]) == ["ground"])
+        #expect(sheets(cache, messages, unread: "$c", watching: true) == ["ground", "ground", "new"])
+    }
+
+    // capability: conversation.sheets
+    @Test("What comes once the reader has seen the newest and left takes the paint from the sheets they saw")
+    func sheetsGoOnceRead() {
+        let cache = TimelineLayoutCache()
+        let messages = [
+            message("$a", minutesAgo: 9, html: Self.report), message("$b", minutesAgo: -1, html: Self.report),
+            message("$c", minutesAgo: -2, html: Self.report), message("$own", "@me:example.org", minutesAgo: -3),
+            message("$d", minutesAgo: -4, html: Self.report), message("$e", minutesAgo: -5),
+            message("$f", minutesAgo: -6),
+        ]
+        func comes(_ count: Int, present: Bool, watching: Bool = false) -> [String] {
+            sheets(cache, Array(messages.prefix(count)), unread: "$a", present: present, watching: watching)
         }
-        #expect(comes(1, reads: true) == ["new"])
-        #expect(comes(2, reads: false) == ["ground", "new"])
-        #expect(comes(3, reads: false) == ["ground", "new", "new"])
-        #expect(comes(3, reads: true) == ["ground", "new", "new"])
-        // In front of a reader who is further up, nothing already there changes.
-        #expect(comes(4, reads: true, atBottom: false) == ["ground", "new", "new", "new"])
-        #expect(comes(5, reads: false) == ["ground", "ground", "ground", "ground", "ground"])
+        #expect(comes(1, present: true) == ["new"])
+        // They left before they reached the end.
+        #expect(comes(2, present: false) == ["new", "new"])
+        #expect(comes(2, present: true, watching: true) == ["new", "new"])
+        #expect(comes(3, present: false) == ["read", "read", "new"])
+        #expect(comes(3, present: true, watching: true) == ["read", "read", "new"])
+        // Your own, from another device, is no news.
+        #expect(comes(4, present: false) == ["read", "read", "new", "ground"])
+        // In front of a reader who is further up, nothing already there changes, and what came is still to be seen.
+        #expect(comes(5, present: true) == ["read", "read", "new", "ground", "new"])
+        #expect(comes(6, present: false) == ["read", "read", "new", "ground", "new", "ground"])
+        #expect(comes(6, present: true, watching: true) == ["read", "read", "new", "ground", "new", "ground"])
+        #expect(comes(7, present: false) == ["read", "read", "read", "ground", "read", "ground", "ground"])
+    }
+
+    // capability: conversation.sheets
+    @Test("A sheet that goes, or whose message is deleted, keeps its place and the names under it")
+    func keepsPlace() {
+        let cache = TimelineLayoutCache()
+        var messages = [
+            message("$a", minutesAgo: 3, html: Self.report), message("$b", minutesAgo: 2, html: Self.report),
+            message("$c", minutesAgo: 1),
+        ]
+        func grouped(present: Bool, watching: Bool = false) -> [Bool] {
+            cache.rows(
+                messages, firstUnreadEventID: "$a", present: present, watching: watching, clock: Self.now,
+                me: "@me:example.org", groups: true, now: Self.now
+            ).compactMap { if case .message(_, let grouped, _) = $0.kind { grouped } else { nil } }
+        }
+        #expect(grouped(present: true, watching: true) == [false, false, false])
+        messages.append(message("$d", minutesAgo: -0.5))
+        #expect(grouped(present: false) == [false, false, false, true])
+        #expect(cache.sheets == ["$a": .read, "$b": .read])
+        messages[1].isRedacted = true
+        #expect(grouped(present: true, watching: true) == [false, false, false, true])
     }
 
     // capability: conversation.sheets

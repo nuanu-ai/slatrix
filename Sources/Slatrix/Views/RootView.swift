@@ -690,6 +690,8 @@ struct RootView: View {
                 if let request = pendingMatrixLink, request.route != next { cancelMatrixLink() }
                 if next != .home {
                     directMessagesColumn = false
+                    // Back here, what is unread goes by the server's marker; this one would make read messages new again.
+                    if matrix.focusedEventID == nil { unreadResumeEventID = nil }
                     cancelCurrentEdit()
                     cancelReply()
                     channelPanel = nil
