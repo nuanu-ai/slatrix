@@ -1,11 +1,13 @@
 import Foundation
 
-/// The sheet a new message from someone else lies on: a report the reader has yet to read. Once read it stands on the
-/// ground, as short ones always do. Goes by the text alone: the same at every width and zoom.
+/// The sheet a new message from someone else lies on: a report the reader has yet to read. Goes by the text alone: the
+/// same at every width and zoom.
 enum MessageSheet: Hashable, CaseIterable {
     case new
     /// Names the reader: at any length.
     case mention
+    /// Read since, so nothing is drawn; its message keeps the place and the name it had, and nothing moves.
+    case read
 
     /// Characters to a line.
     private static let line = 100

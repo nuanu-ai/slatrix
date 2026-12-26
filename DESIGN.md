@@ -111,10 +111,10 @@ A hovered message lies on one rounded band as wide as the column with `12 pt` pa
 
 A conversation stands on `colors.ground`, a step under the canvas. A long message from someone else lies on a sheet over it while it is new. A sheet means one thing, "you have yet to read this": a report you have read stands on the ground like any other message, and your own never has a sheet. In a channel of reports a sheet under every one would mark nothing. What is long `MessageSheet` decides by the text alone, at any width or zoom: eight lines of about 100 characters, or four under a title, which is a heading or a first line that is bold throughout. A shorter new message stays on the ground, and the New line over it says that it is new.
 
-- New (`sheetNew`): brighter than the ground, with an edge and a soft shadow. New means after the New line, or arrived while the conversation is open.
+- New (`sheetNew`): brighter than the ground, with an edge and a soft shadow. New means unread when it reached the screen: after the New line as the conversation opened, or come while the reader was away or further up. What comes in front of the reader is read as it comes and has no sheet, unless it was sent over a minute before, as after sleep or a lost connection.
 - New and names the reader (`sheetMention`): warm, at any length, so a one-line mention gets a sheet too.
 
-What a message lies on is settled when it first shows and stays until the conversation is opened again, so nothing changes color or height under the reader. A sheet is `12 pt` wider than the text column on each side and as wide as the composer, with `m.radiusLarge` corners and `8 pt` between two in a row. It always shows its sender. Threads and compact density have no sheets.
+What a message lies on is settled when it first shows, so nothing changes color or height under the reader. Its sheet goes when the conversation is opened again, or when more comes after the reader has been at the newest message and left. Then only the drawing goes: the message keeps its place and its sender until the conversation is opened again, so no row moves. A sheet is `12 pt` wider than the text column on each side and as wide as the composer, with `m.radiusLarge` corners and `8 pt` between two in a row. It always shows its sender. Threads and compact density have no sheets.
 
 The conversation fades into the ground over the `16 pt` under the header, with no line there: a line would cut the sheet that passes under it.
 

@@ -99,7 +99,9 @@ async def check(directory):
                 if await unread(room) == 0:
                     return print("ok:", step, flush=True)
                 await asyncio.sleep(0.2)
-            raise SystemExit(f"FAILED: {step}: {await unread(room)} still unread")
+            # Only the app in front reads, and something else may have taken the front.
+            front = subprocess.run("lsappinfo info -only name $(lsappinfo front)", shell=True, capture_output=True, text=True)
+            raise SystemExit(f"FAILED: {step}: {await unread(room)} still unread, in front: {front.stdout.partition(' ASN')[0]}")
 
         async def stays_unread(room, step):
             await asyncio.sleep(2)

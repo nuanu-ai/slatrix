@@ -244,7 +244,7 @@ struct TimelineTable: NSViewRepresentable {
         /// What the wallpaper makes way in for the rows, nil without one.
         var ground: Int?
         /// What the sheets are drawn in.
-        var sheets: [SheetLook]
+        var sheets: [SheetLook?]
     }
     /// How far ahead of the reader rows are measured, in screens, and how long one pass between frames may take.
     private static let ahead: CGFloat = 2
@@ -255,7 +255,7 @@ struct TimelineTable: NSViewRepresentable {
     private static let fadeKey = "slatrix.fade"
     private static let leaveKey = "slatrix.leave"
     /// A message older than this as it lands was sent while the app was away.
-    private static let justSent: TimeInterval = 60
+    static let justSent: TimeInterval = 60
     private static let spareCells = 20
     private static let recycledCells = 40
     private static var recycled: [TimelineCell] = []
@@ -749,14 +749,15 @@ struct TimelineTable: NSViewRepresentable {
             else { return }
             rowView.isGroundStale = false
             var sheet: CGRect?
-            if case .message(let entry)? = cell.entry?.kind, let lies = entry.sheet, let appearance = context.appearance
+            if case .message(let entry)? = cell.entry?.kind, let appearance = context.appearance,
+                let look = entry.sheet.flatMap(appearance.colors.look)
             {
                 let space = entry.space(m, compact: appearance.density == .compact)
                 let width = self.rowWidth - 2 * m.sp8
                 let frame = CGRect(
                     x: (rowView.bounds.width - width) / 2, y: space.above, width: width,
                     height: rowView.bounds.height - space.above - space.below)
-                rowView.lay(frame, look: appearance.colors.look(of: lies), radius: m.radiusLarge)
+                rowView.lay(frame, look: look, radius: m.radiusLarge)
                 sheet = frame
             } else {
                 rowView.lay(nil, look: nil, radius: 0)
