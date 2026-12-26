@@ -22,18 +22,22 @@ struct MessageSheetTests {
 
     // capability: conversation.sheets
     @Test(
-        "Eight lines make a sheet, or four with a heading, code or 150 characters; blank lines don't count",
+        "Eight lines make a sheet, or four under a title; blank lines don't count",
         arguments: [
             ("One line", nil, false),
             ("Anna\nBoris\nClara\nDan", nil, false),
             ("1\n2\n3\n4\n5\n6\n7", nil, false),
             ("1\n2\n3\n4\n5\n6\n7\n8", nil, true),
             ("1\n\n2\n\n3\n\n4", nil, false),
-            (String(repeating: "a", count: 300), nil, false),
-            (String(repeating: "a", count: 301), nil, true),
+            ("1\r\n\r\n2\r\n\r\n3\r\n\r\n4\r\n\r\n5", nil, false),
+            (String(repeating: "a", count: 700), nil, false),
+            (String(repeating: "a", count: 701), nil, true),
             ("", report, true),
+            ("", "<p><b>Release check</b></p><ul><li>Built</li><li>Tested</li></ul><p>Ship it.</p>", true),
+            ("", "<p><b>Release:</b> ready</p><ul><li>Built</li><li>Tested</li></ul><p>Ship it.</p>", false),
             ("", "<ul><li>Build is green</li><li>Tests passed</li><li>Docs</li><li>Done</li></ul>", false),
-            ("", "<pre><code>a = 1\n\nb = 2\nc = 3</code></pre>", true),
+            ("", "<pre><code>a = 1\n\nb = 2\nc = 3</code></pre>", false),
+            ("", "<pre><code>1\n2\n3\n\n5\n6\n7\n8</code></pre>", true),
             ("", "<h3>Two lines</h3><p>only</p>", false),
         ] as [(String, String?, Bool)])
     func longText(body: String, html: String?, long: Bool) {
@@ -51,7 +55,7 @@ struct MessageSheetTests {
     }
 
     // capability: conversation.sheets
-    @Test("A sheet under the unread line is new, one above it is read, and yours is never new")
+    @Test("A sheet under the unread line is new, one above it is read, and your own long message has none")
     func paint() {
         let cache = TimelineLayoutCache()
         let own = message("$own", "@me:example.org", minutesAgo: 3, html: Self.report)
@@ -62,7 +66,7 @@ struct MessageSheetTests {
                     message("$old", minutesAgo: 9, html: Self.report),
                     message("$new", minutesAgo: 5, html: Self.report),
                     own, message("$short", minutesAgo: 2),
-                ], unread: "$new") == ["read", "new", "read", "ground"])
+                ], unread: "$new") == ["read", "new", "ground", "ground"])
     }
 
     // capability: conversation.sheets

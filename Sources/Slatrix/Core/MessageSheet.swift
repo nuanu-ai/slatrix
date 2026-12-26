@@ -1,10 +1,10 @@
 import Foundation
 
-/// The sheet a message lies on. A long one has a sheet and a short one stands on the ground, so a report and a two-word
-/// answer look like the different things they are. Goes by the text alone: the same at every width and zoom, whoever
-/// sent it.
+/// The sheet a message from someone else lies on. A long one has a sheet and a short one stands on the ground, so a
+/// report and a two-word answer look like the different things they are. Goes by the text alone: the same at every
+/// width and zoom.
 enum MessageSheet: Hashable {
-    /// Read before the conversation opened, or the reader's own.
+    /// Read before the conversation opened.
     case read
     case new
     /// New, and names the reader: at any length.
@@ -21,31 +21,33 @@ enum MessageSheet: Hashable {
         return isLong(runs) ? (isNew ? .new : .read) : nil
     }
 
-    /// Eight lines, or four that are something to read: a heading, code or 150 characters. Four names in a column are
-    /// not.
+    /// Eight lines, or four under a title. A reply of a paragraph or two is not long, however it wraps.
     static func isLong(_ runs: [MessageBodyRun]) -> Bool {
         var lines = 0
         var characters = 0
-        var total = 0
-        var reads = false
+        // A heading, or a first line that is bold throughout: some agents write the title of a report that way.
+        var titled = false
+        var bold = true
         func endLine(code: Bool) {
+            if lines == 0, characters > 0, bold { titled = true }
             // Blank lines only set paragraphs apart, except in code.
             if characters > 0 || code { lines += max(1, (characters + line - 1) / line) }
             characters = 0
         }
         for run in runs {
-            reads = reads || run.block.heading > 0 || run.block.code
+            titled = titled || run.block.heading > 0
+            let isBold = run.style.contains(.bold)
             for unit in run.text.utf16 {
                 if unit == 10 {
                     endLine(code: run.block.code)
-                } else if !run.marker {
+                } else if !run.marker, unit != 13 {
                     characters += 1
-                    total += 1
+                    bold = bold && (isBold || unit == 32)
                 }
             }
             if lines >= 8 { return true }
         }
         endLine(code: false)
-        return lines >= 8 || lines >= 4 && (reads || total >= 150)
+        return lines >= 8 || lines >= 4 && titled
     }
 }
