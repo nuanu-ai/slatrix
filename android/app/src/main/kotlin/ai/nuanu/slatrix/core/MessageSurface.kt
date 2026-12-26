@@ -1,20 +1,17 @@
 package ai.nuanu.slatrix.core
 
-/** What a message lies on: a long one from someone else on a sheet, the rest in bubbles. Warm while new and naming the reader. */
+/** What a message lies on: a long one from someone else on a sheet while it is new, the rest in bubbles. Warm while new and naming the reader. */
 enum class MessageSurface(val sheet: Boolean = false, val warm: Boolean = false) {
-    Bubble, WarmBubble(warm = true), ReadSheet(sheet = true), NewSheet(sheet = true), WarmSheet(sheet = true, warm = true);
+    Bubble, WarmBubble(warm = true), NewSheet(sheet = true), WarmSheet(sheet = true, warm = true);
 
     companion object {
         /** Null while [message] has no words to go by. */
         fun of(message: ConversationMessage, new: Boolean, me: String?): MessageSurface? {
             if (!message.hasWords) return null
-            val long = !message.own && isLong(message.runs)
-            val names = new && !message.own && message.runs.any { it.mention != null && (it.mention == me || it.mention == "@room") }
-            return when {
-                names -> if (long) WarmSheet else WarmBubble
-                long -> if (new) NewSheet else ReadSheet
-                else -> Bubble
-            }
+            if (!new || message.own) return Bubble
+            val long = isLong(message.runs)
+            val names = message.runs.any { it.mention != null && (it.mention == me || it.mention == "@room") }
+            return if (names) if (long) WarmSheet else WarmBubble else if (long) NewSheet else Bubble
         }
 
         private const val LINE = 100

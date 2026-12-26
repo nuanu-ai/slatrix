@@ -391,14 +391,14 @@ class MessageRowLayoutTest {
     @Test fun aSheetIsAsWideAsTheScreenAndNoWiderThanReadsWellWithItsSenderInside() {
         show()
         for ((width, wide) in listOf(320 to 304f, 411 to 395f, 640 to 600f)) for (scale in listOf(1f, 1.15f, 1.3f)) {
-            val shown = measure(Case("ok", width = width, scale = scale, laid = MessageSurface.ReadSheet))
+            val shown = measure(Case("ok", width = width, scale = scale, laid = MessageSurface.NewSheet))
             assertEquals("$width dp at $scale", Rect(Offset(16f, 0f), Size(wide * 2, shown.bubble.height)), shown.bubble)
             assertTrue("Its sender is above the text", shown.texts.first().text == "Mira" && shown.texts.first().bounds.bottom <= shown.texts.last().bounds.top)
         }
         compose.onNodeWithText("Mira", useUnmergedTree = true).performClick()
         compose.runOnIdle { assertEquals("Their name opens them", listOf(MIRA), reacted) }
-        assertEquals("With one other person, the header names them", listOf("ок"), measure(Case("ok", who = "nameless", laid = MessageSurface.ReadSheet)).texts.map { it.text })
-        assertTrue("A deleted one is a bubble", measure(Case("deleted", laid = MessageSurface.ReadSheet)).bubble.width < 500)
+        assertEquals("With one other person, the header names them", listOf("ок"), measure(Case("ok", who = "nameless", laid = MessageSurface.NewSheet)).texts.map { it.text })
+        assertTrue("A deleted one is a bubble", measure(Case("deleted", laid = MessageSurface.NewSheet)).bubble.width < 500)
     }
 
     // capability: message.rich-text

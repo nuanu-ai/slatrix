@@ -190,7 +190,6 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
             val fill = when {
                 surface.warm -> mentionYouFill.copy(alpha = if (dark) WarmOnDarkAlpha else WarmAlpha).compositeOver(bubbleIn)
                 highContrast -> bubbleIn
-                surface == MessageSurface.ReadSheet -> bubbleIn.copy(alpha = ReadSheetAlpha).compositeOver(wallpaper)
                 else -> if (dark) Color.White.copy(alpha = NewSheetLift).compositeOver(bubbleIn) else bubbleIn
             }
             // The time and other quiet words also read under a highlight.
@@ -199,7 +198,7 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
                 "bubbleIn" to fill,
                 "textSecondary" to textSecondary.legible(lit), "textTertiary" to textTertiary.legible(lit),
                 "accent" to accent.legible(fill), "destructive" to destructive.legible(fill), "warning" to warning.legible(fill),
-                // Over a sheet's own fill the words of a mention would be too faint.
+                // Over a warm fill the words of someone else's mention would be too faint.
                 "mentionFill" to mentionFill.compositeOver(bubbleIn),
                 // Amber on amber says nothing.
                 "mentionYouFill" to if (surface.warm) Color.Transparent else mentionYouFill,
@@ -213,7 +212,6 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
     }
 
     private companion object {
-        const val ReadSheetAlpha = 0.55f
         const val NewSheetLift = 0.04f
         const val NewSheetEdge = 0.07f
         const val WarmAlpha = 0.17f

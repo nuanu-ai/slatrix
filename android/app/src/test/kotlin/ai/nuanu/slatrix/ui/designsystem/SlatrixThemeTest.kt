@@ -120,15 +120,14 @@ class SlatrixThemeTest {
                         for ((name, ink, under) in words)
                             assertTrue("$tag $surface $name=${contrast(ink, under)}", contrast(ink, under) >= 4.5f)
                     }
-                    val sheets = listOf(MessageSurface.ReadSheet, MessageSurface.NewSheet).map { colors.on(it).bubbleIn.luminance() }
+                    val sheet = colors.on(MessageSurface.NewSheet).bubbleIn.luminance()
                     if (highContrast) {
-                        assertEquals("$tag no sheet is quieter", listOf(colors.bubbleIn.luminance(), colors.bubbleIn.luminance()), sheets)
-                        // In dark a shadow hardly shows, so a new sheet's line has to.
+                        assertEquals("$tag a sheet is as a bubble", colors.bubbleIn.luminance(), sheet)
+                        // In dark a shadow hardly shows, so a sheet's line has to.
                         val edge = colors.on(MessageSurface.NewSheet).run { contrast(bubbleEdge.compositeOver(bubbleIn), bubbleIn) }
-                        if (dark) assertTrue("$tag a new sheet's edge=$edge", edge >= 2f)
+                        if (dark) assertTrue("$tag a sheet's edge=$edge", edge >= 2f)
                     }
-                    else assertTrue("$tag a read sheet is between the wallpaper and a bubble, a new one no quieter than a bubble",
-                        colors.wallpaper.luminance() < sheets[0] && sheets[0] < colors.bubbleIn.luminance() && colors.bubbleIn.luminance() <= sheets[1])
+                    else assertTrue("$tag a sheet is no quieter than a bubble", colors.bubbleIn.luminance() <= sheet)
                     val inCodeBg = colors.inlineCode.compositeOver(colors.bubbleIn)
                     assertTrue("$tag incoming inlineCode contrast=${contrast(colors.textBody, inCodeBg)}",
                         contrast(colors.textBody, inCodeBg) >= 4.5f)

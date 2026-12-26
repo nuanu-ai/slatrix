@@ -1183,7 +1183,7 @@ class LiveChannelScreenTest {
 
     // capability: conversation.sheets
     @Test fun aSheetStandsNearerASheetThanABubbleOrTheNewLine() {
-        val sheets = (1..3).map { message("Report $it", minutes = it).copy(laid = MessageSurface.ReadSheet) }
+        val sheets = (1..3).map { message("Report $it", minutes = it).copy(laid = MessageSurface.NewSheet) }
         compose.setContent {
             SlatrixTheme {
                 LiveChannelScreen(room, ConversationState(listOf(message("Hello", minutes = 0)) + sheets, loading = false, hasMore = false,

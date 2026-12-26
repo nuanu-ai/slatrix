@@ -219,7 +219,7 @@ internal fun LiveMessageRow(message: ConversationMessage, lastOfRun: Boolean, ga
         }.graphicsLayer { scaleX = give.value; scaleY = give.value }
             .then(when {
                 lifted -> Modifier.lift(shape)
-                surface.sheet && surface != MessageSurface.ReadSheet -> Modifier.sheetLift(shape)
+                surface.sheet -> Modifier.sheetLift(shape)
                 else -> Modifier
             })
             .bubble(shape, if (own) colors.accentFill else on.bubbleIn, Color.Transparent)
