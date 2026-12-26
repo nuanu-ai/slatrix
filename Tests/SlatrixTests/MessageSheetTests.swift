@@ -47,10 +47,11 @@ struct MessageSheetTests {
 
     private func sheets(
         _ cache: TimelineLayoutCache, _ messages: [ChatMessage], unread: String? = nil, anchor: String? = nil,
-        now: Date = Self.now
+        reads: Bool = true, atBottom: Bool = false, now: Date = Self.now
     ) -> [String] {
         _ = cache.rows(
-            messages, firstUnreadEventID: unread, unreadAnchor: anchor, me: "@me:example.org", groups: true, now: now)
+            messages, firstUnreadEventID: unread, unreadAnchor: anchor, reads: reads, atBottom: atBottom,
+            me: "@me:example.org", groups: true, now: now)
         return messages.map { message in cache.sheets[message.eventID].map { "\($0)" } ?? "ground" }
     }
 
@@ -78,6 +79,8 @@ struct MessageSheetTests {
         ]
         #expect(sheets(cache, [messages[0]], anchor: "$elsewhere") == ["ground"])
         #expect(sheets(cache, messages, anchor: "$elsewhere") == ["ground", "new"])
+        let more = messages + [message("$c", minutesAgo: -2)]
+        #expect(sheets(cache, more, anchor: "$elsewhere", atBottom: true) == ["ground", "new", "ground"])
     }
 
     @Test("What a message lies on is settled once for as long as the conversation stays open")
@@ -93,6 +96,41 @@ struct MessageSheetTests {
         #expect(sheets(cache, [older, edited, arrived], unread: "$a") == ["ground", "new", "new"])
         let reopened = Self.now.addingTimeInterval(3_600)
         #expect(sheets(TimelineLayoutCache(), [older, first, arrived], now: reopened).allSatisfy { $0 == "ground" })
+    }
+
+    // capability: conversation.sheets
+    @Test("A message that comes in front of the reader has no sheet, and gets none later")
+    func readAsItComes() {
+        let cache = TimelineLayoutCache()
+        let mention = "<a href=\"https://matrix.to/#/@me:example.org\">Me</a>, a look?"
+        let messages = [
+            message("$a", minutesAgo: 9), message("$b", minutesAgo: -1, html: Self.report),
+            message("$c", minutesAgo: -2, html: mention),
+        ]
+        #expect(sheets(cache, [messages[0]]) == ["ground"])
+        #expect(sheets(cache, messages, atBottom: true) == ["ground", "ground", "ground"])
+        #expect(sheets(cache, messages, reads: false) == ["ground", "ground", "ground"])
+    }
+
+    // capability: conversation.sheets
+    @Test("What comes once the reader has been back and left takes the sheets from what they came back to")
+    func sheetsGoOnceRead() {
+        let cache = TimelineLayoutCache()
+        let messages = [
+            message("$a", minutesAgo: 9, html: Self.report), message("$b", minutesAgo: -1, html: Self.report),
+            message("$c", minutesAgo: -2, html: Self.report), message("$d", minutesAgo: -3, html: Self.report),
+            message("$e", minutesAgo: -4),
+        ]
+        func comes(_ count: Int, reads: Bool, atBottom: Bool = true) -> [String] {
+            sheets(cache, Array(messages.prefix(count)), unread: "$a", reads: reads, atBottom: atBottom)
+        }
+        #expect(comes(1, reads: true) == ["new"])
+        #expect(comes(2, reads: false) == ["ground", "new"])
+        #expect(comes(3, reads: false) == ["ground", "new", "new"])
+        #expect(comes(3, reads: true) == ["ground", "new", "new"])
+        // In front of a reader who is further up, nothing already there changes.
+        #expect(comes(4, reads: true, atBottom: false) == ["ground", "new", "new", "new"])
+        #expect(comes(5, reads: false) == ["ground", "ground", "ground", "ground", "ground"])
     }
 
     // capability: conversation.sheets

@@ -1803,6 +1803,51 @@ struct TimelineHostedTests {
         #expect(margins() == [12, 4])
     }
 
+    // capability: conversation.sheets
+    @Test("A report has a sheet only if it came unseen, until more comes after the reader has been back")
+    func sheetsForUnseen() async throws {
+        let harness = Harness(messages: Self.messages(0..<30))
+        defer { harness.close() }
+        await settle(harness) { harness.distanceFromBottom < 1 }
+        func comes(_ message: ChatMessage) {
+            var message = message
+            message.timestamp = Date() + 5
+            harness.service.messages.append(message)
+        }
+        func hasSheet(_ id: Int) -> Bool? {
+            harness.layout()
+            let row = harness.cell(showing: Self.report(id).eventID)?.superview as? TimelineRowView
+            return row.map { !$0.sheet.isHidden }
+        }
+        await drainMainActor()
+        comes(Self.report(30))
+        #expect(await eventually { hasSheet(30) != nil })
+        // Right behind it, while the first still pushes the conversation up.
+        comes(Self.report(31))
+        #expect(await eventually { hasSheet(31) != nil })
+        await settle(harness) { harness.distanceFromBottom < 1 }
+        // One the reader, further up, has yet to see has its sheet, and those two still have none.
+        harness.scroll(toTop: harness.clip.bounds.minY - 400)
+        await drainMainActor()
+        comes(Self.report(40))
+        await settle(harness) { harness.distanceFromBottom > 401 }
+        harness.scroll(toTop: harness.clip.bounds.minY + harness.distanceFromBottom)
+        #expect(await eventually { hasSheet(40) == true })
+        #expect([30, 31].map(hasSheet) == [false, false])
+        harness.service.readsConversation = false
+        await drainMainActor()
+        comes(Self.report(32))
+        #expect(await eventually { hasSheet(32) == true })
+        harness.service.readsConversation = true
+        await settle(harness) { harness.distanceFromBottom < 1 }
+        #expect(hasSheet(32) == true)
+        harness.service.readsConversation = false
+        await drainMainActor()
+        comes(Self.messages(34..<35)[0])
+        #expect(await eventually { hasSheet(32) == false })
+        #expect(await eventually { harness.distanceFromBottom < 1 })
+    }
+
     @Test("History that comes above a sheet, which then stands further from the message before it, moves no word of it")
     func historyAboveSheet() async throws {
         // After a long time offline what came meanwhile stands alone at first, and all of it is new.

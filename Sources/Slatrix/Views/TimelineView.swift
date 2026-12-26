@@ -317,7 +317,7 @@ struct TimelineView: View {
         if holdsThreadEntries { return [] }
         let rows = layout.rows(
             messages, firstUnreadEventID: thread ? nil : matrix.firstUnreadEventID,
-            unreadAnchor: unreadAnchor, me: matrix.user?.id,
+            unreadAnchor: unreadAnchor, reads: matrix.readsConversation, atBottom: atBottom, me: matrix.user?.id,
             groups: appearance.density != .compact, threadRootEventID: thread ? threadRootID : nil,
             repliesLine: thread ? matrix.threadRepliesLine : nil, now: now)
         let failures = matrix.displayedSendFailures()
@@ -679,6 +679,8 @@ private struct JumpLabel: View {
     /// one between the ground and a sheet.
     private var settled = Set<String>()
     private var openedAt = Date.distantFuture
+    /// The reader has been at the conversation since the newest sheets came, so they have seen those.
+    private var beenBack = false
     private var rows: [TimelineLayout.Row] = []
     private var unreadBoundary: String?
     private var opened = false
@@ -723,9 +725,11 @@ private struct JumpLabel: View {
 
     /// A cache serves one timeline, so `threadRootEventID` never changes under it.
     func rows(
-        _ messages: [ChatMessage], firstUnreadEventID: String?, unreadAnchor: String? = nil, me: String? = nil,
-        groups: Bool, threadRootEventID: String? = nil, repliesLine: Int? = nil, now: Date
+        _ messages: [ChatMessage], firstUnreadEventID: String?, unreadAnchor: String? = nil, reads: Bool = true,
+        atBottom: Bool = false, me: String? = nil, groups: Bool, threadRootEventID: String? = nil,
+        repliesLine: Int? = nil, now: Date
     ) -> [TimelineLayout.Row] {
+        if reads { beenBack = true }
         if !opened, !messages.isEmpty {
             if openedNewestEventID == nil {
                 let confirmed = messages.last { !$0.isSystem && $0.eventID.hasPrefix("$") }
@@ -761,7 +765,7 @@ private struct JumpLabel: View {
             return rows
         }
         showsSheets = groups && threadRootEventID == nil
-        if showsSheets { lay(messages, me: me, now: now) }
+        if showsSheets { lay(messages, reads: reads, atBottom: atBottom, me: me, now: now) }
         rows = TimelineLayout.rows(
             messages, unreadBoundaryEventID: unreadBoundary, groups: groups, threadRootEventID: threadRootEventID,
             repliesLine: repliesLine, sheets: sheets, now: now, calendar: .current, locale: .current)
@@ -769,9 +773,10 @@ private struct JumpLabel: View {
         return rows
     }
 
-    /// Settles what the messages that just came lie on. Until the unread line has its place, only what comes from now
-    /// on is new.
-    private func lay(_ messages: [ChatMessage], me: String?, now: Date) {
+    /// Settles what the messages that just came lie on. One that comes in front of the reader is read as it comes, so
+    /// only what comes past them is new. Once they have been back and left, the next to come is what's new, and the
+    /// sheets before it go.
+    private func lay(_ messages: [ChatMessage], reads: Bool, atBottom: Bool, me: String?, now: Date) {
         openedAt = min(openedAt, now)
         let name = me.map(MatrixID.localpart)
         var unread = false
@@ -787,8 +792,13 @@ private struct JumpLabel: View {
                 continue
             }
             guard !settled.contains(message.eventID) else { continue }
-            if opened { settled.insert(message.eventID) }
-            guard unread || message.timestamp > openedAt else {
+            let arrived = message.timestamp > openedAt
+            if opened || arrived { settled.insert(message.eventID) }
+            if arrived, !reads, beenBack {
+                laid.removeAll()
+                beenBack = false
+            }
+            guard arrived ? !(reads && atBottom) : unread else {
                 laid[message.eventID] = nil
                 continue
             }
