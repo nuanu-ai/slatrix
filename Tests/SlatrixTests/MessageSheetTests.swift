@@ -51,7 +51,7 @@ struct MessageSheetTests {
     }
 
     // capability: conversation.sheets
-    @Test("A sheet under the unread line is new, one above it is read, and yours is never new")
+    @Test("A sheet under the unread line is new, one above it is read, and your own long message has none")
     func paint() {
         let cache = TimelineLayoutCache()
         let own = message("$own", "@me:example.org", minutesAgo: 3, html: Self.report)
@@ -62,7 +62,7 @@ struct MessageSheetTests {
                     message("$old", minutesAgo: 9, html: Self.report),
                     message("$new", minutesAgo: 5, html: Self.report),
                     own, message("$short", minutesAgo: 2),
-                ], unread: "$new") == ["read", "new", "read", "ground"])
+                ], unread: "$new") == ["read", "new", "ground", "ground"])
     }
 
     // capability: conversation.sheets

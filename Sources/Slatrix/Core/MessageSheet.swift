@@ -1,10 +1,10 @@
 import Foundation
 
-/// The sheet a message lies on. A long one has a sheet and a short one stands on the ground, so a report and a two-word
-/// answer look like the different things they are. Goes by the text alone: the same at every width and zoom, whoever
-/// sent it.
+/// The sheet a message from someone else lies on. A long one has a sheet and a short one stands on the ground, so a
+/// report and a two-word answer look like the different things they are. Goes by the text alone: the same at every
+/// width and zoom.
 enum MessageSheet: Hashable {
-    /// Read before the conversation opened, or the reader's own.
+    /// Read before the conversation opened.
     case read
     case new
     /// New, and names the reader: at any length.

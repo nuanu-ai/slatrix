@@ -54,7 +54,7 @@
     {"id": "conversation.day-dividers", "what": "Day dividers read Today, Yesterday or the date.", "mac": "done", "android": "done"},
     {"id": "conversation.system-events", "what": "Channels show quiet system notices when someone is invited, joins, leaves, is removed, or changes the channel's name or topic.", "mac": "done", "android": "done"},
     {"id": "conversation.grouping", "what": "Messages one person sends within five minutes group under one name.", "mac": "done", "android": "done"},
-    {"id": "conversation.sheets", "what": "Long messages lie on sheets of their own; a new one is brighter than a read one, and a new message that names you is warm.", "mac": "done", "android": "missing"},
+    {"id": "conversation.sheets", "what": "Long messages from others lie on sheets of their own; a new one is brighter than a read one, and a new message that names you is warm.", "mac": "done", "android": "missing"},
     {"id": "conversation.unread-line", "what": "A conversation opens at a New line above its first unread message.", "mac": "done", "android": "done"},
     {"id": "conversation.read", "what": "Opening a conversation marks it read, and so does seeing what comes after.", "mac": "done", "android": "done"},
     {"id": "conversation.mark-read", "what": "Mark a conversation, or every conversation, read.", "mac": "done", "android": "done"},
