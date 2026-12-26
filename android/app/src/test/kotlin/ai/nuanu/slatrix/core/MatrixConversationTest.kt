@@ -2007,6 +2007,11 @@ class MatrixConversationTest {
         timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("b", "\$b", report, timestamp = (now - 1_800_000).toULong()))))
         assertEquals("And nothing already there changes", listOf(MessageSurface.NewSheet, MessageSurface.NewSheet),
             conversation.state.first { it.rows.messages.size == 2 }.rows.messages.map { it.surface })
+        conversation.watching(false)
+        conversation.present(false)
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("c", "\$c", report, timestamp = now.toULong()))))
+        assertEquals("Seen since, both are read", listOf(MessageSurface.Bubble, MessageSurface.Bubble, MessageSurface.NewSheet),
+            conversation.state.first { it.rows.messages.size == 3 }.rows.messages.map { it.surface })
         conversation.close()
     }
 
