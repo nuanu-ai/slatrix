@@ -1401,7 +1401,8 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     fun returned(away: Duration) {
         returnedAt = clock()
         if (away.inWholeMilliseconds < JUST_SENT_MILLIS) return
-        val next = Visit(returnedAt)
+        // A thread has no read marker, so in one all that was sent meanwhile is new.
+        val next = Visit(if (threadRoot == null) returnedAt else returnedAt - away.inWholeMilliseconds)
         operations.launch { if (visit != null) layAgain(next) }
     }
 

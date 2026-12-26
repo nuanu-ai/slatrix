@@ -2046,6 +2046,22 @@ class MatrixConversationTest {
     }
 
     // capability: conversation.sheets
+    @Test fun whatCameToAThreadWhileTheAppWasHiddenIsNewThoughThreadsHaveNoReadMarker() = runTest {
+        var now = 1_800_000_000_000L
+        fun reply(id: String, sent: Long) = conversationItem(id, "\$$id", report, timestamp = sent.toULong())
+        val timeline = ConversationTimeline(listOf(reply("root", now - 120_000), reply("a", now - 60_000)))
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = work, clock = { now })
+        thread.state.first { !it.loading }
+        thread.watching(true)
+        now += 600_000
+        thread.returned(10.minutes)
+        timeline.emit(listOf(TimelineDiff.PushBack(reply("b", now - 300_000))))
+        assertEquals(listOf(MessageSurface.Bubble, MessageSurface.Bubble, MessageSurface.NewSheet),
+            thread.state.first { it.rows.messages.size == 3 }.rows.messages.map { it.surface })
+        thread.close()
+    }
+
+    // capability: conversation.sheets
     @Test fun whatComesOnceTheReaderHasSeenTheNewestAndLeftTakesTheSheetsFromWhatTheySaw() = runTest {
         val timeline = ConversationTimeline(listOf(readMarker(), conversationItem("a", "\$a", report)))
         val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
