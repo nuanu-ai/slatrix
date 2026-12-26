@@ -331,7 +331,6 @@ struct AppColors {
     /// Faint repeating doodles behind messages when Chat wallpaper is enabled: subtle theme-tinted ink in light mode
     /// and soft white in dark mode.
     var wallpaperDoodle: Color {
-        // Fainter than a read sheet, so the sheets come forward.
         if dark { return .white.opacity(0.03) }
         if let surface = neutrals.sidebarSurface, surface.colored {
             return Color(hex: surface.start).opacity(0.024)
@@ -454,7 +453,7 @@ struct AppColors {
         Color(
             hex: Self.mix(neutrals.ink, dark ? 0.05 : 0.035, over: thread ? neutrals.canvas : neutrals.ground))
     }
-    /// How the sheet a long message lies on is drawn: solid, so the wallpaper never shows through.
+    /// How the sheet a new message lies on is drawn: solid, so the wallpaper never shows through.
     func look(of sheet: MessageSheet) -> SheetLook {
         let ink = dark ? NSColor.white : .black
         func edge(_ color: NSColor, _ alpha: Double) -> NSColor {
@@ -465,9 +464,6 @@ struct AppColors {
             ? SheetLook.Shadow(color: .black, opacity: 0.34, radius: 14, y: 10)
             : SheetLook.Shadow(color: Self.nsColor(hex: 0x141e3c), opacity: 0.1, radius: 11, y: 8)
         switch sheet {
-        case .read:
-            let fill = Self.mix(0xffffff, dark ? 0.038 : 0.44, over: neutrals.ground)
-            return SheetLook(fill: Self.nsColor(hex: fill), edge: edge(ink, dark ? 0.05 : 0.055))
         case .new:
             let fill = dark ? Self.mix(0xd6e2ff, 0.092, over: neutrals.ground) : 0xffffff
             return SheetLook(fill: Self.nsColor(hex: fill), edge: edge(ink, dark ? 0.12 : 0.07), shadow: shadow)
@@ -477,11 +473,8 @@ struct AppColors {
                 edge: edge(Self.nsColor(hex: dark ? 0xf0b846 : 0xb07400), dark ? 0.42 : 0.34), shadow: shadow)
         }
     }
-    /// A sheet under the pointer: one quiet step, and a read one comes forward.
-    func sheetHover(_ sheet: MessageSheet) -> Color {
-        if dark { return .white.opacity(0.022) }
-        return sheet == .read ? .white.opacity(0.3) : .black.opacity(0.028)
-    }
+    /// A sheet under the pointer: one quiet step.
+    var sheetHover: Color { dark ? .white.opacity(0.022) : .black.opacity(0.028) }
     /// Opaque hover band for message and list rows, keeping wallpaper doodles from bleeding through.
     var rowHover: Color { Color(hex: neutrals.rowHover) }
     /// Grouped cards, secondary panels and footers that sit on the canvas.

@@ -1,24 +1,21 @@
 import Foundation
 
-/// The sheet a message from someone else lies on. A long one has a sheet and a short one stands on the ground, so a
-/// report and a two-word answer look like the different things they are. Goes by the text alone: the same at every
-/// width and zoom.
-enum MessageSheet: Hashable {
-    /// Read before the conversation opened.
-    case read
+/// The sheet a new message from someone else lies on: a report the reader has yet to read. Once read it stands on the
+/// ground, as short ones always do. Goes by the text alone: the same at every width and zoom.
+enum MessageSheet: Hashable, CaseIterable {
     case new
-    /// New, and names the reader: at any length.
+    /// Names the reader: at any length.
     case mention
 
     /// Characters to a line.
     private static let line = 100
 
-    /// `runs` as `MessageBodyRenderer` gives them.
-    static func of(_ runs: [MessageBodyRun], isNew: Bool, me: String?) -> Self? {
-        if isNew, runs.contains(where: { $0.mention != nil && ($0.mention == me || $0.mention == "@room") }) {
+    /// For a new message; `runs` as `MessageBodyRenderer` gives them.
+    static func of(_ runs: [MessageBodyRun], me: String?) -> Self? {
+        if runs.contains(where: { $0.mention != nil && ($0.mention == me || $0.mention == "@room") }) {
             return .mention
         }
-        return isLong(runs) ? (isNew ? .new : .read) : nil
+        return isLong(runs) ? .new : nil
     }
 
     /// Eight lines, or four under a title. A reply of a paragraph or two is not long, however it wraps.

@@ -457,7 +457,7 @@ struct TimelineTable: NSViewRepresentable {
             showAvatars: configuration.context.appearance?.showAvatars ?? true,
             ground: ground?.hashValue,
             sheets: (configuration.context.appearance?.colors).map { colors in
-                [MessageSheet.read, .new, .mention].map(colors.look)
+                MessageSheet.allCases.map(colors.look)
             } ?? [])
         let settingsChanged = settings != self.settings
         self.settings = settings
@@ -2747,8 +2747,7 @@ final class TimelineClearingsView: NSView {
 /// How a sheet is drawn.
 struct SheetLook: Hashable {
     var fill, edge: NSColor
-    /// Nil for one that lies flat.
-    var shadow: Shadow?
+    var shadow: Shadow
     struct Shadow: Hashable {
         var color: NSColor
         var opacity: Float
@@ -2797,7 +2796,7 @@ final class TimelineRowView: NSTableRowView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         sheet.isHidden = frame == nil
-        lift.shadowOpacity = look?.shadow?.opacity ?? 0
+        lift.shadowOpacity = look?.shadow.opacity ?? 0
         guard let frame, let look else { return }
         sheet.frame = frame
         sheet.cornerRadius = radius
@@ -2805,11 +2804,10 @@ final class TimelineRowView: NSTableRowView {
         sheet.backgroundColor = look.fill.cgColor
         sheet.borderColor = look.edge.cgColor
         sheet.borderWidth = 1
-        guard let shadow = look.shadow else { return }
         lift.shadowPath = CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        lift.shadowColor = shadow.color.cgColor
-        lift.shadowRadius = shadow.radius
-        lift.shadowOffset = CGSize(width: 0, height: shadow.y)
+        lift.shadowColor = look.shadow.color.cgColor
+        lift.shadowRadius = look.shadow.radius
+        lift.shadowOffset = CGSize(width: 0, height: look.shadow.y)
     }
 
     func clear(_ frames: [CGRect], with patch: CGImage?, scale: CGFloat) {

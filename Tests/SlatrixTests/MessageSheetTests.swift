@@ -50,7 +50,7 @@ struct MessageSheetTests {
     }
 
     // capability: conversation.sheets
-    @Test("A sheet under the unread line is new, one above it is read, and your own long message has none")
+    @Test("A long message has a sheet under the unread line and none above it, and your own never has one")
     func paint() {
         let cache = TimelineLayoutCache()
         let own = message("$own", "@me:example.org", minutesAgo: 3, html: Self.report)
@@ -61,7 +61,7 @@ struct MessageSheetTests {
                     message("$old", minutesAgo: 9, html: Self.report),
                     message("$new", minutesAgo: 5, html: Self.report),
                     own, message("$short", minutesAgo: 2),
-                ], unread: "$new") == ["read", "new", "ground", "ground"])
+                ], unread: "$new") == ["ground", "new", "ground", "ground"])
     }
 
     // capability: conversation.sheets
@@ -71,23 +71,23 @@ struct MessageSheetTests {
         let messages = [
             message("$a", minutesAgo: 9, html: Self.report), message("$b", minutesAgo: -1, html: Self.report),
         ]
-        #expect(sheets(cache, [messages[0]], anchor: "$elsewhere") == ["read"])
-        #expect(sheets(cache, messages, anchor: "$elsewhere") == ["read", "new"])
+        #expect(sheets(cache, [messages[0]], anchor: "$elsewhere") == ["ground"])
+        #expect(sheets(cache, messages, anchor: "$elsewhere") == ["ground", "new"])
     }
 
     @Test("What a message lies on is settled once for as long as the conversation stays open")
     func settled() {
         let cache = TimelineLayoutCache()
         let first = message("$a", minutesAgo: 9, html: Self.report)
-        #expect(sheets(cache, [first]) == ["read"])
+        #expect(sheets(cache, [first], unread: "$a") == ["new"])
         // One arrives, one comes from history, and the first is edited down to a line.
         let arrived = message("$b", minutesAgo: -1, html: Self.report)
         let older = message("$z", minutesAgo: 60, html: Self.report)
         var edited = first
         (edited.formattedBody, edited.isEdited) = (nil, true)
-        #expect(sheets(cache, [older, edited, arrived], unread: "$b") == ["read", "read", "new"])
+        #expect(sheets(cache, [older, edited, arrived], unread: "$a") == ["ground", "new", "new"])
         let reopened = Self.now.addingTimeInterval(3_600)
-        #expect(sheets(TimelineLayoutCache(), [older, edited, arrived], now: reopened) == ["read", "ground", "read"])
+        #expect(sheets(TimelineLayoutCache(), [older, first, arrived], now: reopened).allSatisfy { $0 == "ground" })
     }
 
     // capability: conversation.sheets
@@ -107,7 +107,7 @@ struct MessageSheetTests {
         ]
         func grouped(groups: Bool = true) -> [Bool] {
             TimelineLayoutCache().rows(
-                messages, firstUnreadEventID: nil, me: "@me:example.org", groups: groups, now: Self.now
+                messages, firstUnreadEventID: "$a", me: "@me:example.org", groups: groups, now: Self.now
             ).compactMap { if case .message(_, let grouped, _) = $0.kind { grouped } else { nil } }
         }
         #expect(grouped() == [false, false, false, true])
@@ -117,12 +117,12 @@ struct MessageSheetTests {
     func density() {
         let cache = TimelineLayoutCache()
         let report = message("$a", minutesAgo: 9, html: Self.report)
-        #expect(sheets(cache, [report]) == ["read"])
+        #expect(sheets(cache, [report], unread: "$a") == ["new"])
         var edited = report
         (edited.formattedBody, edited.isEdited) = (nil, true)
         _ = cache.rows([edited], firstUnreadEventID: nil, me: "@me:example.org", groups: false, now: Self.now)
         #expect(cache.sheets.isEmpty)
-        #expect(sheets(cache, [edited]) == ["read"])
+        #expect(sheets(cache, [edited]) == ["new"])
     }
 
     @Test("A long caption that is removed and written again has its sheet again")
@@ -130,17 +130,10 @@ struct MessageSheetTests {
         let cache = TimelineLayoutCache()
         var file = message("$a", minutesAgo: 9, html: Self.report)
         file.attachment = MessageAttachment(name: "report.pdf", url: "mxc://example.org/report")
-        #expect(sheets(cache, [file]) == ["read"])
+        #expect(sheets(cache, [file], unread: "$a") == ["new"])
         var bare = file
         (bare.body, bare.formattedBody) = ("report.pdf", nil)
-        #expect(!bare.showsMessageBody && sheets(cache, [bare]) == ["ground"])
-        #expect(sheets(cache, [file]) == ["read"])
-    }
-
-    @Test("Text with links to people is as long read as it was new")
-    func sameLengthOnceRead() {
-        let text = [message("$a", body: String(repeating: "[A](https://matrix.to/#/@a:example.org) ", count: 8))]
-        let new = sheets(TimelineLayoutCache(), text, unread: "$a")
-        #expect((new == ["ground"]) == (sheets(TimelineLayoutCache(), text) == ["ground"]))
+        #expect(!bare.showsMessageBody && sheets(cache, [bare], unread: "$a") == ["ground"])
+        #expect(sheets(cache, [file], unread: "$a") == ["new"])
     }
 }
