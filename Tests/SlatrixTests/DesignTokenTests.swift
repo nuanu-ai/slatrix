@@ -52,7 +52,7 @@ struct DesignTokenTests {
         let roles: [String: KeyPath<AppColors, Color>] = [
             "textPrimary": \.textPrimary, "textBody": \.textBody, "textSecondary": \.textSecondary,
             "textTertiary": \.textTertiary, "canvas": \.canvas, "ground": \.ground,
-            "sheetRead": \.sheets[.read], "sheetNew": \.sheets[.new], "sheetMention": \.sheets[.mention],
+            "sheetNew": \.sheets[.new], "sheetMention": \.sheets[.mention],
             "rowHover": \.rowHover, "raised": \.raised,
             "surfaceCard": \.surfaceCard, "sunken": \.sunken,
             "overlay": \.overlay, "control": \.control, "tooltip": \.tooltip, "onTooltip": \.onTooltip,

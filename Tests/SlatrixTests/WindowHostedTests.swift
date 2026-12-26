@@ -969,11 +969,14 @@ struct WindowHostedTests {
         let room = try #require(harness.matrix.selectedRoomID)
         let newest = harness.messages[harness.messages.count - 1]
         harness.matrix.messages =
-            AgentReports.reviews(in: room)
-            + AgentReports.reviews(in: room).map {
-                var message = $0
-                message.id += "-again"
-                return message
+            ["", "-again"].flatMap { again in
+                AgentReports.reviews(in: room).map {
+                    var message = $0
+                    message.id += again
+                    // New, so each has a sheet.
+                    message.timestamp = Date() + 60
+                    return message
+                }
             } + [newest]
         #expect(await harness.settle())
         let scroll = try #require(try harness.newest().enclosingScrollView)
