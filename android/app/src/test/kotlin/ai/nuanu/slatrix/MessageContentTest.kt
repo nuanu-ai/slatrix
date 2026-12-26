@@ -1,5 +1,6 @@
 package ai.nuanu.slatrix
 
+import ai.nuanu.slatrix.core.MessageSurface
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
@@ -243,6 +244,21 @@ class MessageContentTest {
         val spaceBox = layout.getBoundingBox(spaceIndex)
         assertTrue("Pill pad width (${padBox.width}) > 0", padBox.width > 0f)
         assertTrue("Pill pad width (${padBox.width}) <= regular space (${spaceBox.width})", padBox.width <= spaceBox.width + 0.5f)
+    }
+
+    // capability: conversation.sheets
+    @Test fun aMessageThatIsWarmForNamingTheReaderShowsTheirNameAsAWordAndOthersNamesAsPills() {
+        val naming = message("me", html = "Ask <a href=\"https://matrix.to/#/@me:example.org\">Me</a> or <a href=\"https://matrix.to/#/@sam:example.org\">Sam</a>")
+            .copy(laid = MessageSurface.WarmBubble)
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, ConversationState(listOf(naming), loading = false, hasMore = false, ownUserId = "@me:example.org"),
+                    ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {})
+            }
+        }
+        val text = compose.onNodeWithText("Ask", substring = true, useUnmergedTree = true).text()
+        assertTrue(text.text, text.text.startsWith("Ask @Me or "))
+        assertEquals("@Sam", text.getStringAnnotations(PILL_ANNOTATION_TAG, 0, text.length).single().let { text.text.substring(it.start, it.end).trim('\u202F') })
     }
 
     // capability: message.mention-pills

@@ -1,0 +1,107 @@
+{
+  "about": "Which messages are long, by their text alone, so the same at any width and text size: eight lines, or four under a title, which is a heading or a first line that is bold throughout. A hundred characters make a line, and every paragraph, list item, line break and line of code starts one. Blank lines count only in code. html is the event's formatted_body, or null for plain text. A long message from someone else lies on a sheet; your own never does.",
+  "cases": [
+    {
+      "name": "One line",
+      "body": "One line",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "Four names in a column",
+      "body": "Anna\nBoris\nClara\nDan",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "Seven short lines",
+      "body": "1\n2\n3\n4\n5\n6\n7",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "Eight short lines",
+      "body": "1\n2\n3\n4\n5\n6\n7\n8",
+      "html": null,
+      "long": true
+    },
+    {
+      "name": "Blank lines between four short ones",
+      "body": "1\n\n2\n\n3\n\n4",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "Blank lines between five short ones, nine in all",
+      "body": "1\n\n2\n\n3\n\n4\n\n5",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "The same with Windows line ends",
+      "body": "1\r\n\r\n2\r\n\r\n3\r\n\r\n4\r\n\r\n5",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "Eight short lines with Windows line ends",
+      "body": "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8",
+      "html": null,
+      "long": true
+    },
+    {
+      "name": "One paragraph of 700 characters",
+      "body": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "html": null,
+      "long": false
+    },
+    {
+      "name": "One paragraph of 701 characters",
+      "body": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "html": null,
+      "long": true
+    },
+    {
+      "name": "Four lines with a heading",
+      "body": "report",
+      "html": "<h3>Release check</h3><ul><li>Build is green</li><li>Tests passed</li></ul><p>Ready to ship.</p>",
+      "long": true
+    },
+    {
+      "name": "Four lines under a bold first line, which some agents write for a heading",
+      "body": "report",
+      "html": "<p><b>Release check</b></p><ul><li>Build is green</li><li>Tests passed</li></ul><p>Ship it.</p>",
+      "long": true
+    },
+    {
+      "name": "Four lines, the first with a bold beginning",
+      "body": "report",
+      "html": "<p><b>Release:</b> ready</p><ul><li>Build is green</li><li>Tests passed</li></ul><p>Ship it.</p>",
+      "long": false
+    },
+    {
+      "name": "A list of four short items",
+      "body": "report",
+      "html": "<ul><li>Build is green</li><li>Tests passed</li><li>Docs</li><li>Done</li></ul>",
+      "long": false
+    },
+    {
+      "name": "Four lines of code, one of them blank",
+      "body": "report",
+      "html": "<pre><code>a = 1\n\nb = 2\nc = 3</code></pre>",
+      "long": false
+    },
+    {
+      "name": "Eight lines of code, one of them blank",
+      "body": "report",
+      "html": "<pre><code>1\n2\n3\n\n5\n6\n7\n8</code></pre>",
+      "long": true
+    },
+    {
+      "name": "A heading over one line",
+      "body": "report",
+      "html": "<h3>Two lines</h3><p>only</p>",
+      "long": false
+    }
+  ]
+}

@@ -76,6 +76,13 @@ fun Modifier.glassBar(state: HazeState, atFoot: Boolean = false): Modifier {
     }
 }
 
+/** Stands a new sheet off the wallpaper, close to it, so on a deeper shadow than what floats over the screen. */
+@Composable
+fun Modifier.sheetLift(shape: Shape): Modifier {
+    val shade = SlatrixTheme.colors.glassShadow.copy(alpha = 1f)
+    return shadow(UiMetrics.SheetLift, shape, clip = false, ambientColor = shade, spotColor = shade)
+}
+
 /** A bubble's fill in [shape], skipping the edge pass when [edge] is transparent. */
 fun Modifier.bubble(shape: Shape, fill: Color, edge: Color): Modifier = this then BubbleElement(shape, fill, edge)
 

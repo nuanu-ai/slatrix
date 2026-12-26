@@ -179,26 +179,27 @@ class LiveWorkspaceTest {
         val profile = mutableStateOf(false)
         var read: String? = null
         var watching = false
+        var present = false
         var left = false
         compose.setContent {
             SlatrixTheme {
                 LiveWorkspace(listOfNotNull(
                     WorkspaceCover("team") {
                         LiveChannelScreen(room, timeline.value, ComposerState(loading = false), {}, {}, { left = true }, {}, { read = it }, {}, {}, {},
-                            onWatching = { watching = it })
+                            onWatching = { watching = it }, onPresent = { present = it })
                     },
                     WorkspaceCover("profile") { BackHandler { profile.value = false }; Text("Profile") }.takeIf { profile.value },
                 )) { Text("Home") }
             }
         }
         compose.waitUntil { read == "\$First" }
-        compose.runOnIdle { assertTrue("A message that arrives now is seen", watching) }
+        compose.runOnIdle { assertTrue("A message that arrives now is seen", watching && present) }
         compose.runOnIdle { profile.value = true }
         compose.onNodeWithText("Profile").assertIsDisplayed()
         compose.runOnIdle { timeline.value = timeline.value.copy(rows = timeline.value.rows + message("Next")) }
         compose.waitForIdle()
         compose.runOnIdle { assertEquals("\$First", read) }
-        compose.runOnIdle { assertFalse("What arrives under a page still alerts", watching) }
+        compose.runOnIdle { assertFalse("What arrives under a page still alerts", watching || present) }
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("Next").assertIsDisplayed()
         compose.runOnIdle { assertFalse("Back closed the page on top, not the conversation under it", left) }

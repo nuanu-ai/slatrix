@@ -3,6 +3,7 @@ package ai.nuanu.slatrix.ui.designsystem
 import ai.nuanu.slatrix.core.AndroidTheme
 import ai.nuanu.slatrix.core.ComposerState
 import ai.nuanu.slatrix.core.ConversationState
+import ai.nuanu.slatrix.core.MessageSurface
 import ai.nuanu.slatrix.core.RoomSummary
 import ai.nuanu.slatrix.core.UnreadBadge
 import ai.nuanu.slatrix.ui.account.LiveChannelScreen
@@ -105,6 +106,28 @@ class SlatrixThemeTest {
                             assertTrue("$tag $side $name on a highlight=$ratio", ratio >= 4.5f)
                         }
                     }
+                    // capability: conversation.sheets
+                    for (surface in MessageSurface.entries) {
+                        val on = colors.on(surface)
+                        val fill = on.bubbleIn
+                        val lit = on.bubbleHighlight.compositeOver(fill)
+                        val words = listOf("body" to on.textBody, "primary" to on.textPrimary, "secondary" to on.textSecondary, "tertiary" to on.textTertiary,
+                            "quote" to on.quoteText, "link" to on.accent, "error" to on.destructive, "warning" to on.warning).map { Triple(it.first, it.second, fill) } +
+                            listOf("body lit" to on.textBody, "time lit" to on.textSecondary).map { Triple(it.first, it.second, lit) } +
+                            DesignTokens.avatarColors.indices.map { Triple("name $it", on.person(it), fill) } + listOf(
+                                Triple("code", on.textBody, on.inlineCode.compositeOver(fill)), Triple("mention", on.mentionText, on.mentionFill.compositeOver(fill)),
+                                Triple("reader’s name", on.mentionYouText, on.mentionYouFill.compositeOver(fill)))
+                        for ((name, ink, under) in words)
+                            assertTrue("$tag $surface $name=${contrast(ink, under)}", contrast(ink, under) >= 4.5f)
+                    }
+                    val sheet = colors.on(MessageSurface.NewSheet).bubbleIn.luminance()
+                    if (highContrast) {
+                        assertEquals("$tag a sheet is as a bubble", colors.bubbleIn.luminance(), sheet)
+                        // In dark a shadow hardly shows, so a sheet's line has to.
+                        val edge = colors.on(MessageSurface.NewSheet).run { contrast(bubbleEdge.compositeOver(bubbleIn), bubbleIn) }
+                        if (dark) assertTrue("$tag a sheet's edge=$edge", edge >= 2f)
+                    }
+                    else assertTrue("$tag a sheet is no quieter than a bubble", colors.bubbleIn.luminance() <= sheet)
                     val inCodeBg = colors.inlineCode.compositeOver(colors.bubbleIn)
                     assertTrue("$tag incoming inlineCode contrast=${contrast(colors.textBody, inCodeBg)}",
                         contrast(colors.textBody, inCodeBg) >= 4.5f)

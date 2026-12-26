@@ -1,5 +1,7 @@
 package ai.nuanu.slatrix
 
+import androidx.compose.ui.unit.height
+import ai.nuanu.slatrix.core.MessageSurface
 import ai.nuanu.slatrix.core.ComposerState
 import ai.nuanu.slatrix.core.ConversationMessage
 import ai.nuanu.slatrix.core.ConversationState
@@ -701,6 +703,37 @@ class LiveChannelScreenTest {
         compose.runOnIdle { assertEquals("At the end of what is loaded around an old message", false, watching) }
     }
 
+    // capability: conversation.sheets
+    @Test fun theReaderIsAtAConversationOnceItShowsAndNoSooner() {
+        val state = mutableStateOf(ConversationState(emptyList(), loading = true))
+        val told = mutableListOf<Boolean>()
+        compose.setContent {
+            SlatrixTheme { LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}, onPresent = { told += it }) }
+        }
+        compose.runOnIdle { assertFalse("Nothing is there to tell yet", true in told) }
+        compose.runOnIdle { state.value = ConversationState(listOf(message("Hello", minutes = 1)), loading = false) }
+        compose.runOnIdle { assertEquals(true, told.lastOrNull()) }
+    }
+
+    // capability: conversation.sheets
+    @Test fun theReaderIsStillAtAConversationBehindADialogOfTheSystem() {
+        val owner = object : LifecycleOwner { override val lifecycle = LifecycleRegistry(this) }
+        compose.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        var present: Boolean? = null
+        var watching: Boolean? = null
+        compose.setContent {
+            SlatrixTheme { CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                LiveChannelScreen(room, ConversationState(listOf(message("Hello", minutes = 1)), loading = false), ComposerState(loading = false),
+                    {}, {}, {}, {}, {}, {}, {}, {}, onWatching = { watching = it }, onPresent = { present = it })
+            } }
+        }
+        compose.runOnIdle { assertEquals(listOf(true, true), listOf(present, watching)) }
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        compose.runOnIdle { assertEquals("What comes now is not read, but nothing on screen changes", listOf(true, false), listOf(present, watching)) }
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.CREATED }
+        compose.runOnIdle { assertEquals(false, present) }
+    }
+
     // capability: message.media-viewer
     @Test fun aPictureOverTheConversationKeepsNewMessagesUnread() {
         val picture = message("office.jpg", minutes = 1).copy(kind = MessageKind.Attachment, attachment = MessageAttachment(
@@ -877,6 +910,70 @@ class LiveChannelScreenTest {
         // Reading moves the SDK's marker after the newest message; the line stays until the reader leaves.
         compose.runOnIdle { state.value = state.value.copy(firstUnread = null) }
         compose.onNodeWithText("New").assertIsDisplayed()
+    }
+
+    // capability: conversation.unread-line
+    @Test fun anUnreadConversationOpensAtItsNewLineFromItsCachedRowsAndStaysThereAsTheLiveOnesTakeOver() {
+        val many = (1..60).map { message("Message $it", minutes = it) }
+        var landed = 0
+        var read = 0
+        val state = mutableStateOf(ConversationState(many, preview = true, hasMore = false, firstUnread = "\$Message 40", startsAtUnread = true))
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, { read++ }, {}, {}, {}, onLanded = { landed++ })
+            }
+        }
+        val opened = compose.onNodeWithText("New").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("Message 60").assertIsNotDisplayed()
+        assertEquals("Nothing is read or settled by what may be out of date", 0 to 0, landed to read)
+        // No count yet: around an older message there is none, and it would only blink.
+        compose.onNodeWithContentDescription("Jump to recent messages").assertIsDisplayed()
+
+        compose.mainClock.autoAdvance = false
+        fun own(prefix: String, rows: List<ConversationMessage>) = rows.map { it.copy(id = "$prefix-${it.id}") }
+        // The conversation's own rows, live with one that came meanwhile, or loaded around where the unread ones start.
+        for (rows in listOf(state.value.copy(rows = own("around", many.drop(20).dropLast(5)), loading = false, preview = false, focused = true, hasMore = true),
+            state.value.copy(rows = own("live", many + message("Message 61", minutes = 61)), loading = false, preview = false))) {
+            compose.runOnUiThread { state.value = rows }
+            repeat(20) {
+                compose.mainClock.advanceTimeByFrame()
+                assertEquals("Focused ${rows.focused}, frame $it", opened, compose.onNodeWithText("New").fetchSemanticsNode().boundsInRoot)
+            }
+        }
+        assertEquals(1, landed)
+    }
+
+    // capability: conversation.unread-line
+    @Test fun aConversationThatFailsToLoadFromItsCachedRowsStillOpensAtItsNewLineOnceItLoads() {
+        val many = (1..60).map { message("Message $it", minutes = it) }
+        var landed = 0
+        val cached = ConversationState(many, preview = true, hasMore = false, firstUnread = "\$Message 40", startsAtUnread = true)
+        val state = mutableStateOf(cached)
+        compose.setContent {
+            SlatrixTheme { LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}, onLanded = { landed++ }) }
+        }
+        val opened = compose.onNodeWithText("New").fetchSemanticsNode().boundsInRoot
+        state.value = cached.copy(rows = emptyList(), loading = false, preview = false, error = "Couldn’t load this conversation.", failed = true)
+        compose.waitForIdle()
+        assertEquals("Nothing opened yet", 0, landed)
+        state.value = ConversationState(many.map { it.copy(id = "live-${it.id}") }, loading = false, firstUnread = "\$Message 40", startsAtUnread = true)
+        assertEquals(opened, compose.onNodeWithText("New").assertIsDisplayed().fetchSemanticsNode().boundsInRoot)
+        assertEquals(1, landed)
+    }
+
+    // capability: conversation.unread-line
+    @Test fun liveRowsThatTakeOverUnderAFingerKeepWhatItIsReading() {
+        val many = (1..60).map { message("Message $it", minutes = it) }
+        val state = mutableStateOf(ConversationState(many, preview = true, hasMore = false, firstUnread = "\$Message 40", startsAtUnread = true))
+        compose.setContent {
+            SlatrixTheme { LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}) }
+        }
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { down(center); moveBy(Offset(0f, -viewConfiguration.touchSlop - 40f)) }
+        val read = compose.onNodeWithText("Message 42").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        state.value = ConversationState((many + (61..160).map { message("Message $it", minutes = it) }).map { it.copy(id = "live-${it.id}") }, loading = false,
+            firstUnread = "\$Message 40", startsAtUnread = true)
+        assertEquals(read, compose.onNodeWithText("Message 42").assertIsDisplayed().fetchSemanticsNode().boundsInRoot)
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { up() }
     }
 
     // capability: conversation.jump-to-newest
@@ -1113,6 +1210,21 @@ class LiveChannelScreenTest {
         compose.mainClock.advanceTimeByFrame()
         compose.mainClock.advanceTimeBy(16)
         assertTrue("First history page arriving into an empty initial reset must not fade in as ghosts", drawn("Message 20"))
+    }
+
+    // capability: conversation.sheets
+    @Test fun aSheetStandsNearerASheetThanABubbleOrTheNewLine() {
+        val sheets = (1..3).map { message("Report $it", minutes = it).copy(laid = MessageSurface.NewSheet) }
+        compose.setContent {
+            SlatrixTheme {
+                LiveChannelScreen(room, ConversationState(listOf(message("Hello", minutes = 0)) + sheets, loading = false, hasMore = false,
+                    firstUnread = "\$Report 3"), ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {})
+            }
+        }
+        val (afterBubble, afterSheet, afterLine) = (1..3).map { number ->
+            compose.onNode(hasText("Report $number") and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).getUnclippedBoundsInRoot().height }
+        assertEquals(4f, (afterBubble - afterSheet).value, 0.5f)
+        assertEquals(afterBubble.value, afterLine.value, 0.5f)
     }
 
     // capability: conversation.unread-line
