@@ -787,7 +787,11 @@ private struct JumpLabel: View {
                 continue
             }
             guard !settled.contains(message.eventID) else { continue }
-            let isNew = unread || message.timestamp > openedAt
+            if opened { settled.insert(message.eventID) }
+            guard unread || message.timestamp > openedAt else {
+                laid[message.eventID] = nil
+                continue
+            }
             // HTML was rendered as it arrived; plain text is worth it only where it may name the reader.
             let plain =
                 message.formattedBody == nil
@@ -797,8 +801,7 @@ private struct JumpLabel: View {
                 plain
                 ? [MessageBodyRun(text: message.body)]
                 : MessageBodyRenderer.shared.render(body: message.body, formattedBody: message.formattedBody).runs
-            laid[message.eventID] = MessageSheet.of(runs, isNew: isNew, me: me)
-            if opened { settled.insert(message.eventID) }
+            laid[message.eventID] = MessageSheet.of(runs, me: me)
         }
     }
 }
@@ -910,7 +913,7 @@ struct MessageRow: View {
             .background {
                 // A cell showing another message starts afresh.
                 Color.clear.hoverFill(
-                    hovered, sheet.map(colors.sheetHover) ?? colors.groundHover(thread: isThread), in: band
+                    hovered, sheet == nil ? colors.groundHover(thread: isThread) : colors.sheetHover, in: band
                 )
                 .id(message.id)
                 .padding(.horizontal, m.sp8).padding(.top, space.above).padding(.bottom, space.below)

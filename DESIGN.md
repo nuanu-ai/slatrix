@@ -13,7 +13,7 @@ Six curated themes split into two groups in Preferences:
 
 Two independent toggles work on all six themes:
 
-- Chat wallpaper (default on): draws repeating doodle tiles from `design/wallpaper.json` at `2.4%` opacity behind messages in the theme's ink in light mode and at `3%` in white in dark mode, fainter than a read sheet. It fills the empty places a chat of short messages leaves, and it never runs under words: around every text, avatar, reaction, quote, file, divider and sheet the ground is plain, and the pattern comes back over `36 pt`, half of it `18 pt` out at the sides and `10 pt` above and below (`WallpaperClearing`). The bar under the composer carries the pattern on.
+- Chat wallpaper (default on): draws repeating doodle tiles from `design/wallpaper.json` at `2.4%` opacity behind messages in the theme's ink in light mode and at `3%` in white in dark mode. It fills the empty places a chat of short messages leaves, and it never runs under words: around every text, avatar, reaction, quote, file, divider and sheet the ground is plain, and the pattern comes back over `36 pt`, half of it `18 pt` out at the sides and `10 pt` above and below (`WallpaperClearing`). The bar under the composer carries the pattern on.
 - Increase contrast (default off, also combined with macOS Increase Contrast): doubles border and selection line strength (`lines = 2.0`), deepens dark canvases to pure or near black (`#000000`, `#050403` for Sand), raises text and status contrast, and adds a `1pt` border to the floating sidebar.
 
 Workspaces can override the global theme individually. When a space is open, Preferences lets the user pick a theme for all workspaces or for the active space alone, with a "Use default" reset back to the global choice.
@@ -109,11 +109,10 @@ A hovered message lies on one rounded band as wide as the column with `12 pt` pa
 
 ## Sheets
 
-A conversation stands on `colors.ground`, a step under the canvas. A long message from someone else lies on a sheet over it, and a short one stands on the ground, so a report and a two-word answer look like the different things they are. A sheet means "written for you to read", so your own message never has one, however long. For the rest `MessageSheet` decides by the text alone, at any width or zoom: eight lines of about 100 characters, or four under a title, which is a heading or a first line that is bold throughout. A reply of a paragraph or two stays on the ground: in a channel where people and agents talk it is most of what there is, and a sheet under nearly every message marks nothing.
+A conversation stands on `colors.ground`, a step under the canvas. A long message from someone else lies on a sheet over it while it is new. A sheet means one thing, "you have yet to read this": a report you have read stands on the ground like any other message, and your own never has a sheet. In a channel of reports a sheet under every one would mark nothing. What is long `MessageSheet` decides by the text alone, at any width or zoom: eight lines of about 100 characters, or four under a title, which is a heading or a first line that is bold throughout. A shorter new message stays on the ground, and the New line over it says that it is new.
 
-- Read (`sheetRead`): flat, one quiet step over the ground.
-- New (`sheetNew`): brighter, with an edge and a soft shadow. New means after the New line, or arrived while the conversation is open.
-- New and names the reader (`sheetMention`): warm, at any length, so a one-line mention gets a sheet too. Once read it goes back to what its length asks for.
+- New (`sheetNew`): brighter than the ground, with an edge and a soft shadow. New means after the New line, or arrived while the conversation is open.
+- New and names the reader (`sheetMention`): warm, at any length, so a one-line mention gets a sheet too.
 
 What a message lies on is settled when it first shows and stays until the conversation is opened again, so nothing changes color or height under the reader. A sheet is `12 pt` wider than the text column on each side and as wide as the composer, with `m.radiusLarge` corners and `8 pt` between two in a row. It always shows its sender. Threads and compact density have no sheets.
 

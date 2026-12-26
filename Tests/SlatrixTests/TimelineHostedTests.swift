@@ -624,15 +624,14 @@ struct TimelineHostedTests {
         }
     }
 
-    /// How much shows at once is what a channel of them is read for. 0.2.70 took 396 pt for the same report,
-    /// 0.2.72 took 293; the sheet's own margins are the rest.
-    @Test("An agent's report of ten lines takes no more than 305 pt in a window of an ordinary size")
+    /// How much shows at once is what a channel of them is read for. 0.2.70 took 396 pt for the same report.
+    @Test("An agent's report of ten lines takes no more than 295 pt in a window of an ordinary size")
     func reportHeight() async throws {
         let harness = Harness(messages: AgentReports.reviews(in: Self.room.id), width: 1_110, height: 900)
         defer { harness.close() }
         await settle(harness) { harness.cell(showing: "report-3") != nil }
         let report = try #require(harness.cell(showing: "report-3"))
-        #expect(report.frame.height <= 305, "\(report.frame.height)")
+        #expect(report.frame.height <= 295, "\(report.frame.height)")
     }
 
     @Test("Zooming with the pointer on a message keeps its buttons in its row", arguments: [1.25, 0.8])
@@ -1781,6 +1780,9 @@ struct TimelineHostedTests {
         let harness = Harness(messages: Self.messages(0..<20) + [Self.report(20)] + Self.messages(21..<24))
         let reportID = Self.report(20).eventID
         defer { harness.close() }
+        var fixture = harness.fixture(Self.room)
+        (fixture.unreadAnchor, fixture.timeline) = ("Message-18", 1)
+        harness.hosting.rootView = fixture
         await settle(harness) { harness.cell(showing: reportID) != nil }
         /// How far the sheet stops short of the row, over and under it.
         func margins() -> [CGFloat]? {
@@ -1803,8 +1805,16 @@ struct TimelineHostedTests {
 
     @Test("History that comes above a sheet, which then stands further from the message before it, moves no word of it")
     func historyAboveSheet() async throws {
-        let current = [Self.report(0)] + Self.messages(1..<30)
-        let older = Self.messages(0..<30, prefix: "Older")
+        // After a long time offline what came meanwhile stands alone at first, and all of it is new.
+        func dated(_ messages: [ChatMessage], _ date: Date) -> [ChatMessage] {
+            messages.map { message in
+                var message = message
+                message.timestamp = date
+                return message
+            }
+        }
+        let current = dated([Self.report(0)] + Self.messages(1..<30), Date() + 5)
+        let older = dated(Self.messages(0..<30, prefix: "Older"), Date())
         let harness = Harness(messages: current)
         defer { harness.close() }
         harness.timeline.gate.arm()
