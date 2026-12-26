@@ -385,6 +385,11 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
     /** Null while no one shows the conversation, when each batch lays the messages anew. */
     @Volatile private var visit: Visit? = if (ahead) null else Visit(System.currentTimeMillis(), cachedRows)
     @Volatile private var leaving: Job? = null
+    /** Whether the reader is at the conversation, and at its newest messages, where one that comes is read as it comes. */
+    @Volatile private var present = false
+    @Volatile private var watching = false
+    /** They have been at the conversation since the newest sheets came, so they have seen those. */
+    @Volatile private var beenBack = false
     /** Marked unread on this visit, so reading stops; guarded by [readLock]. */
     private var heldUnread = false
     private val unreadFlag by lazy { UnreadFlag.of(room.id()) }
@@ -1379,6 +1384,13 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         leaving = operations.launch { delay(LEAVING_MILLIS); layAgain(null) }
     }
 
+    fun present(now: Boolean) {
+        present = now
+        if (now) beenBack = true
+    }
+
+    fun watching(now: Boolean) { watching = now }
+
     private fun layAgain(next: Visit?) {
         visit = next
         shown?.let { updates.trySend(Update.Batch(it, emptyList())) }
@@ -1824,6 +1836,11 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
             (item as? ConversationMessage)?.takeIf { it.eventId == unread }?.let { unread to it.timestamp }
         }
         val place = visit.unread
+        // Once the reader has been back and left, the next to come is what's new, and the sheets before it go.
+        if (!present && beenBack && items.any { it is ConversationMessage && it.arrives(visit) }) {
+            visit.laid.replaceAll { _, _ -> MessageSurface.Bubble }
+            beenBack = false
+        }
         val from = items.indexOfFirst { place != null && (it as? ConversationMessage)?.eventId == place.first }
         val readers = SeenPolicy.readers(items.mapNotNull { (it as? ConversationMessage)?.run { Triple(id, senderId, readBy) } },
             ownUserId.orEmpty())
@@ -1874,11 +1891,16 @@ class MatrixConversation(scope: CoroutineScope, private val room: Room, private 
         return rows
     }
 
+    private fun ConversationMessage.arrives(visit: Visit) =
+        !own && timestamp > visit.since && eventId != null && eventId !in visit.laid && MessageSurface.of(this, true, ownUserId) != null
+
     private fun lay(row: ConversationMessage, visit: Visit, after: Boolean): MessageSurface? {
         val id = row.eventId ?: return null
         if (id == threadRoot) return MessageSurface.Bubble
         // Turning warm or into a sheet once shown would break its lines anew.
-        return visit.laid[id] ?: MessageSurface.of(row, after || row.timestamp > visit.since, ownUserId)?.also { visit.laid[id] = it }
+        // One that comes in front of the reader is read as it comes.
+        val new = if (row.timestamp > visit.since) !watching else after
+        return visit.laid[id] ?: MessageSurface.of(row, new, ownUserId)?.also { visit.laid[id] = it }
     }
 
     private fun Source.unread(): String? = UnreadLine.first(items.map {

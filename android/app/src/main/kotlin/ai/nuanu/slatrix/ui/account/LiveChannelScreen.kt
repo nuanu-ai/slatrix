@@ -152,6 +152,8 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     onHighlightSeen: (ConversationMessage) -> Unit = {},
     /** Told whether the reader is looking at the newest messages, where one that arrives is seen. */
     onWatching: (Boolean) -> Unit = {},
+    /** Told whether the reader is at the conversation, wherever in it. */
+    onPresent: (Boolean) -> Unit = {},
     /** Told once the conversation is where it opens, at a jump or the New line. */
     onLanded: () -> Unit = {},
     /** The newest message, while it isn't seen: opening a conversation reads it all the same. */
@@ -319,10 +321,13 @@ fun LiveChannelScreen(room: RoomSummary, state: ConversationState, composer: Com
     }
     val showsNewest by rememberUpdatedState(reading && jumped && !state.focused)
     val watch by rememberUpdatedState(onWatching)
+    val attend by rememberUpdatedState(onPresent)
     LaunchedEffect(lifecycle) {
         // Leaving the app stops its frames, so this ends with the lifecycle rather than with a recomposition.
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            try { snapshotFlow { showsNewest && following }.collect { watch(it) } } finally { watch(false) }
+            try {
+                snapshotFlow { opened to (showsNewest && following) }.collect { (there, newest) -> attend(there); watch(newest) }
+            } finally { watch(false); attend(false) }
         }
     }
     LaunchedEffect(if (isThread) newest else newest?.id) {

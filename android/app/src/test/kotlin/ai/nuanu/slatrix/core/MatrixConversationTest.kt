@@ -1974,6 +1974,48 @@ class MatrixConversationTest {
     }
 
     // capability: conversation.sheets
+    @Test fun whatComesInFrontOfTheReaderHasNoSheetAndGetsNoneLater() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "Earlier")))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        conversation.state.first { !it.loading }
+        suspend fun comes(id: String, body: String): List<MessageSurface> {
+            val count = conversation.state.value.rows.messages.size
+            timeline.emit(listOf(TimelineDiff.PushBack(conversationItem(id, "\$$id", body, timestamp = soon()))))
+            return conversation.state.first { it.rows.messages.size > count }.rows.messages.map { it.surface }
+        }
+        conversation.present(true)
+        conversation.watching(true)
+        comes("b", report)
+        assertEquals(List(3) { MessageSurface.Bubble }, comes("c", "@room a look?"))
+        conversation.watching(false)
+        assertEquals("Further up, the reader has yet to see it", List(3) { MessageSurface.Bubble } + MessageSurface.NewSheet, comes("d", report))
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun whatComesOnceTheReaderHasBeenBackAndLeftTakesTheSheetsFromWhatTheyCameBackTo() = runTest {
+        val timeline = ConversationTimeline(listOf(readMarker(), conversationItem("a", "\$a", report)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        assertEquals(listOf(MessageSurface.NewSheet), conversation.state.first { !it.loading }.rows.messages.map { it.surface })
+        suspend fun comes(id: String, body: String, own: Boolean = false): List<MessageSurface> {
+            val count = conversation.state.value.rows.messages.size
+            timeline.emit(listOf(TimelineDiff.PushBack(conversationItem(id, "\$$id", body, sender = if (own) "@me:example.org" else "@mira:example.org", editable = own, timestamp = soon()))))
+            return conversation.state.first { it.rows.messages.size > count }.rows.messages.map { it.surface }
+        }
+        conversation.present(true)
+        conversation.present(false)
+        assertEquals(listOf(MessageSurface.Bubble, MessageSurface.NewSheet), comes("b", report))
+        val away = listOf(MessageSurface.Bubble, MessageSurface.NewSheet, MessageSurface.NewSheet)
+        assertEquals(away, comes("c", report))
+        conversation.present(true)
+        assertEquals("In front of a reader who is further up, nothing already there changes", away + MessageSurface.NewSheet, comes("d", report))
+        conversation.present(false)
+        assertEquals("Your own, from another device, is no news", away + MessageSurface.NewSheet + MessageSurface.Bubble, comes("mine", "Thanks", own = true))
+        assertEquals(List(6) { MessageSurface.Bubble }, comes("e", "Short"))
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
     @Test fun whatAMessageLiesOnHoldsForTheVisitWhateverIsReadEditedOrArrives() = runTest {
         val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", report), readMarker(), conversationItem("b", "\$b", report),
             conversationItem("c", "\$c", "Short")))

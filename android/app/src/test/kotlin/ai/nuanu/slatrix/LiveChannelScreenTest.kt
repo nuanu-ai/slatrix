@@ -703,6 +703,18 @@ class LiveChannelScreenTest {
         compose.runOnIdle { assertEquals("At the end of what is loaded around an old message", false, watching) }
     }
 
+    // capability: conversation.sheets
+    @Test fun theReaderIsAtAConversationOnceItShowsAndNoSooner() {
+        val state = mutableStateOf(ConversationState(emptyList(), loading = true))
+        val told = mutableListOf<Boolean>()
+        compose.setContent {
+            SlatrixTheme { LiveChannelScreen(room, state.value, ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {}, onPresent = { told += it }) }
+        }
+        compose.runOnIdle { assertFalse("Nothing is there to tell yet", true in told) }
+        compose.runOnIdle { state.value = ConversationState(listOf(message("Hello", minutes = 1)), loading = false) }
+        compose.runOnIdle { assertEquals(true, told.lastOrNull()) }
+    }
+
     // capability: message.media-viewer
     @Test fun aPictureOverTheConversationKeepsNewMessagesUnread() {
         val picture = message("office.jpg", minutes = 1).copy(kind = MessageKind.Attachment, attachment = MessageAttachment(
