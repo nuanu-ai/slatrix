@@ -777,14 +777,17 @@ private struct JumpLabel: View {
         var unread = false
         for message in messages where !message.isSystem {
             unread = unread || message.eventID == unreadBoundary
-            // A deleted message has nothing left to read, and one still encrypted may yet turn out long.
-            guard !message.isRedacted, message.kind != "m.room.encrypted", message.showsMessageBody else {
+            // A sheet is for what someone wrote to the reader, so their own never has one. A deleted message has nothing
+            // left to read, and one still encrypted may yet turn out long.
+            guard message.senderID != me, !message.isRedacted, message.kind != "m.room.encrypted",
+                message.showsMessageBody
+            else {
                 laid[message.eventID] = nil
                 settled.remove(message.eventID)
                 continue
             }
             guard !settled.contains(message.eventID) else { continue }
-            let isNew = message.senderID != me && (unread || message.timestamp > openedAt)
+            let isNew = unread || message.timestamp > openedAt
             // HTML was rendered as it arrived; plain text is worth it only where it may name the reader.
             let plain =
                 message.formattedBody == nil

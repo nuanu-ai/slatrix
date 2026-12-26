@@ -152,6 +152,8 @@ final class FakeHomeserver: @unchecked Sendable {
                         + "Content-Type: application/json\r\nContent-Length: \(json.count)\r\n\r\n"
                     connection.send(content: Data(head.utf8) + json, completion: .idempotent)
                 }
+                // Counted as it arrives: its late answer says nothing about when it was sent.
+                if target.contains("/sync") { syncCount += 1 }
                 if syncs, target.contains("/sync") {
                     queue.asyncAfter(deadline: .now() + .milliseconds(50), execute: answer)
                 } else if holdsDeletions, method == "PUT", target.contains("/redact/") {
@@ -270,7 +272,6 @@ final class FakeHomeserver: @unchecked Sendable {
             return (200, ["failures": [:]])
         }
         if path.hasSuffix("/sync") {
-            syncCount += 1
             if rejectsToken { return (401, ["errcode": "M_UNKNOWN_TOKEN", "error": "Revoked"]) }
             if syncs {
                 let changed = ["e2ee": ["device_lists": ["changed": Array(deviceKeys.keys)]]]
