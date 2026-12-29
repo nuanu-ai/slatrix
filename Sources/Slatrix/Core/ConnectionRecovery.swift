@@ -215,7 +215,7 @@ final class ConnectionRecovery {
                 self.networkRoute = route
                 if !available || reconnect { self.stopObservingResponses() }
                 if reconnect && !self.sleeping { self.restartRequested = true }
-                if reconnect { self.waitedLong = false }
+                if reconnect { self.forgetLongWait() }
                 self.publish()
                 if reconnect && !self.sleeping {
                     self.failures = 0
@@ -490,6 +490,8 @@ final class ConnectionRecovery {
         failures = 0
         stalledAttempts = 0
         forgetLongWait()
+        // Said before joining a restart already under way, which may take a while to end.
+        publish()
         try await retry(restart: true)
     }
 

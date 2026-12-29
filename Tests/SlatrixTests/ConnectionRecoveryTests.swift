@@ -798,6 +798,41 @@ struct ConnectionRecoveryTests {
         network.continuation.finish()
     }
 
+    @Test("Try now says so at once, even while a restart is under way")
+    func tryNowSaysSoDuringARestart() async throws {
+        let wait = Gate()
+        wait.arm()
+        defer { wait.release() }
+        let recovery = ConnectionRecovery(
+            networkChanges: { AsyncStream { $0.yield(wifiRoute) } }, wakeNotifications: NotificationCenter(),
+            waitToCallItLong: {
+                await wait.wait()
+                try Task.checkCancellation()
+            })
+        let service = FakeSyncService()
+        service.confirmsSync = false
+        try await recovery.attach(service) { _ in }
+        try await recovery.retry()
+        try #require(await eventually { wait.isWaiting })
+
+        // A restart the SDK is slow to stop for, with the full wait running out meanwhile.
+        service.stopGate.arm()
+        defer { service.stopGate.release() }
+        let restart = Task { try await recovery.retry(restart: true) }
+        try #require(await eventually { recovery.feedback.isRetrying })
+        wait.release()
+        try #require(await eventually { recovery.feedback.errorMessage == ConnectionHealth.stalled.label })
+
+        wait.arm()
+        let tryNow = Task { try await recovery.retryNow() }
+        #expect(
+            await eventually { wait.isWaiting && recovery.feedback.errorMessage == ConnectionHealth.connecting.label })
+        service.stopGate.release()
+        try await restart.value
+        try await tryNow.value
+        await recovery.stop()
+    }
+
     @Test("A sync that keeps failing and starting again still says when that has taken long")
     func failingSyncSaysSo() async throws {
         var waits = 0

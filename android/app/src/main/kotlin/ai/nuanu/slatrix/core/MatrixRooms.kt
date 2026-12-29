@@ -196,6 +196,9 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
     private var syncRunning = false
     private var syncResponded = false
     private var stalled = false
+    /** The wait under way before the notice says it can’t connect; 0 while there is none. */
+    private val longWaitNumber = MutableStateFlow(1L)
+    private var longWaits = 1L
     private var hasConnected = false
     private var networkAvailable: Boolean? = null
     private val sendQueues = RoomSendQueues(client, connection, foreground, sendQuietMillis, refused, saveRefused)
@@ -251,7 +254,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
 
     /** Starts sync over at once, as Try now does, and has the notice say it is reconnecting again. */
     fun retry() {
-        events.trySend(Event.LongWait(over = false))
+        events.trySend(Event.TryNow)
         retries.trySend(Unit)
         spaceRequests.trySend(SpaceRequest.Rebuild)
     }
@@ -376,22 +379,32 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
             }
             is Event.Network -> if (event.generation == syncGeneration.get()) {
                 networkAvailable = event.available
-                if (!event.available || event.routeChanged) { syncResponded = false; stalled = false }
+                if (!event.available || event.routeChanged) { syncResponded = false; forgetLongWait() }
                 updateConnection()
             }
             is Event.Visibility -> if (event.generation == syncGeneration.get()) {
-                if (!event.visible) { syncResponded = false; stalled = false }
+                if (!event.visible) syncResponded = false
                 updateConnection()
             }
             is Event.Unanswered -> if (event.generation == syncGeneration.get()) {
                 syncResponded = false
                 updateConnection()
             }
-            is Event.LongWait -> {
-                stalled = event.over
+            Event.TryNow -> {
+                forgetLongWait()
+                updateConnection()
+            }
+            // A wait that ran out behind whatever started it over no longer counts.
+            is Event.WaitedLong -> if (event.wait == longWaitNumber.value) {
+                stalled = true
                 updateConnection()
             }
         }
+    }
+
+    private fun forgetLongWait() {
+        stalled = false
+        longWaitNumber.value = 0L
     }
 
     private fun updateConnection() {
@@ -401,9 +414,16 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         if (mutableConnection.value != next) connectionLog.info(
             "event=connection state=$next network=$networkAvailable foreground=${foreground.value} running=$syncRunning responded=$syncResponded")
         mutableConnection.value = next
+        // Can’t connect is about how long the server has been silent, whatever was tried in between: only an answer,
+        // a lost or new network, the background or Try now starts that wait over.
+        when (next) {
+            ConnectionState.Connecting, ConnectionState.Reconnecting ->
+                if (longWaitNumber.value == 0L) longWaitNumber.value = ++longWaits
+            ConnectionState.Stalled -> Unit
+            else -> forgetLongWait()
+        }
         if (next == ConnectionState.Connected) {
             hasConnected = true
-            stalled = false
             // A network error pauses send queues; resume only after the server answers again.
             if (!wasConnected) sendQueues.connected()
         }
@@ -616,15 +636,10 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         }
     }
 
-    // Can’t connect is about how long the server has been silent, whatever was tried in between: only an answer,
-    // a lost or new network, the background or Try now starts that wait over.
-    private suspend fun followLongWait() {
-        mutableConnection.map { it == ConnectionState.Connecting || it == ConnectionState.Reconnecting }
-            .distinctUntilChanged().collectLatest { waiting ->
-                if (!waiting) return@collectLatest
-                longWait()
-                events.trySend(Event.LongWait(over = true))
-            }
+    private suspend fun followLongWait() = longWaitNumber.collectLatest { wait ->
+        if (wait == 0L) return@collectLatest
+        longWait()
+        events.trySend(Event.WaitedLong(wait))
     }
 
     private suspend fun sync() {
@@ -727,7 +742,11 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                                 startIfReady()
                             }
                         }
-                        combine(mutableConnection, attemptEpoch, heard) { state, _, _ -> state }.collectLatest { state ->
+                        // Connecting, reconnecting and saying it can't are one wait here, so the notice changing doesn't start it over.
+                        val settled = mutableConnection.map { state ->
+                            state.takeIf { it == ConnectionState.Connected || it == ConnectionState.Offline || it == ConnectionState.Paused }
+                        }.distinctUntilChanged()
+                        combine(settled, attemptEpoch, heard) { state, _, _ -> state }.collectLatest { state ->
                             when (state) {
                                 ConnectionState.Offline, ConnectionState.Paused -> stalls = 0
                                 ConnectionState.Connected -> {
@@ -838,7 +857,8 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         data class Visibility(val visible: Boolean, val generation: Long) : Event
         /** The server has yet to answer this connection; [stalled] once a full wait has passed without it. */
         data class Unanswered(val generation: Long) : Event
-        data class LongWait(val over: Boolean) : Event
+        data object TryNow : Event
+        data class WaitedLong(val wait: Long) : Event
         data class Presence(val dots: Map<String, ai.nuanu.slatrix.core.Presence>) : Event
         data class Typing(val id: String, val typing: Boolean, val room: Followed) : Event
     }
