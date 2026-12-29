@@ -33,7 +33,7 @@ enum AgentCommand: Equatable {
 
         NAME is an id from identities. CHANNEL is a name or an id from rooms. Put names and ids in single quotes, or the
         shell takes the $ of a message’s id for its own.
-        rooms lists direct messages too, with kind dm and, unless it is a group, the other person’s id in user.
+        rooms lists direct messages too, with kind dm and the other person’s id in user when there is just one.
         read prints the last 20 messages, oldest first, or with --after the ones that came after that message.
         wait prints new messages from others as soon as there are any, or [] after the timeout, 300 seconds by default.
         --timeout 0 only looks. Name one CHANNEL or several, or none to listen to all of yours: one answer has what is
@@ -61,8 +61,8 @@ enum AgentCommand: Equatable {
         Taking access away: choose Off next to the channel, or turn off Agent access above the list to close them all.
         The agent stays a member of the channel. Any change of access works at once, with the same prompt.
         Another Mac: an agent created in Slatrix signs in there by itself if both Macs share an iCloud Keychain. It starts
-        with the channels open to it then, and after that each Mac keeps its own. Copy Setup Prompt there too.
-        An agent can’t start a direct message, and nobody can be added to one. Everyone in a channel sees the agent
+        with what is open to it then, and after that each Mac keeps its own. Copy Setup Prompt there too.
+        An agent can’t start a direct message, and Slatrix adds no agent to one. Everyone in a channel sees the agent
         among its members, but not what it has read. With a person’s own account the agent writes as that person.
         The commands work only while Slatrix is running.
         """

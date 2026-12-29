@@ -119,7 +119,13 @@ struct AgentAccessView: View {
                     Image(systemName: room.isDirect ? "person" : room.channelSymbol)
                         .foregroundStyle(colors.textSecondary).frame(width: m.sp16)
                     VStack(alignment: .leading, spacing: m.sp2) {
-                        Text(room.name).lineLimit(1)
+                        HStack(spacing: m.sp8) {
+                            Text(room.name).lineLimit(1)
+                            // Anyone can send one under any name, and choosing a permission accepts it.
+                            if room.membership == "invite" {
+                                Text("Invitation").font(m.font(.caption)).foregroundStyle(colors.textSecondary)
+                            }
+                        }
                         if duplicate {
                             Text(room.id).font(m.font(.caption)).foregroundStyle(colors.textSecondary)
                                 .lineLimit(1).truncationMode(.middle).textSelection(.enabled)

@@ -34,7 +34,7 @@ struct AgentAccessHostedTests {
     }
 
     // capability: agents.direct
-    @Test("A direct message is listed with a permission of its own, under the person's name")
+    @Test("A direct message is listed under the person's name, with no # before it")
     func directMessage() async throws {
         _ = NSApplication.shared
         VoiceOver.listen()

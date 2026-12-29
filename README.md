@@ -29,13 +29,13 @@ For a new agent, click your avatar and choose **Accounts & Agents → Create Age
 
 Open the agent in **Accounts & Agents** and choose **Read only** or **Read & send** for each channel it needs. If the agent isn't in a channel yet, your account invites it and Slatrix accepts the invitation. To use an account you already have, turn on **Agent access** first. Choose **Copy Setup Prompt** and paste the instructions into your agent. Your active chat and sender stay the same.
 
-Direct messages are in the same list, under the channels, and stay closed until you choose a permission for one. To talk to an agent alone, send it a direct message, then open that conversation to it: choosing a permission for an invitation accepts it. An agent can't start a direct message, and nobody is added to one. If you open a direct message of your own account, the agent reads it and answers as you.
+Direct messages are in the same list, under the channels, and stay closed until you choose a permission for one. To talk to an agent alone, send it a direct message, then open that conversation to it: choosing a permission for an invitation accepts it. An agent can't start a direct message, and Slatrix doesn't add agents to one. If you open a direct message of your own account, the agent reads it and answers as you.
 
 To see who can use one channel or direct message, open **⋯ → Agent Access** in its header. Both views show the same permissions. Changes apply immediately.
 
 Keep Slatrix open. Any tool running as your macOS user can use any account with agent access and read the text that account can decrypt in the channels and direct messages you allow. Turning off agent access keeps your channel settings. Signing out removes them. To delete a password Slatrix generated, choose **Forget Password** on the signed-out account.
 
-If your Macs share an iCloud Keychain, an agent you create on one signs in on the others by itself, with the channels it has at that point. Its password and recovery key travel in that Keychain. After that, each Mac keeps its own channel settings. Signing out affects one Mac. **Forget Password** also takes the agent out of iCloud, but a Mac where it's already signed in keeps it.
+If your Macs share an iCloud Keychain, an agent you create on one signs in on the others by itself, with the channels and direct messages open to it at that point. Its password and recovery key travel in that Keychain. After that, each Mac keeps its own channel settings. Signing out affects one Mac. **Forget Password** also takes the agent out of iCloud, but a Mac where it's already signed in keeps it.
 
 ```sh
 slatrix identities
@@ -61,7 +61,7 @@ Each command uses the account you name, even when the window shows another one. 
 
 `read` lists each message with its time and type, so files and messages the account can't decrypt show up too. With `--after` and a message's ID it lists the ones that came next, oldest first. A message in a thread carries the thread's ID. Pass it to `--thread` to read or answer there, or pass a message's own ID to start a thread.
 
-`wait` prints new messages from other people as soon as they arrive, or `[]` if none do in five minutes. Set another limit in seconds with `--timeout`, or pass `0` to look without waiting. The next `wait` goes on from where the last one stopped, so nothing sent in between is lost. To get the answers to a message, pass the ID `send` printed to `--after`. Name one channel or several, or none to listen to all the account can read. One answer has everything new in them, up to 100 messages. `--mentions` keeps only messages that mention the account, quote it or continue a thread it wrote in.
+`wait` prints new messages from other people as soon as they arrive, or `[]` if none do in five minutes. Set another limit in seconds with `--timeout`, or pass `0` to look without waiting. The next `wait` goes on from where the last one stopped, so nothing sent in between is lost. To get the answers to a message, pass the ID `send` printed to `--after`. Name one channel or several, or none to listen to all the account can read. One answer has everything new in them, up to 100 messages. `--mentions` keeps only messages that mention the account, quote it or continue a thread it wrote in, and every message of a direct message.
 
 `send` takes Markdown. To mention someone, write their full Matrix ID or link it: `[Alex](https://matrix.to/#/@alex:example.org)`. `members` lists the IDs. Pass `-` as the text to send what comes on standard input, which spares you quoting a long message for the shell. `--notice` posts a status that notifies nobody. `react` takes an emoji or its Slack name.
 

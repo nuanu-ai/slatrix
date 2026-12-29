@@ -517,8 +517,10 @@ import Observation
             let access = access(for: service)
             let allowed = service.rooms.filter { access.permission(for: $0) != .off }
             // What may be an ID is never a name, so a channel can't take the messages meant for one closed to the agent.
+            // Nor is a person a channel, whatever they call themselves.
             let matches = allowed.filter {
-                target.hasPrefix("!") ? $0.id == target : target == $0.name || target == "#" + $0.name
+                target.hasPrefix("!")
+                    ? $0.id == target : target == $0.name || !$0.isDirect && target == "#" + $0.name
             }
             if matches.count > 1 {
                 throw MatrixServiceError.request("Several channels have that name. Use an id from rooms.")
@@ -658,8 +660,8 @@ import Observation
                 options: .userInitiatedAllowingIdleSystemSleep, reason: "An agent waits for messages")
             defer { ProcessInfo.processInfo.endActivity(activity) }
             let news = try await AgentRoom.wait(
-                in: rooms, direct: Set(channels.filter(\.isDirect).map(\.id)), root: root, after: after,
-                mentionsOnly: mentionsOnly, user: user, until: deadline,
+                in: rooms, isDirect: { id in service.rooms.first { $0.id == id }?.isDirect == true }, root: root,
+                after: after, mentionsOnly: mentionsOnly, user: user, until: deadline,
                 place: { try self.places(in: store)[key($0)] }, move: { try self.move(key($0), to: $1, in: store) })
             let messages = try news.flatMap { part in
                 guard service.notificationSessionID == session,
@@ -699,7 +701,7 @@ extension Accounts {
     /// What this account isn't in and can enter: the direct messages it is invited to, and the open account's channels
     /// it can join or be invited to. Nobody is added to a direct message.
     func conversationsToAdd(for service: MatrixService) -> [ChatRoom] {
-        let invited = service.rooms.filter { $0.membership == "invite" && $0.isDirect }
+        let invited = service.rooms.filter { $0.membership == "invite" && $0.isDirect && !$0.isSpace }
         guard service !== current else { return invited }
         let known = Dictionary(service.rooms.map { ($0.id, $0.membership) }) { first, _ in first }
         return invited
@@ -744,6 +746,9 @@ extension Accounts {
             guard let user = service.user?.id,
                 let target = conversationsToAdd(for: service).first(where: { $0.id == roomID })
             else { throw changed }
+            // What the account had here before it left is gone before it is back, not once the new choice is saved.
+            var value = access(for: service)
+            if value.permissions.removeValue(forKey: roomID) != nil { try save(value, for: service) }
             if target.isDirect {
                 _ = try await service.acceptInvitation(roomID)
             } else {

@@ -582,6 +582,8 @@ struct AccountTests {
                 ["id": room.id(), "name": "Anna", "access": "write", "kind": "dm", "user": "@anna:example.org"]
             ])
         _ = try await accounts.execute(send)
+        // A person named like a channel never gets what was meant for the channel.
+        await #expect(throws: (any Error).self) { try await accounts.execute(["send", "--as", "bot", "#Anna", "x"]) }
         #expect(room.raw.all.count == 1)
     }
 
@@ -600,6 +602,14 @@ struct AccountTests {
         channel.say("to all")
         direct.say("to you")
         #expect(try await hear(accounts, ["--mentions"], timeout: "0").map(\.body) == ["to you"])
+
+        // A conversation just joined is marked direct a moment later, which can be after the wait began.
+        let opened = channel.timelines.all.count
+        let waiting = Task { try await hear(accounts, ["--mentions"], timeout: "20") }
+        try #require(await eventually { channel.timelines.all.count > opened })
+        bot.rooms[1].isDirect = true
+        channel.say("now for you")
+        #expect(try await waiting.value.map(\.body) == ["now for you"])
     }
 
     // capability: agents.direct
@@ -609,14 +619,21 @@ struct AccountTests {
         let accounts = agents(in: root)
         let room = FakeOpenRoom("!owner-bot:example.org", cached: [])
         room.joined = false
-        let owner = try accounts.signIn("@owner:example.org", client: FakeClient(), in: root)
+        // The owner may invite, and an invitation would let the other agent in.
+        let outsider = FakeClient()
+        let owners = InvitingRoom(room.id(), letsIn: outsider)
+        let owner = try accounts.signIn("@owner:example.org", client: FakeClient(rooms: [owners]), in: root)
         accounts.select(owner)
-        owner.rooms = [ChatRoom(id: room.id(), name: "Bot", isDirect: true)]
+        owner.rooms = [ChatRoom(id: room.id(), name: "Bot", isDirect: true, canInvite: true)]
         let bot = try accounts.signIn(
             "@bot:example.org", client: FakeClient(rooms: [room]), in: root, access: AgentAccess(enabled: true))
         let other = try accounts.signIn(
-            "@other:example.org", client: FakeClient(), in: root, access: AgentAccess(enabled: true))
-        bot.rooms = [ChatRoom(id: room.id(), name: "Owner", isDirect: true, membership: "invite")]
+            "@other:example.org", client: outsider, in: root, access: AgentAccess(enabled: true))
+        bot.rooms = [
+            ChatRoom(id: room.id(), name: "Owner", isDirect: true, membership: "invite"),
+            // Whoever invites sets the mark, and a workspace is no conversation.
+            ChatRoom(id: "!space:example.org", name: "Owner", isDirect: true, membership: "invite", isSpace: true),
+        ]
         #expect(accounts.conversationsToAdd(for: bot).map(\.id) == [room.id()])
         #expect(accounts.channelAgents(in: room.id()).map(\.user.id) == ["@bot:example.org"])
         try await accounts.setPermission(.write, for: bot, in: room.id())
@@ -625,7 +642,31 @@ struct AccountTests {
         await #expect(throws: (any Error).self) {
             try await accounts.setPermission(.read, for: other, in: room.id())
         }
+        #expect(owners.invited.isEmpty && outsider.joined.isEmpty)
         #expect(accounts.access(for: other).permissions.isEmpty)
+    }
+
+    // capability: agents.access
+    @Test("An agent that comes back to a conversation has nothing of its old access until the new choice is saved")
+    func comingBack() async throws {
+        let root = try TemporaryDirectory()
+        let accounts = agents(in: root)
+        let client = FakeClient()
+        let channel = InvitingRoom("!project:example.org", letsIn: client)
+        let owner = try accounts.signIn("@owner:example.org", client: FakeClient(rooms: [channel]), in: root)
+        owner.rooms = [ChatRoom(id: channel.id(), name: "project", isPrivate: true, canInvite: true)]
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: client, in: root,
+            access: AgentAccess(enabled: true, permissions: [channel.id(): .write]))
+        client.joinGate.arm()
+        let adding = Task { try await accounts.setPermission(.read, for: bot, in: channel.id()) }
+        try #require(await eventually { client.joinGate.isWaiting })
+        // The room list can show it joined before the join itself answers.
+        bot.rooms = [ChatRoom(id: channel.id(), name: "project")]
+        #expect(accounts.access(for: bot).permission(for: bot.rooms[0]) == .off)
+        client.joinGate.release()
+        try await adding.value
+        #expect(accounts.access(for: bot).permission(for: bot.rooms[0]) == .read)
     }
 
     private func agents(in root: TemporaryDirectory) -> Accounts {

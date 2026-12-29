@@ -115,11 +115,13 @@ enum AgentRoom {
 
     /// The first messages from others to come to any of the channels, and the event to go on from once they are
     /// delivered; nil when the time runs out. `place` says where each channel was heard up to, unless `after` says so
-    /// for the only one. `move` changes that when what came is for no one here. In a `direct` message every message is
-    /// addressed to the account, as Slack notifies of each.
+    /// for the only one. `move` changes that when what came is for no one here. In a direct message every message is
+    /// addressed to the account, as Slack notifies of each; `isDirect` is asked about each one, since a conversation
+    /// just joined is marked a moment later.
     static func wait(
-        in rooms: [Room], direct: Set<String> = [], root: String?, after: String?, mentionsOnly: Bool, user: String,
-        until deadline: ContinuousClock.Instant, place: @MainActor @Sendable (String) throws -> String?,
+        in rooms: [Room], isDirect: @MainActor @Sendable (String) -> Bool = { _ in false }, root: String?,
+        after: String?, mentionsOnly: Bool, user: String, until deadline: ContinuousClock.Instant,
+        place: @MainActor @Sendable (String) throws -> String?,
         move: @MainActor @Sendable (String, String) throws -> Void
     ) async throws -> [(roomID: String, messages: [AgentMessage], place: String)] {
         func newest(in room: Room) async throws -> String? {
@@ -176,7 +178,7 @@ enum AgentRoom {
                     var isNews = root == nil || message.threadRootID == root
                     // The timeline doesn't tell the thread of a message it can't read, but the event itself does.
                     if !isNews, message.isLocked { isNews = (try? await threadRoot(event.id, in: room)) == root }
-                    if isNews, mentionsOnly, !direct.contains(room.id()) {
+                    if isNews, mentionsOnly, await !isDirect(room.id()) {
                         isNews = await isAddressed(event, to: user, in: room)
                     }
                     if isNews { news.append(AgentMessage(message)) }
