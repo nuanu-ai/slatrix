@@ -824,6 +824,7 @@ private fun ChatHeader(room: RoomSummary, thread: Boolean, typing: List<String>,
     Row(Modifier.fillMaxWidth().glassBar(glass).statusBarsPadding().heightIn(min = UiMetrics.HeaderRow)
         .padding(horizontal = UiMetrics.GapTiny), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
+        val status = connectionStatus()
         val subtitle = when {
             typing.isNotEmpty() -> typingLabel(typing)
             thread -> if (room.direct) room.name else "#${room.name}"
@@ -835,7 +836,9 @@ private fun ChatHeader(room: RoomSummary, thread: Boolean, typing: List<String>,
             Column(Modifier.padding(start = UiMetrics.GapMedium)) {
                 Text(if (thread) "Thread" else room.name, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                subtitle?.let {
+                // The connection comes first: while it is down, who is typing and how many are here is old news.
+                if (status != null) ConnectionStatus(status, MaterialTheme.typography.bodyMedium)
+                else subtitle?.let {
                     if (typing.isNotEmpty()) {
                         ShimmerText(
                             text = it,
