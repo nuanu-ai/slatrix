@@ -1098,7 +1098,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     /// Your own dot goes hollow: the connection dropped or is reconnecting, as opposed to first connecting.
     var connectionLost: Bool {
         sessionExpired || [.offline, .stopped, .failed].contains(connectionState)
-            || (connectionState == .connecting && connectionErrorMessage == ConnectionHealth.reconnecting.label)
+            || connectionState == .connecting
+                && (connectionErrorMessage == ConnectionHealth.reconnecting.label || offersToTryNow)
     }
     /// Your own presence dot on the sidebar avatar: green only when live (or in preview), hollow once lost or stuck
     /// connecting, and absent during the brief initial handshake so it never claims Connected before sync is live.
@@ -1134,6 +1135,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
     }
     private(set) var isRetryingConnection = false
     private(set) var canRetryConnection = false
+    /// Connecting has gone a full wait without an answer, so the notice says so and offers to try now.
+    var offersToTryNow: Bool { connectionErrorMessage == ConnectionHealth.stalled.label }
     private(set) var sessionExpired = false
     private(set) var sessionExpiredIsSoftLogout = false
     /// Increments each time sync transitions back to `.running`, so views can retry failed reads and gates.
@@ -2338,7 +2341,7 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         _ = try requireClient()
         let generation = sessionGeneration
         do {
-            try await connectionRecovery.retry(restart: true)
+            try await connectionRecovery.retryNow()
             guard sessionGeneration == generation else { throw CancellationError() }
         } catch {
             guard sessionGeneration == generation else { throw CancellationError() }

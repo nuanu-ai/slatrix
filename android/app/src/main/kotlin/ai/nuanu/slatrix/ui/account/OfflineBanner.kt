@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.LineBreak
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
@@ -93,10 +94,13 @@ fun OfflineBanner() {
                         connection == ConnectionState.Offline -> SlackIcons.Offline
                         else -> SlackIcons.Reconnect
                     }, null, Modifier.size(UiMetrics.SmallIcon))
-                    Text(if (signInAgain != null) "Your session expired." else connection.label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge)
-                    (signInAgain ?: onRetry)?.let { act ->
+                    // On a narrow phone the longest notice takes two lines, and breaks between its sentences.
+                    Text(if (signInAgain != null) "Your session expired." else connection.label, Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.labelLarge.copy(lineBreak = LineBreak.Heading))
+                    // While it connects there is nothing to press; once that has taken long, trying now is.
+                    (signInAgain ?: onRetry.takeIf { connection == ConnectionState.Stalled })?.let { act ->
                         TextButton(onClick = act, colors = ButtonDefaults.textButtonColors(contentColor = colors.onTooltip)) {
-                            Text(if (signInAgain != null) "Sign in again" else "Retry")
+                            Text(if (signInAgain != null) "Sign in again" else "Try now")
                         }
                     }
                 }

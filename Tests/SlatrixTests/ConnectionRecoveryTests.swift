@@ -713,6 +713,82 @@ struct ConnectionRecoveryTests {
         await recovery.stop()
         network.continuation.finish()
     }
+
+    @Test("A sync the server stops answering reconnects by itself, and one that keeps answering is left alone")
+    func silentSyncReconnects() async throws {
+        var waits = 0
+        var calledOff: [Bool] = []
+        let gates = [Gate(), Gate(), Gate()]
+        for gate in gates { gate.arm() }
+        defer { for gate in gates { gate.release() } }
+        let recovery = ConnectionRecovery(
+            networkChanges: { AsyncStream { $0.yield(wifiRoute) } }, wakeNotifications: NotificationCenter(),
+            waitForSilentSync: {
+                waits += 1
+                await gates[min(waits, gates.count) - 1].wait()
+                calledOff.append(Task.isCancelled)
+                try Task.checkCancellation()
+            })
+        let service = FakeSyncService(state: .running)
+        try await recovery.attach(service) { _ in }
+        try #require(await eventually { recovery.feedback.state == .running && gates[0].isWaiting })
+
+        // Another answer starts the wait over and calls the earlier one off, so its running out changes nothing.
+        service.roomSync.emit(.running)
+        try #require(await eventually { gates[1].isWaiting })
+        gates[0].release()
+        try #require(await eventually { calledOff == [true] })
+        #expect(service.stopCount == 0 && recovery.feedback.state == .running)
+
+        service.confirmsSync = false
+        gates[1].release()
+        #expect(
+            await eventually {
+                service.stopCount == 1 && service.startCount == 1 && recovery.feedback.state == .connecting
+            })
+        #expect(recovery.feedback.errorMessage == ConnectionHealth.reconnecting.label)
+        service.roomSync.emit(.recovering)
+        #expect(await eventually { recovery.feedback.state == .running })
+        await recovery.stop()
+    }
+
+    // capability: app.offline-banner
+    @Test("After a full wait without an answer the notice says so, until someone tries now or the server answers")
+    func longWaitSaysSo() async throws {
+        let first = Gate()
+        let later = Gate()
+        first.arm()
+        later.arm()
+        defer {
+            first.release()
+            later.release()
+        }
+        let recovery = ConnectionRecovery(
+            networkChanges: { AsyncStream { $0.yield(wifiRoute) } }, wakeNotifications: NotificationCenter(),
+            waitForStalledSync: { attempt in
+                await (attempt == 0 ? first : later).wait()
+                try Task.checkCancellation()
+            })
+        let service = FakeSyncService()
+        service.confirmsSync = false
+        try await recovery.attach(service) { _ in }
+        try await recovery.retry()
+        try #require(await eventually { first.isWaiting })
+        #expect(recovery.feedback.errorMessage == ConnectionHealth.connecting.label)
+
+        first.release()
+        try #require(await eventually { recovery.feedback.errorMessage == ConnectionHealth.stalled.label })
+
+        first.arm()
+        try await recovery.retryNow()
+        #expect(await eventually { recovery.feedback.errorMessage == ConnectionHealth.connecting.label })
+
+        first.release()
+        try #require(await eventually { recovery.feedback.errorMessage == ConnectionHealth.stalled.label })
+        service.roomSync.emit(.settingUp)
+        #expect(await eventually { recovery.feedback.state == .running && recovery.feedback.errorMessage == nil })
+        await recovery.stop()
+    }
 }
 
 @MainActor

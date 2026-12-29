@@ -995,6 +995,69 @@ class MatrixRoomsTest {
         }
     }
 
+    @Test fun aSyncTheServerStopsAnsweringReconnectsByItselfAndOneThatKeepsAnsweringIsLeftAlone() = runTest {
+        val client = RoomsClient(emptyList())
+        val sync = RoomsSync()
+        client.services.trySend(sync)
+        // The test's clock: a wait lasts 90 on it, from the moment it starts.
+        val now = MutableStateFlow(0)
+        val waitingUntil = MutableStateFlow(0)
+        val rooms = MatrixRooms(backgroundScope, client, silentSyncWait = {
+            val end = now.value + 90
+            waitingUntil.value = end
+            now.first { it >= end }
+        })
+        try {
+            rooms.connection.first { it == ConnectionState.Connected }
+            waitingUntil.first { it == 90 }
+            // An answer starts the wait over, so the end of the first one passes it by.
+            now.value = 60
+            sync.emitRoomState(RoomListServiceState.RUNNING)
+            waitingUntil.first { it == 150 }
+
+            sync.confirmsSync = false
+            now.value = 150
+            rooms.connection.first { it == ConnectionState.Reconnecting }
+            sync.stopped.await()
+            sync.running.first { it }
+            sync.emitRoomState(RoomListServiceState.RECOVERING)
+            rooms.connection.first { it == ConnectionState.Connected }
+        } finally {
+            rooms.close()
+        }
+    }
+
+    // capability: app.offline-banner
+    @Test fun afterAFullWaitWithoutAnAnswerTheNoticeSaysSoUntilSomeoneTriesNowOrTheServerAnswers() = runTest {
+        val client = RoomsClient(emptyList())
+        val sync = RoomsSync()
+        val again = RoomsSync().apply { confirmsSync = false }
+        val startAgain = CompletableDeferred<Unit>()
+        again.beforeStart = { startAgain.await() }
+        client.services.trySend(sync)
+        client.services.trySend(again)
+        val rooms = MatrixRooms(backgroundScope, client, stalledSyncTimeoutMillis = 50L)
+        suspend fun connectionBecomes(state: ConnectionState) =
+            withContext(Dispatchers.Default) { withTimeout(5_000) { rooms.connection.first { it == state } } }
+        try {
+            rooms.connection.first { it == ConnectionState.Connected }
+            sync.confirmsSync = false
+            sync.end(SyncServiceState.OFFLINE)
+            connectionBecomes(ConnectionState.Stalled)
+
+            // Trying now starts over: it is reconnecting again, and says otherwise only after another full wait.
+            rooms.retry()
+            rooms.connection.first { it == ConnectionState.Reconnecting }
+            startAgain.complete(Unit)
+            connectionBecomes(ConnectionState.Stalled)
+
+            again.confirmsSync = true
+            connectionBecomes(ConnectionState.Connected)
+        } finally {
+            rooms.close()
+        }
+    }
+
     // capability: app.offline-banner
     @Test fun aNetworkThatComesBackEndsOfflineAtOnce() = runTest {
         val client = RoomsClient(emptyList())
