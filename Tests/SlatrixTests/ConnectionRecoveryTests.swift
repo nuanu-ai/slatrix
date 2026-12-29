@@ -755,14 +755,19 @@ struct ConnectionRecoveryTests {
     // capability: app.offline-banner
     @Test("After a full wait without an answer the notice says so, until Try now, a new network or an answer")
     func longWaitSaysSo() async throws {
-        let wait = Gate()
-        wait.arm()
-        defer { wait.release() }
+        // Each wait has a gate of its own, and ends when the test opens it.
+        var waits = 0
+        var ended = 0
+        let gates = (0..<5).map { _ in Gate() }
+        for gate in gates { gate.arm() }
+        defer { for gate in gates { gate.release() } }
         let network = AsyncStream<NetworkRoute>.makeStream()
         let recovery = ConnectionRecovery(
             networkChanges: { network.stream }, wakeNotifications: NotificationCenter(),
             waitToCallItLong: {
-                await wait.wait()
+                waits += 1
+                await gates[min(waits, gates.count) - 1].wait()
+                ended += 1
                 try Task.checkCancellation()
             })
         let service = FakeSyncService()
@@ -771,31 +776,85 @@ struct ConnectionRecoveryTests {
         try await recovery.attach(service) { _ in }
         try await recovery.retry()
         let saysSo = { recovery.feedback.errorMessage == ConnectionHealth.stalled.label }
-        let waitsAgain = { wait.isWaiting && recovery.feedback.errorMessage == ConnectionHealth.connecting.label }
-        try #require(await eventually(waitsAgain))
-        wait.release()
-        try #require(await eventually(saysSo))
+        func isWaiting(on gate: Int) -> Bool {
+            gates[gate].isWaiting && recovery.feedback.errorMessage == ConnectionHealth.connecting.label
+        }
+        try #require(await eventually { isWaiting(on: 0) })
 
-        wait.arm()
-        try await recovery.retryNow()
-        try #require(await eventually(waitsAgain))
-        wait.release()
-        try #require(await eventually(saysSo))
-
-        wait.arm()
+        // A new network starts the wait over, so the end of the first one passes it by.
         network.continuation.yield(.online(interface: 7, gateways: []))
-        try #require(await eventually(waitsAgain))
-        wait.release()
+        try #require(await eventually { isWaiting(on: 1) })
+        gates[0].release()
+        try #require(await eventually { ended == 1 })
+        #expect(isWaiting(on: 1))
+        gates[1].release()
+        try #require(await eventually(saysSo))
+
+        // Once it says so, a new network or Try now has it connecting again, for another full wait.
+        network.continuation.yield(wifiRoute)
+        try #require(await eventually { isWaiting(on: 2) })
+        gates[2].release()
+        try #require(await eventually(saysSo))
+        try await recovery.retryNow()
+        try #require(await eventually { isWaiting(on: 3) })
+        gates[3].release()
         try #require(await eventually(saysSo))
 
         // Once the server has answered, the next break starts from Reconnecting again.
-        wait.arm()
         service.roomSync.emit(.settingUp)
         try #require(await eventually { recovery.feedback.state == .running && recovery.feedback.errorMessage == nil })
         service.emit(.offline)
         #expect(await eventually { recovery.feedback.errorMessage == ConnectionHealth.reconnecting.label })
         await recovery.stop()
         network.continuation.finish()
+    }
+
+    @Test("Try now with nothing attached leaves the notice alone")
+    func tryNowWithNothingAttached() async throws {
+        let recovery = onlineRecovery()
+        let service = FakeSyncService()
+        try await recovery.attach(service) { _ in }
+        await recovery.stop()
+        let before = recovery.feedback
+        await #expect(throws: (any Error).self) { try await recovery.retryNow() }
+        #expect(recovery.feedback == before)
+    }
+
+    @Test("A sync that keeps failing and starting again by itself is still started over")
+    func failingSyncIsStartedOver() async throws {
+        // The first wait before a restart ends when the test lets it; one started over would never end.
+        var waits = 0
+        let due = Gate()
+        let never = Gate()
+        due.arm()
+        never.arm()
+        defer {
+            due.release()
+            never.release()
+        }
+        let recovery = ConnectionRecovery(
+            networkChanges: { AsyncStream { $0.yield(wifiRoute) } }, wakeNotifications: NotificationCenter(),
+            waitForStalledSync: { _ in
+                waits += 1
+                await (waits == 1 ? due : never).wait()
+                try Task.checkCancellation()
+            })
+        let service = FakeSyncService()
+        service.confirmsSync = false
+        try await recovery.attach(service) { _ in }
+        try await recovery.retry()
+        try #require(await eventually { due.isWaiting })
+
+        // The SDK gives up on a request, finds the server there and starts again, all without an answer.
+        service.emit(.offline)
+        try #require(await eventually { recovery.feedback.state == .offline })
+        service.emit(.running)
+        try #require(await eventually { recovery.feedback.state == .connecting })
+
+        let stops = service.stopCount
+        due.release()
+        #expect(await eventually { service.stopCount > stops })
+        await recovery.stop()
     }
 
     @Test("Try now says so at once, even while a restart is under way")

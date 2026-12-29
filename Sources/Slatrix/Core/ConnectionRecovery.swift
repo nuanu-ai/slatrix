@@ -154,14 +154,8 @@ final class ConnectionRecovery {
                         return
                     }
                     self.revision = revision
-                    let previousState = self.sdkState
                     if state != .running, state != .idle || self.sdkState != nil { self.syncResponded = false }
                     self.sdkState = state
-                    // A fresh transition into .running gets a full watchdog deadline instead of inheriting an old .offline timer.
-                    if previousState != .running, state == .running {
-                        self.stalledWatchdog?.cancel()
-                        self.stalledWatchdog = nil
-                    }
                     if state == .running, !self.sleeping, self.networkAvailable != false,
                         self.responseHandle == nil, self.attempt == nil, let activeService = self.service
                     {
@@ -487,11 +481,14 @@ final class ConnectionRecovery {
 
     /// Someone asked: start over at once, and say it is connecting again instead of how long that has taken.
     func retryNow() async throws {
-        failures = 0
-        stalledAttempts = 0
-        forgetLongWait()
-        // Said before joining a restart already under way, which may take a while to end.
-        publish()
+        // With nothing attached there is no notice to change, and retry says so.
+        if service != nil {
+            failures = 0
+            stalledAttempts = 0
+            forgetLongWait()
+            // Said before joining a restart already under way, which may take a while to end.
+            publish()
+        }
         try await retry(restart: true)
     }
 

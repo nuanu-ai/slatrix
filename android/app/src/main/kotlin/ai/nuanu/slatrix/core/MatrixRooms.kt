@@ -383,7 +383,8 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                 updateConnection()
             }
             is Event.Visibility -> if (event.generation == syncGeneration.get()) {
-                if (!event.visible) syncResponded = false
+                // Said here and not left to Paused: the app can be back in front before this is handled.
+                if (!event.visible) { syncResponded = false; forgetLongWait() }
                 updateConnection()
             }
             is Event.Unanswered -> if (event.generation == syncGeneration.get()) {

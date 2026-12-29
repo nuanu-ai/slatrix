@@ -1011,6 +1011,7 @@ class MatrixRoomsTest {
             waitingUntil.value = end
             now.first { it >= end }
         })
+        val startAgain = CompletableDeferred<Unit>()
         try {
             rooms.connection.first { it == ConnectionState.Connected }
             waitingUntil.first { it == 90 }
@@ -1020,7 +1021,6 @@ class MatrixRoomsTest {
             waitingUntil.first { it == 150 }
 
             sync.confirmsSync = false
-            val startAgain = CompletableDeferred<Unit>()
             sync.beforeStart = { startAgain.await() }
             now.value = 150
             rooms.connection.first { it == ConnectionState.Reconnecting }
@@ -1031,7 +1031,7 @@ class MatrixRoomsTest {
             sync.emitRoomState(RoomListServiceState.RECOVERING)
             rooms.connection.first { it == ConnectionState.Connected }
         } finally {
-            sync.beforeStart = {}
+            startAgain.complete(Unit)
             rooms.close()
         }
     }
@@ -1043,35 +1043,55 @@ class MatrixRoomsTest {
         val again = RoomsSync().apply { confirmsSync = false }
         val third = RoomsSync().apply { confirmsSync = false }
         for (service in listOf(sync, again, third)) client.services.trySend(service)
-        val network = MutableSharedFlow<NetworkStatus>(replay = 1)
-        // A wait lasts until the test lets it run out.
-        val wait = MutableStateFlow<CompletableDeferred<Unit>?>(null)
-        val rooms = MatrixRooms(backgroundScope, client, network = network,
-            longWait = { CompletableDeferred<Unit>().also { wait.value = it }.await() })
+        val network = MutableSharedFlow<NetworkStatus>()
+        // The test's clock: a wait lasts 20 on it, from the moment it starts.
+        val now = MutableStateFlow(0)
+        val waitingUntil = MutableStateFlow(0)
+        val rooms = MatrixRooms(backgroundScope, client, network = network, longWait = {
+            val end = now.value + 20
+            waitingUntil.value = end
+            now.first { it >= end }
+        })
         suspend fun connectionBecomes(state: ConnectionState) =
             withContext(Dispatchers.Default) { withTimeout(5_000) { rooms.connection.first { it == state } } }
-        suspend fun theWaitRunsOut() = coroutineScope {
-            val ending = launch { wait.filterNotNull().collect { it.complete(Unit) } }
-            connectionBecomes(ConnectionState.Stalled)
-            ending.cancel()
+        suspend fun aWaitStartsAt(time: Int) {
+            now.value = time
+            withContext(Dispatchers.Default) { withTimeout(5_000) { waitingUntil.first { it == time + 20 } } }
+        }
+        suspend fun aNewNetwork() {
+            network.subscriptionCount.first { it > 0 }
+            network.emit(NetworkStatus(true, routeChanged = true))
         }
         try {
             rooms.connection.first { it == ConnectionState.Connected }
-            // A sync started over has yet to answer, so it is reconnecting, and after a full wait it says so.
+            // A sync started over has yet to answer, so it is reconnecting.
+            now.value = 100
             rooms.retry()
             connectionBecomes(ConnectionState.Reconnecting)
-            theWaitRunsOut()
+            aWaitStartsAt(100)
+            again.running.first { it }
+            // A new network starts the wait over, so the end of the first one passes it by.
+            now.value = 110
+            aNewNetwork()
+            aWaitStartsAt(110)
+            now.value = 130
+            connectionBecomes(ConnectionState.Stalled)
 
-            // Each of these starts over: it is reconnecting again, and says otherwise only after another full wait.
+            // Once it says so, a new network or Try now has it reconnecting again, for another full wait.
+            now.value = 200
+            aNewNetwork()
+            connectionBecomes(ConnectionState.Reconnecting)
+            aWaitStartsAt(200)
+            now.value = 220
+            connectionBecomes(ConnectionState.Stalled)
+            now.value = 300
             rooms.retry()
             connectionBecomes(ConnectionState.Reconnecting)
-            theWaitRunsOut()
-            network.emit(NetworkStatus(true, routeChanged = true))
-            connectionBecomes(ConnectionState.Reconnecting)
-            theWaitRunsOut()
+            aWaitStartsAt(300)
+            now.value = 320
+            connectionBecomes(ConnectionState.Stalled)
 
             // Once the server has answered, the next break starts from Reconnecting again.
-            third.stopped.await()
             third.running.first { it }
             third.emitRoomState(RoomListServiceState.RUNNING)
             connectionBecomes(ConnectionState.Connected)
@@ -1100,6 +1120,34 @@ class MatrixRoomsTest {
             }
             withContext(Dispatchers.Default) { withTimeout(5_000) { sync.stopped.await() } }
             failing.cancel()
+        } finally {
+            rooms.close()
+        }
+    }
+
+    @Test fun aNoticeThatSaidItCantConnectStartsOverWhenTheAppReturnsBeforeItsLeavingWasHandled() = runTest {
+        val client = RoomsClient(emptyList())
+        val sync = RoomsSync().apply { confirmsSync = false }
+        client.services.trySend(sync)
+        val foreground = MutableStateFlow(true)
+        // The first wait runs out at once; a later one never does.
+        val waits = AtomicInteger()
+        val rooms = MatrixRooms(backgroundScope, client, foreground,
+            longWait = { if (waits.incrementAndGet() > 1) awaitCancellation() })
+        try {
+            withContext(Dispatchers.Default) { withTimeout(5_000) { rooms.connection.first { it == ConnectionState.Stalled } } }
+            // A room that is slow to read keeps what happens next waiting its turn.
+            val reading = CompletableDeferred<Unit>()
+            val read = CompletableDeferred<Unit>()
+            val slow = TestRoom(roomInfo("!team:example.org", "Team")).apply { beforeInfo = { reading.complete(Unit); read.await() } }
+            sync.emitEntries(listOf(RoomListEntriesUpdate.Reset(listOf(slow))))
+            reading.await()
+            foreground.value = false
+            sync.running.first { !it }
+            foreground.value = true
+            sync.running.first { it }
+            read.complete(Unit)
+            withContext(Dispatchers.Default) { withTimeout(5_000) { rooms.connection.first { it == ConnectionState.Connecting } } }
         } finally {
             rooms.close()
         }
@@ -1550,7 +1598,11 @@ private class TestRoom(var info: RoomInfo, var latest: LatestEventValue = Latest
         favourite = isFavourite
     }
     override fun id(): String = info.id
-    override suspend fun roomInfo(): RoomInfo = if (unreadable) throw IllegalStateException("Store busy") else info
+    var beforeInfo: suspend () -> Unit = {}
+    override suspend fun roomInfo(): RoomInfo {
+        beforeInfo()
+        return if (unreadable) throw IllegalStateException("Store busy") else info
+    }
     override suspend fun latestEvent(): LatestEventValue = latest
     override fun subscribeToRoomInfoUpdates(listener: RoomInfoListener): TaskHandle {
         this.listener = listener
