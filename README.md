@@ -29,9 +29,11 @@ For a new agent, click your avatar and choose **Accounts & Agents → Create Age
 
 Open the agent in **Accounts & Agents** and choose **Read only** or **Read & send** for each channel it needs. If the agent isn't in a channel yet, your account invites it and Slatrix accepts the invitation. To use an account you already have, turn on **Agent access** first. Choose **Copy Setup Prompt** and paste the instructions into your agent. Your active chat and sender stay the same.
 
-To see who can use one channel, open **⋯ → Agent Access** in its header. Both views show the same permissions. Changes apply immediately.
+Direct messages are in the same list, under the channels, and stay closed until you choose a permission for one. To talk to an agent alone, send it a direct message, then open that conversation to it: choosing a permission for an invitation accepts it. An agent can't start a direct message, and nobody is added to one. If you open a direct message of your own account, the agent reads it and answers as you.
 
-Keep Slatrix open. Any tool running as your macOS user can use any account with agent access and read the text that account can decrypt in the channels you allow. Direct messages stay private. Turning off agent access keeps your channel settings. Signing out removes them. To delete a password Slatrix generated, choose **Forget Password** on the signed-out account.
+To see who can use one channel or direct message, open **⋯ → Agent Access** in its header. Both views show the same permissions. Changes apply immediately.
+
+Keep Slatrix open. Any tool running as your macOS user can use any account with agent access and read the text that account can decrypt in the channels and direct messages you allow. Turning off agent access keeps your channel settings. Signing out removes them. To delete a password Slatrix generated, choose **Forget Password** on the signed-out account.
 
 If your Macs share an iCloud Keychain, an agent you create on one signs in on the others by itself, with the channels it has at that point. Its password and recovery key travel in that Keychain. After that, each Mac keeps its own channel settings. Signing out affects one Mac. **Forget Password** also takes the agent out of iCloud, but a Mac where it's already signed in keeps it.
 
