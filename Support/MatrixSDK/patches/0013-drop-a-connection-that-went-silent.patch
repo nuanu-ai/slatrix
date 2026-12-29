@@ -1,0 +1,20 @@
+diff --git a/crates/matrix-sdk/src/http_client/native.rs b/crates/matrix-sdk/src/http_client/native.rs
+--- a/crates/matrix-sdk/src/http_client/native.rs
++++ b/crates/matrix-sdk/src/http_client/native.rs
+@@ -213,7 +213,15 @@
+             .user_agent(user_agent)
+             // As recommended by BCP 195. See:
+             // https://datatracker.ietf.org/doc/bcp195/
+-            .min_tls_version(tls::Version::TLS_1_2);
++            .min_tls_version(tls::Version::TLS_1_2)
++            // A connection can go silent without closing, as when a VPN
++            // reconnects under it. Each request then waits out its timeout on
++            // it, and so do the ones after. A ping the server has to answer
++            // finds such a connection within seconds, and the next request
++            // opens a new one.
++            .http2_keep_alive_interval(Duration::from_secs(10))
++            .http2_keep_alive_timeout(Duration::from_secs(10))
++            .http2_keep_alive_while_idle(true);
+ 
+         if let Some(timeout) = self.timeout {
+             http_client = http_client.timeout(timeout);

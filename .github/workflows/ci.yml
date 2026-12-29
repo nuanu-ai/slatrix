@@ -156,6 +156,11 @@ jobs:
         timeout-minutes: 12
         run: pipx run --spec uv==0.10.3 uv run scripts/tests/delivery/probe.py --seed "$GITHUB_RUN_ID" --rounds 6
 
+      - name: Hear the server again after a connection goes silent
+        if: matrix.task == 'test' && needs.changes.outputs.delivery == 'true'
+        timeout-minutes: 6
+        run: pipx run --spec uv==0.10.3 uv run scripts/tests/delivery/stall.py
+
       # The app itself in a window in front, which the tests' windows only claim to be.
       - name: Read channels in the app
         if: matrix.task == 'test'

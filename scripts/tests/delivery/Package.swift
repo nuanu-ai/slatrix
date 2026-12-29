@@ -7,5 +7,8 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "DeliverySender",
-            dependencies: [.product(name: "MatrixRustSDK", package: "native-sdk-package")])
+            dependencies: [.product(name: "MatrixRustSDK", package: "native-sdk-package")]),
+        .executableTarget(
+            name: "StallReader",
+            dependencies: [.product(name: "MatrixRustSDK", package: "native-sdk-package")]),
     ])
