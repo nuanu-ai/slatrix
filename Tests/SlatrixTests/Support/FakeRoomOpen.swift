@@ -251,6 +251,7 @@ final class FakeOpenRoom: Room, @unchecked Sendable {
     let sentSingleReceipts = Recorder<(type: ReceiptType, thread: ReceiptThread, eventID: String)>()
     let unreadFlags = Recorder<Bool>()
     override func membership() -> Membership { joined ? .joined : .invited }
+    override func join() async throws { joined = true }
     /// The whole room's, which Mark as read opens for its newest event.
     override func timeline() async throws -> Timeline { FakeWholeRoom(markedReceipts) }
     override func sendSingleReceipt(receiptType: ReceiptType, thread: ReceiptThread, eventId: String) async throws {

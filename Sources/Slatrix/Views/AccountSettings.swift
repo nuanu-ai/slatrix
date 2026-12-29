@@ -38,7 +38,7 @@ struct AccountSettings<CurrentActions: View>: View {
                     if let store = selected.agentStoreID {
                         AgentAccessView(
                             name: user.id, rooms: selected.rooms,
-                            others: accounts.channelsToAdd(for: selected), access: accounts.access(for: selected),
+                            others: accounts.conversationsToAdd(for: selected), access: accounts.access(for: selected),
                             changing: accounts.changing[store] ?? [:], error: $error
                         ) { enabled in
                             guard selected.agentStoreID == store else { throw MatrixServiceError.signedOut }
@@ -280,8 +280,9 @@ struct AccountSettings<CurrentActions: View>: View {
     }
 
     @ViewBuilder private func invitations(_ service: MatrixService) -> some View {
-        // A channel listed below is joined by choosing its permission.
-        let listed = Set(accounts.access(for: service).enabled ? accounts.channelsToAdd(for: service).map(\.id) : [])
+        // What is listed below is joined by choosing its permission.
+        let listed = Set(
+            accounts.access(for: service).enabled ? accounts.conversationsToAdd(for: service).map(\.id) : [])
         let invitations = service.rooms.filter {
             $0.membership == "invite" && !$0.isDirect && !listed.contains($0.id)
         }
@@ -342,13 +343,11 @@ struct AccountSettings<CurrentActions: View>: View {
             }
             let access = accounts.access(for: service)
             if access.enabled {
-                let counts = access.channelCounts(in: service.rooms)
-                if accounts.isAgent(service) && counts.allowed == 0 {
-                    let invited = service.rooms.contains { $0.membership == "invite" && !$0.isDirect }
+                if accounts.isAgent(service) && access.channelCounts(in: service.rooms).allowed == 0 {
+                    let invited = service.rooms.contains { $0.membership == "invite" }
                     Text(invited ? "Invitation received" : "Choose channels")
                 } else {
-                    let channels = counts.allowed == 1 ? "1 channel" : "\(counts.allowed) channels"
-                    Text("\(channels) · \(counts.writable) can send")
+                    Text(access.summary(in: service.rooms))
                 }
             } else if accounts.isAgent(service) {
                 Text(service.agentStoreID == nil ? unavailable(service) : "Agent access off")
@@ -357,7 +356,7 @@ struct AccountSettings<CurrentActions: View>: View {
     }
 
     @ViewBuilder private func channel(_ roomID: String) -> some View {
-        if let room = accounts.current.rooms.first(where: { $0.id == roomID }), AgentAccess.isEligibleChannel(room) {
+        if let room = accounts.current.rooms.first(where: { $0.id == roomID }), AgentAccess.isEligible(room) {
             let agents = accounts.channelAgents(in: roomID)
             Text("Agent access in \(room.writtenName)").font(m.font(.title3, .semibold))
             if agents.isEmpty {
