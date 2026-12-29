@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -164,6 +165,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
     private val presenceOf: suspend (String) -> String? = { serverPresence(client, it) },
     private val stalledSyncTimeoutMillis: Long = 20_000L, sendQuietMillis: Long = 120_000L,
     private val silentSyncWait: suspend () -> Unit = { delay(90_000L) },
+    private val longWait: suspend () -> Unit = { delay(20_000L) },
     /** The messages the server had refused when the app last ran, and where to keep them for the next time. */
     refused: Set<String> = emptySet(), saveRefused: (Set<String>) -> Unit = {},
     /** Whether something waits to reach the send queues. */
@@ -212,6 +214,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         try {
             coroutineScope {
                 launch { sync() }
+                launch { followLongWait() }
                 launch { refreshSpaces() }
                 launch { followPresence() }
                 add(client.rooms())
@@ -246,7 +249,12 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         return true
     }
 
-    fun retry() { retries.trySend(Unit); spaceRequests.trySend(SpaceRequest.Rebuild) }
+    /** Starts sync over at once, as Try now does, and has the notice say it is reconnecting again. */
+    fun retry() {
+        events.trySend(Event.LongWait(over = false))
+        retries.trySend(Unit)
+        spaceRequests.trySend(SpaceRequest.Rebuild)
+    }
 
     suspend fun close() { worker.cancelAndJoin() }
 
@@ -377,7 +385,10 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
             }
             is Event.Unanswered -> if (event.generation == syncGeneration.get()) {
                 syncResponded = false
-                stalled = event.stalled
+                updateConnection()
+            }
+            is Event.LongWait -> {
+                stalled = event.over
                 updateConnection()
             }
         }
@@ -605,12 +616,21 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         }
     }
 
+    // Can’t connect is about how long the server has been silent, whatever was tried in between: only an answer,
+    // a lost or new network, the background or Try now starts that wait over.
+    private suspend fun followLongWait() {
+        mutableConnection.map { it == ConnectionState.Connecting || it == ConnectionState.Reconnecting }
+            .distinctUntilChanged().collectLatest { waiting ->
+                if (!waiting) return@collectLatest
+                longWait()
+                events.trySend(Event.LongWait(over = true))
+            }
+    }
+
     private suspend fun sync() {
         var failures = 0
         while (currentCoroutineContext().isActive) {
             val generation = syncGeneration.incrementAndGet()
-            // A sync started over, as by Try now, has yet to wait for anything.
-            events.trySend(Event.Unanswered(stalled = false, generation))
             val ended = Channel<Unit>(Channel.CONFLATED)
             val heard = MutableStateFlow(0L)
             val syncSettledAfterStart = AtomicBoolean(true)
@@ -702,7 +722,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                             // What it says changes the connection, which would otherwise end this between the stop and the start.
                             withContext(NonCancellable) {
                                 val retired = responseGeneration.incrementAndGet()
-                                events.trySend(Event.Unanswered(stalled = !silent, generation))
+                                events.trySend(Event.Unanswered(generation))
                                 stop(retired)
                                 startIfReady()
                             }
@@ -817,7 +837,8 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         data class Network(val available: Boolean, val generation: Long, val routeChanged: Boolean) : Event
         data class Visibility(val visible: Boolean, val generation: Long) : Event
         /** The server has yet to answer this connection; [stalled] once a full wait has passed without it. */
-        data class Unanswered(val stalled: Boolean, val generation: Long) : Event
+        data class Unanswered(val generation: Long) : Event
+        data class LongWait(val over: Boolean) : Event
         data class Presence(val dots: Map<String, ai.nuanu.slatrix.core.Presence>) : Event
         data class Typing(val id: String, val typing: Boolean, val room: Followed) : Event
     }

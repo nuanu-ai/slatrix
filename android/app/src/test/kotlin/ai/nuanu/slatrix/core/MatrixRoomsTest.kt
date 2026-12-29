@@ -16,6 +16,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -1016,10 +1019,14 @@ class MatrixRoomsTest {
             waitingUntil.first { it == 150 }
 
             sync.confirmsSync = false
+            val startAgain = CompletableDeferred<Unit>()
+            sync.beforeStart = { startAgain.await() }
             now.value = 150
             rooms.connection.first { it == ConnectionState.Reconnecting }
             sync.stopped.await()
-            sync.running.first { it }
+            // What the notice says has changed by now, and the start still goes through.
+            startAgain.complete(Unit)
+            withContext(Dispatchers.Default) { withTimeout(5_000) { sync.running.first { it } } }
             sync.emitRoomState(RoomListServiceState.RECOVERING)
             rooms.connection.first { it == ConnectionState.Connected }
         } finally {
@@ -1028,31 +1035,71 @@ class MatrixRoomsTest {
     }
 
     // capability: app.offline-banner
-    @Test fun afterAFullWaitWithoutAnAnswerTheNoticeSaysSoUntilSomeoneTriesNowOrTheServerAnswers() = runTest {
+    @Test fun afterAFullWaitWithoutAnAnswerTheNoticeSaysSoUntilSomeoneTriesNowTheNetworkChangesOrTheServerAnswers() = runTest {
         val client = RoomsClient(emptyList())
         val sync = RoomsSync()
         val again = RoomsSync().apply { confirmsSync = false }
-        val startAgain = CompletableDeferred<Unit>()
-        again.beforeStart = { startAgain.await() }
         client.services.trySend(sync)
         client.services.trySend(again)
-        val rooms = MatrixRooms(backgroundScope, client, stalledSyncTimeoutMillis = 50L)
+        val network = MutableSharedFlow<NetworkStatus>(replay = 1)
+        // A wait lasts until the test lets it run out.
+        val wait = MutableStateFlow<CompletableDeferred<Unit>?>(null)
+        val rooms = MatrixRooms(backgroundScope, client, network = network,
+            longWait = { CompletableDeferred<Unit>().also { wait.value = it }.await() })
         suspend fun connectionBecomes(state: ConnectionState) =
             withContext(Dispatchers.Default) { withTimeout(5_000) { rooms.connection.first { it == state } } }
+        suspend fun theWaitRunsOut() = coroutineScope {
+            val ending = launch { wait.filterNotNull().collect { it.complete(Unit) } }
+            connectionBecomes(ConnectionState.Stalled)
+            ending.cancel()
+        }
         try {
             rooms.connection.first { it == ConnectionState.Connected }
             sync.confirmsSync = false
             sync.end(SyncServiceState.OFFLINE)
-            connectionBecomes(ConnectionState.Stalled)
+            connectionBecomes(ConnectionState.Reconnecting)
+            theWaitRunsOut()
 
-            // Trying now starts over: it is reconnecting again, and says otherwise only after another full wait.
+            // Each of these starts over: it is reconnecting again, and says otherwise only after another full wait.
             rooms.retry()
-            rooms.connection.first { it == ConnectionState.Reconnecting }
-            startAgain.complete(Unit)
-            connectionBecomes(ConnectionState.Stalled)
+            connectionBecomes(ConnectionState.Reconnecting)
+            theWaitRunsOut()
+            network.emit(NetworkStatus(true, routeChanged = true))
+            connectionBecomes(ConnectionState.Reconnecting)
+            theWaitRunsOut()
 
-            again.confirmsSync = true
+            // Once the server has answered, the next break starts from Reconnecting again.
+            again.running.first { it }
+            again.emitRoomState(RoomListServiceState.RUNNING)
             connectionBecomes(ConnectionState.Connected)
+            again.end(SyncServiceState.OFFLINE)
+            connectionBecomes(ConnectionState.Reconnecting)
+        } finally {
+            rooms.close()
+        }
+    }
+
+    @Test fun aSyncThatKeepsFailingAndStartingAgainStillSaysWhenThatHasTakenLong() = runTest {
+        val client = RoomsClient(emptyList())
+        val sync = RoomsSync().apply { confirmsSync = false }
+        client.services.trySend(sync)
+        val first = CompletableDeferred<Unit>()
+        val waits = AtomicInteger()
+        val rooms = MatrixRooms(backgroundScope, client,
+            longWait = { if (waits.incrementAndGet() == 1) first.await() else awaitCancellation() })
+        try {
+            sync.running.first { it }
+            // The SDK gives up on a request, finds the server there and starts again, all without an answer.
+            sync.emitState(SyncServiceState.OFFLINE)
+            rooms.connection.first { it == ConnectionState.Reconnecting }
+            sync.emitState(SyncServiceState.RUNNING)
+            rooms.connection.first { it == ConnectionState.Connecting }
+            // A sync that ends in an error is started again by the app, without an answer either.
+            sync.end(SyncServiceState.ERROR)
+            sync.running.first { it }
+
+            first.complete(Unit)
+            withContext(Dispatchers.Default) { withTimeout(5_000) { rooms.connection.first { it == ConnectionState.Stalled } } }
         } finally {
             rooms.close()
         }

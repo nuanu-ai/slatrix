@@ -55,6 +55,7 @@ final class ConnectionRecovery {
     private let waitToResumeSending: @MainActor (Int) async throws -> Void
     private let waitForStalledSync: @MainActor (Int) async throws -> Void
     private let waitForSilentSync: @MainActor () async throws -> Void
+    private let waitToCallItLong: @MainActor () async throws -> Void
     private let checkHealth: (@MainActor () async -> Bool)?
     private let healthCheckInterval: Duration
     init(
@@ -67,6 +68,7 @@ final class ConnectionRecovery {
             try await Task.sleep(for: .seconds(min(65, 20 << min(attempt, 2))))
         },
         waitForSilentSync: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .seconds(90)) },
+        waitToCallItLong: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .seconds(20)) },
         checkHealth: (@MainActor () async -> Bool)? = nil,
         healthCheckInterval: Duration = .seconds(15)
     ) {
@@ -75,6 +77,7 @@ final class ConnectionRecovery {
         self.waitToResumeSending = waitToResumeSending
         self.waitForStalledSync = waitForStalledSync
         self.waitForSilentSync = waitForSilentSync
+        self.waitToCallItLong = waitToCallItLong
         self.checkHealth = checkHealth
         self.healthCheckInterval = healthCheckInterval
     }
@@ -107,6 +110,8 @@ final class ConnectionRecovery {
     private var failures = 0
     private var stalledWatchdog: Task<Void, Never>?
     private var stalledAttempts = 0
+    private var longWait: Task<Void, Never>?
+    private var waitedLong = false
     private var silenceWatchdog: Task<Void, Never>?
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
@@ -210,6 +215,7 @@ final class ConnectionRecovery {
                 self.networkRoute = route
                 if !available || reconnect { self.stopObservingResponses() }
                 if reconnect && !self.sleeping { self.restartRequested = true }
+                if reconnect { self.waitedLong = false }
                 self.publish()
                 if reconnect && !self.sleeping {
                     self.failures = 0
@@ -483,6 +489,7 @@ final class ConnectionRecovery {
     func retryNow() async throws {
         failures = 0
         stalledAttempts = 0
+        forgetLongWait()
         try await retry(restart: true)
     }
 
@@ -505,6 +512,7 @@ final class ConnectionRecovery {
         stalledWatchdog?.cancel()
         stalledWatchdog = nil
         stalledAttempts = 0
+        forgetLongWait()
         healthCheckTask?.cancel()
         healthCheckTask = nil
         lastHealthCheck = nil
@@ -568,7 +576,7 @@ final class ConnectionRecovery {
             network: networkAvailable, foreground: !sleeping, running: sdkState == .running,
             responded: syncResponded,
             interrupted: sdkState == .offline || sdkState == .error || sdkState == .terminated,
-            previouslyConnected: hasConnected, stalled: stalledAttempts > 0)
+            previouslyConnected: hasConnected, stalled: waitedLong)
         if networkAvailable == false { state = .offline }
         let busy = attempt != nil
         if state == .running {
@@ -596,7 +604,33 @@ final class ConnectionRecovery {
         }
         feedback = next
         updateStalledWatchdog()
+        updateLongWait(health)
         onUpdate?(feedback)
+    }
+
+    // How long the server has been silent, whatever was tried in between: only an answer, a lost or new network,
+    // sleep or Try now starts this over.
+    private func updateLongWait(_ health: ConnectionHealth) {
+        switch health {
+        case .connected, .offline, .paused: forgetLongWait()
+        case .stalled: break
+        case .connecting, .reconnecting:
+            guard longWait == nil else { return }
+            let account = generation
+            longWait = Task { @MainActor [weak self, waitToCallItLong] in
+                do { try await waitToCallItLong() } catch { return }
+                guard let self, !Task.isCancelled, self.generation == account else { return }
+                self.longWait = nil
+                self.waitedLong = true
+                self.publish()
+            }
+        }
+    }
+
+    private func forgetLongWait() {
+        longWait?.cancel()
+        longWait = nil
+        waitedLong = false
     }
 
     // A silent VPN/proxy drop can blackhole a socket without any OS route callback; recycle Connecting/Reconnecting

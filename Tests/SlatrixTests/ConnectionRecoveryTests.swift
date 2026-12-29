@@ -717,7 +717,7 @@ struct ConnectionRecoveryTests {
     @Test("A sync the server stops answering reconnects by itself, and one that keeps answering is left alone")
     func silentSyncReconnects() async throws {
         var waits = 0
-        var calledOff: [Bool] = []
+        var ended = 0
         let gates = [Gate(), Gate(), Gate()]
         for gate in gates { gate.arm() }
         defer { for gate in gates { gate.release() } }
@@ -726,19 +726,19 @@ struct ConnectionRecoveryTests {
             waitForSilentSync: {
                 waits += 1
                 await gates[min(waits, gates.count) - 1].wait()
-                calledOff.append(Task.isCancelled)
+                ended += 1
                 try Task.checkCancellation()
             })
         let service = FakeSyncService(state: .running)
         try await recovery.attach(service) { _ in }
         try #require(await eventually { recovery.feedback.state == .running && gates[0].isWaiting })
 
-        // Another answer starts the wait over and calls the earlier one off, so its running out changes nothing.
+        // Another answer starts the wait over, so the earlier one running out changes nothing.
         service.roomSync.emit(.running)
         try #require(await eventually { gates[1].isWaiting })
         gates[0].release()
-        try #require(await eventually { calledOff == [true] })
-        #expect(service.stopCount == 0 && recovery.feedback.state == .running)
+        try #require(await eventually { ended == 1 })
+        #expect(!recovery.feedback.isRetrying && recovery.feedback.state == .running && service.stopCount == 0)
 
         service.confirmsSync = false
         gates[1].release()
@@ -753,8 +753,54 @@ struct ConnectionRecoveryTests {
     }
 
     // capability: app.offline-banner
-    @Test("After a full wait without an answer the notice says so, until someone tries now or the server answers")
+    @Test("After a full wait without an answer the notice says so, until Try now, a new network or an answer")
     func longWaitSaysSo() async throws {
+        let wait = Gate()
+        wait.arm()
+        defer { wait.release() }
+        let network = AsyncStream<NetworkRoute>.makeStream()
+        let recovery = ConnectionRecovery(
+            networkChanges: { network.stream }, wakeNotifications: NotificationCenter(),
+            waitToCallItLong: {
+                await wait.wait()
+                try Task.checkCancellation()
+            })
+        let service = FakeSyncService()
+        service.confirmsSync = false
+        network.continuation.yield(wifiRoute)
+        try await recovery.attach(service) { _ in }
+        try await recovery.retry()
+        let saysSo = { recovery.feedback.errorMessage == ConnectionHealth.stalled.label }
+        let waitsAgain = { wait.isWaiting && recovery.feedback.errorMessage == ConnectionHealth.connecting.label }
+        try #require(await eventually(waitsAgain))
+        wait.release()
+        try #require(await eventually(saysSo))
+
+        wait.arm()
+        try await recovery.retryNow()
+        try #require(await eventually(waitsAgain))
+        wait.release()
+        try #require(await eventually(saysSo))
+
+        wait.arm()
+        network.continuation.yield(.online(interface: 7, gateways: []))
+        try #require(await eventually(waitsAgain))
+        wait.release()
+        try #require(await eventually(saysSo))
+
+        // Once the server has answered, the next break starts from Reconnecting again.
+        wait.arm()
+        service.roomSync.emit(.settingUp)
+        try #require(await eventually { recovery.feedback.state == .running && recovery.feedback.errorMessage == nil })
+        service.emit(.offline)
+        #expect(await eventually { recovery.feedback.errorMessage == ConnectionHealth.reconnecting.label })
+        await recovery.stop()
+        network.continuation.finish()
+    }
+
+    @Test("A sync that keeps failing and starting again still says when that has taken long")
+    func failingSyncSaysSo() async throws {
+        var waits = 0
         let first = Gate()
         let later = Gate()
         first.arm()
@@ -765,8 +811,9 @@ struct ConnectionRecoveryTests {
         }
         let recovery = ConnectionRecovery(
             networkChanges: { AsyncStream { $0.yield(wifiRoute) } }, wakeNotifications: NotificationCenter(),
-            waitForStalledSync: { attempt in
-                await (attempt == 0 ? first : later).wait()
+            waitToCallItLong: {
+                waits += 1
+                await (waits == 1 ? first : later).wait()
                 try Task.checkCancellation()
             })
         let service = FakeSyncService()
@@ -774,19 +821,19 @@ struct ConnectionRecoveryTests {
         try await recovery.attach(service) { _ in }
         try await recovery.retry()
         try #require(await eventually { first.isWaiting })
-        #expect(recovery.feedback.errorMessage == ConnectionHealth.connecting.label)
+
+        // The SDK gives up on a request, finds the server there and starts again, all without an answer.
+        service.emit(.offline)
+        try #require(await eventually { recovery.feedback.state == .offline })
+        service.emit(.running)
+        try #require(await eventually { recovery.feedback.state == .connecting })
+        // A sync that ends in an error is started again by the app, without an answer either.
+        let starts = service.startCount
+        service.emit(.error)
+        try #require(await eventually { service.startCount > starts && recovery.feedback.state == .connecting })
 
         first.release()
-        try #require(await eventually { recovery.feedback.errorMessage == ConnectionHealth.stalled.label })
-
-        first.arm()
-        try await recovery.retryNow()
-        #expect(await eventually { recovery.feedback.errorMessage == ConnectionHealth.connecting.label })
-
-        first.release()
-        try #require(await eventually { recovery.feedback.errorMessage == ConnectionHealth.stalled.label })
-        service.roomSync.emit(.settingUp)
-        #expect(await eventually { recovery.feedback.state == .running && recovery.feedback.errorMessage == nil })
+        #expect(await eventually { recovery.feedback.errorMessage == ConnectionHealth.stalled.label })
         await recovery.stop()
     }
 }
