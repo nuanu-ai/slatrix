@@ -412,6 +412,9 @@ enum MediaImageDecoder {
             return nil
         }
         let temp = AppPaths.temporary.appendingPathComponent("slatrix-thumb-\(UUID().uuidString).jpg")
+        // Nothing is sure to have made the folder yet, and without it the picture would go out with no thumbnail.
+        try? FileManager.default.createDirectory(
+            at: AppPaths.temporary, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard
             FileManager.default.createFile(
                 atPath: temp.path, contents: encoded as Data, attributes: [.posixPermissions: 0o600])
