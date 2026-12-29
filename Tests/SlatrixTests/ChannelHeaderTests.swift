@@ -60,11 +60,12 @@ struct ChannelHeaderTests {
     }
 
     // capability: agents.access
-    @Test("Joined channels open agent access from More")
+    @Test("Joined channels and direct messages open agent access from More")
     func agentAccess() throws {
         for room in [
             ChatRoom(id: "!team", name: "Team"),
             ChatRoom(id: "!ops", name: "Ops", isPrivate: true),
+            ChatRoom(id: "!dm", name: "Alex", isDirect: true),
         ] {
             var ran: [ChannelHeader.Action] = []
             let items = menu(room) { ran.append($0) }
@@ -75,11 +76,10 @@ struct ChannelHeaderTests {
         }
     }
 
-    @Test("⋮ omits Agent Access… in previews and for DMs, spaces, or non-joined rooms")
+    @Test("⋮ omits Agent Access… in previews and for spaces or non-joined rooms")
     func agentAccessOmitted() {
         let ineligible: [(ChatRoom, Bool)] = [
             (ChatRoom(id: "!team", name: "Team"), true),
-            (ChatRoom(id: "!dm", name: "Alex", isDirect: true), false),
             (ChatRoom(id: "!space", name: "Engineering", isSpace: true), false),
             (ChatRoom(id: "!invite", name: "Secret", membership: "invite"), false),
             (ChatRoom(id: "!left", name: "Archive", membership: "leave"), false),

@@ -134,7 +134,7 @@ struct ChannelHeader: View {
             item("details", "Open \(noun) details", .details(.about)),
             item("notifications", "Edit notifications…", enabled: joined, .notifications),
         ]
-        if !isPreview && AgentAccess.isEligibleChannel(room) {
+        if !isPreview && AgentAccess.isEligible(room) {
             commands.append(item("agent-access", "Agent Access…", .agentAccess))
         }
         commands.append(contentsOf: [

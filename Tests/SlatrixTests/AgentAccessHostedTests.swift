@@ -32,6 +32,32 @@ struct AgentAccessHostedTests {
             #expect(!accessible("#general, \(room.id)", in: hosting).isEmpty)
         }
     }
+
+    // capability: agents.direct
+    @Test("A direct message is listed with a permission of its own, under the person's name")
+    func directMessage() async throws {
+        _ = NSApplication.shared
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let rooms = [
+            ChatRoom(id: "!dev:example.org", name: "dev"),
+            ChatRoom(id: "!anna:example.org", name: "Anna", isDirect: true),
+        ]
+        let view = AgentAccessView(
+            name: "bot", rooms: rooms, access: AgentAccess(enabled: true), error: .constant(nil),
+            setEnabled: { _ in }, setPermission: { _, _ in })
+        let hosting = NSHostingView(
+            rootView: view.environmentObject(AppearanceStore()).environment(\.metrics, Metrics(zoom: 1)))
+        let window = offscreenWindow(NSSize(width: 600, height: 600))
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        try #require(await eventually { !accessible("#dev", in: hosting).isEmpty })
+        #expect(!accessible("Anna", in: hosting).isEmpty && accessible("#Anna", in: hosting).isEmpty)
+    }
 }
 
 @MainActor

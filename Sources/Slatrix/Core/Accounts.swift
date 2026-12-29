@@ -554,6 +554,8 @@ import Observation
                     guard permission != .off else { return nil }
                     var listed = ["id": room.id, "name": room.name, "access": permission.rawValue]
                     if !room.topic.isEmpty { listed["topic"] = room.topic }
+                    if room.isDirect { listed["kind"] = "dm" }
+                    if let partner = room.partnerID { listed["user"] = partner }
                     return listed
                 })
         case .members(let name, let target):
@@ -656,7 +658,8 @@ import Observation
                 options: .userInitiatedAllowingIdleSystemSleep, reason: "An agent waits for messages")
             defer { ProcessInfo.processInfo.endActivity(activity) }
             let news = try await AgentRoom.wait(
-                in: rooms, root: root, after: after, mentionsOnly: mentionsOnly, user: user, until: deadline,
+                in: rooms, direct: Set(channels.filter(\.isDirect).map(\.id)), root: root, after: after,
+                mentionsOnly: mentionsOnly, user: user, until: deadline,
                 place: { try self.places(in: store)[key($0)] }, move: { try self.move(key($0), to: $1, in: store) })
             let messages = try news.flatMap { part in
                 guard service.notificationSessionID == session,
@@ -693,29 +696,35 @@ extension Accounts {
         let busy: Bool
     }
 
-    /// The open account's channels that this account isn't in and can join or be invited to.
-    func channelsToAdd(for service: MatrixService) -> [ChatRoom] {
-        guard service !== current else { return [] }
+    /// What this account isn't in and can enter: the direct messages it is invited to, and the open account's channels
+    /// it can join or be invited to. Nobody is added to a direct message.
+    func conversationsToAdd(for service: MatrixService) -> [ChatRoom] {
+        let invited = service.rooms.filter { $0.membership == "invite" && $0.isDirect }
+        guard service !== current else { return invited }
         let known = Dictionary(service.rooms.map { ($0.id, $0.membership) }) { first, _ in first }
-        return current.rooms.compactMap { room in
-            let membership = known[room.id]
-            guard AgentAccess.isEligibleChannel(room), membership != "join",
-                !room.isPrivate || room.canInvite != false || membership == "invite"
-            else { return nil }
-            var room = room
-            // The open account's posting rights say nothing about this one's.
-            room.canPostMessages = nil
-            return room
-        }
+        return invited
+            + current.rooms.compactMap { room in
+                let membership = known[room.id]
+                guard AgentAccess.isEligible(room), !room.isDirect, membership != "join",
+                    !room.isPrivate || room.canInvite != false || membership == "invite",
+                    !invited.contains(where: { $0.id == room.id })
+                else { return nil }
+                var room = room
+                // The open account's posting rights say nothing about this one's.
+                room.canPostMessages = nil
+                return room
+            }
     }
 
     func channelAgents(in roomID: String) -> [ChannelAgent] {
-        guard current.rooms.contains(where: { $0.id == roomID && AgentAccess.isEligibleChannel($0) }) else { return [] }
+        guard current.rooms.contains(where: { $0.id == roomID && AgentAccess.isEligible($0) }) else { return [] }
         return services.compactMap { service in
             let access = access(for: service)
             guard access.enabled, let id = service.agentStoreID, let user = service.user else { return nil }
-            let room = service.rooms.first { $0.id == roomID && AgentAccess.isEligibleChannel($0) }
-            guard room != nil || channelsToAdd(for: service).contains(where: { $0.id == roomID }) else { return nil }
+            let room = service.rooms.first { $0.id == roomID && AgentAccess.isEligible($0) }
+            guard room != nil || conversationsToAdd(for: service).contains(where: { $0.id == roomID }) else {
+                return nil
+            }
             let pending = changing[id]?[roomID]
             return ChannelAgent(
                 id: id, service: service, user: user, permission: pending ?? access.permissions[roomID] ?? .off,
@@ -723,23 +732,28 @@ extension Accounts {
         }
     }
 
-    /// Brings the agent into a channel it isn't in yet, on the open account's invitation.
+    /// Brings the agent into a channel it isn't in yet, on the open account's invitation, and into a direct message by
+    /// accepting the one it has.
     func setPermission(_ permission: AgentPermission, for service: MatrixService, in roomID: String) async throws {
         let changed = MatrixServiceError.request("Channel access changed. Check the account and try again.")
         guard let store = service.agentStoreID, changing[store]?[roomID] == nil else { throw changed }
         changing[store, default: [:]][roomID] = permission
         defer { changing[store]?[roomID] = nil }
-        let room = service.rooms.first { $0.id == roomID && AgentAccess.isEligibleChannel($0) }
+        let room = service.rooms.first { $0.id == roomID && AgentAccess.isEligible($0) }
         if permission != .off, room == nil {
             guard let user = service.user?.id,
-                let channel = channelsToAdd(for: service).first(where: { $0.id == roomID })
+                let target = conversationsToAdd(for: service).first(where: { $0.id == roomID })
             else { throw changed }
-            // Without the right to invite, the agent can still join an open channel by itself.
-            if channel.canInvite ?? channel.isPrivate {
-                try await current.invite(userID: user, roomID: roomID)
-                guard service.agentStoreID == store else { throw changed }
+            if target.isDirect {
+                _ = try await service.acceptInvitation(roomID)
+            } else {
+                // Without the right to invite, the agent can still join an open channel by itself.
+                if target.canInvite ?? target.isPrivate {
+                    try await current.invite(userID: user, roomID: roomID)
+                    guard service.agentStoreID == store else { throw changed }
+                }
+                _ = try await service.joinRoom(roomID)
             }
-            _ = try await service.joinRoom(roomID)
         }
         // The account and its posting rights can change while the menu is open or the server answers.
         guard service.agentStoreID == store, permission != .write || room?.canPostMessages != false else {

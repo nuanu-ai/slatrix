@@ -2,7 +2,7 @@ import SwiftUI
 
 struct AgentAccessView: View {
     let name: String
-    /// Channels the account is in, and those the open account can bring it into.
+    /// What the account is in, and what it can enter: the open account's channels and its own invitations.
     let rooms: [ChatRoom]
     var others: [ChatRoom] = []
     let access: AgentAccess
@@ -19,10 +19,10 @@ struct AgentAccessView: View {
     @ThemeColors private var colors
 
     var body: some View {
-        let joined = rooms.filter(AgentAccess.isEligibleChannel)
+        let joined = rooms.filter(AgentAccess.isEligible)
         let granted = Set(access.permissions.filter { $0.value != .off }.keys)
-        let channels = (joined + others).filter { access.enabled || granted.contains($0.id) }
-        let unavailable = granted.subtracting(channels.map(\.id))
+        let listed = (joined + others).filter { access.enabled || granted.contains($0.id) }
+        let unavailable = granted.subtracting(listed.map(\.id))
         VStack(alignment: .leading, spacing: m.sp16) {
             Divider().overlay(colors.border)
             if let prompt {
@@ -38,7 +38,8 @@ struct AgentAccessView: View {
                     Text("Agent access").frame(maxWidth: .infinity, alignment: .leading)
                 }.font(m.font(.body, .semibold)).toggleStyle(.switch)
                     .controlSize(m.zoom > 1.2 ? .large : .regular)
-                if access.enabled || !channels.isEmpty {
+                if access.enabled || !listed.isEmpty {
+                    let direct = listed.filter(\.isDirect)
                     HStack(spacing: m.sp12) {
                         Text("Channels").font(m.font(.body, .semibold))
                         Spacer(minLength: 0)
@@ -47,10 +48,25 @@ struct AgentAccessView: View {
                                 .disabled(access.channelCounts(in: joined).allowed == 0)
                         }
                     }
-                    if channels.isEmpty { Text("No channels").foregroundStyle(colors.textSecondary) }
-                    let searchable = channels.count >= 8
-                    if searchable { SearchField(prompt: "Search channels", text: $search) }
-                    channelRows(channels, first: leading ?? Set(joined.map(\.id)), search: searchable ? search : "")
+                    if direct.count == listed.count { Text("No channels").foregroundStyle(colors.textSecondary) }
+                    let searchable = listed.count >= 8
+                    if searchable {
+                        SearchField(
+                            prompt: direct.isEmpty ? "Search channels" : "Search channels and people", text: $search)
+                    }
+                    let first = leading ?? Set(joined.map(\.id))
+                    let duplicates = Set(Dictionary(grouping: listed, by: \.name).filter { $0.value.count > 1 }.keys)
+                    let query = searchable ? search : ""
+                    let channels = matches(listed.filter { !$0.isDirect }, first: first, search: query)
+                    if channels.isEmpty, direct.count < listed.count {
+                        Text("No matching channels").foregroundStyle(colors.textSecondary)
+                    }
+                    rows(channels, duplicates: duplicates)
+                    let people = matches(direct, first: first, search: query)
+                    if !people.isEmpty {
+                        Text("Direct messages").font(m.font(.body, .semibold))
+                        rows(people, duplicates: duplicates)
+                    }
                 }
                 if !unavailable.isEmpty {
                     Text("Saved access to unavailable channels").font(m.font(.body, .semibold))
@@ -82,10 +98,10 @@ struct AgentAccessView: View {
         }
     }
 
-    @ViewBuilder private func channelRows(_ channels: [ChatRoom], first: Set<String>, search: String) -> some View {
+    /// The conversations a search leaves, those listed first on top and the rest by name.
+    private func matches(_ rooms: [ChatRoom], first: Set<String>, search: String) -> [ChatRoom] {
         let query = search.hasPrefix("#") ? String(search.dropFirst()) : search
-        let duplicates = Set(Dictionary(grouping: channels, by: \.name).filter { $0.value.count > 1 }.keys)
-        let results = channels.filter {
+        return rooms.filter {
             query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.contains(query)
         }.sorted {
             let (left, right) = (first.contains($0.id), first.contains($1.id))
@@ -93,15 +109,15 @@ struct AgentAccessView: View {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
-        if results.isEmpty, !query.isEmpty {
-            Text("No matching channels").foregroundStyle(colors.textSecondary)
-        }
+    }
+
+    private func rows(_ results: [ChatRoom], duplicates: Set<String>) -> some View {
         LazyVStack(spacing: 0) {
             ForEach(results) { room in
                 let duplicate = duplicates.contains(room.name)
                 HStack(spacing: m.sp8) {
-                    Image(systemName: room.channelSymbol).foregroundStyle(colors.textSecondary)
-                        .frame(width: m.sp16)
+                    Image(systemName: room.isDirect ? "person" : room.channelSymbol)
+                        .foregroundStyle(colors.textSecondary).frame(width: m.sp16)
                     VStack(alignment: .leading, spacing: m.sp2) {
                         Text(room.name).lineLimit(1)
                         if duplicate {

@@ -5,7 +5,7 @@ import Testing
 
 struct AgentAccessTests {
     // capability: agents.access
-    @Test("Settings counts only the channels the CLI can actually read and send to")
+    @Test("Settings counts only what the CLI can actually read and send to, direct messages apart from channels")
     func effectiveChannels() {
         let rooms = [
             ChatRoom(id: "!a:test", name: "general"),
@@ -15,16 +15,16 @@ struct AgentAccessTests {
         ]
         var access = AgentAccess(
             enabled: true, permissions: Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, .write) }))
-        let counts = access.channelCounts(in: rooms)
-        #expect(counts.allowed == 2)
-        #expect(counts.writable == 1)
+        #expect(access.summary(in: rooms) == "2 channels · 1 DM · 2 can send")
+        #expect(access.summary(in: Array(rooms.prefix(3))) == "2 channels · 1 can send")
+        #expect(access.summary(in: Array(rooms.suffix(2))) == "1 DM · 1 can send")
         access.enabled = false
         #expect(access.channelCounts(in: rooms).allowed == 0)
     }
 
     // capability: agents.access
     @Test(
-        "permission(for:) grants read/write on joined channels and rejects disabled, non-joined, spaces, and DMs"
+        "permission(for:) grants read/write on joined channels and direct messages and rejects disabled, non-joined and spaces"
     )
     func permissionPolicy() {
         let publicRead = ChatRoom(id: "!pub-r:example.org", name: "general")
@@ -57,7 +57,7 @@ struct AgentAccessTests {
         #expect(active.permission(for: explicitOff) == .off)
         #expect(active.permission(for: unlisted) == .off)
         #expect(active.permission(for: space) == .off)
-        #expect(active.permission(for: dm) == .off)
+        #expect(active.permission(for: dm) == .write)
         #expect(active.permission(for: invited) == .off)
         #expect(active.permission(for: left) == .off)
         #expect(active.permission(for: banned) == .off)

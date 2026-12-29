@@ -11,7 +11,7 @@ struct AgentAccess: Codable, Equatable {
     var permissions: [String: AgentPermission] = [:]
 
     func permission(for room: ChatRoom) -> AgentPermission {
-        guard enabled, Self.isEligibleChannel(room) else { return .off }
+        guard enabled, Self.isEligible(room) else { return .off }
         let permission = permissions[room.id] ?? .off
         return permission == .write && room.canPostMessages == false ? .read : permission
     }
@@ -26,7 +26,17 @@ struct AgentAccess: Codable, Equatable {
         return counts
     }
 
-    static func isEligibleChannel(_ room: ChatRoom) -> Bool {
-        room.membership == "join" && !room.isSpace && !room.isDirect
+    /// What is open, in a line: direct messages apart from channels, and only when there are any.
+    func summary(in rooms: [ChatRoom]) -> String {
+        let counts = channelCounts(in: rooms)
+        let direct = rooms.count { $0.isDirect && permission(for: $0) != .off }
+        let channels = counts.allowed - direct
+        var parts: [String] = []
+        if channels > 0 || direct == 0 { parts.append(channels == 1 ? "1 channel" : "\(channels) channels") }
+        if direct > 0 { parts.append(direct == 1 ? "1 DM" : "\(direct) DMs") }
+        return (parts + ["\(counts.writable) can send"]).joined(separator: " · ")
     }
+
+    /// A channel or direct message the account is in.
+    static func isEligible(_ room: ChatRoom) -> Bool { room.membership == "join" && !room.isSpace }
 }

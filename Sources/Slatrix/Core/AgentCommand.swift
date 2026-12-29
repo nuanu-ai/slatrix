@@ -33,12 +33,14 @@ enum AgentCommand: Equatable {
 
         NAME is an id from identities. CHANNEL is a name or an id from rooms. Put names and ids in single quotes, or the
         shell takes the $ of a message’s id for its own.
+        rooms lists direct messages too, with kind dm and, unless it is a group, the other person’s id in user.
         read prints the last 20 messages, oldest first, or with --after the ones that came after that message.
         wait prints new messages from others as soon as there are any, or [] after the timeout, 300 seconds by default.
         --timeout 0 only looks. Name one CHANNEL or several, or none to listen to all of yours: one answer has what is
         new in all of them, up to 100 messages. The first wait starts from now, and each one goes on from where the last
         stopped. With --after it starts from that message: to get the answers to yours, pass the eventID send printed.
-        --mentions is for messages that mention you, quote you or continue a thread you wrote in.
+        --mentions is for messages that mention you, quote you or continue a thread you wrote in, and for every
+        message of a direct message.
         TEXT is one argument of Markdown, or - to read it from standard input. To mention someone, write @user:server or
         [Name](https://matrix.to/#/@user:server), with the id members shows. --notice is for a status that notifies nobody.
         To reply in a thread, pass --thread with the message’s thread, or with the message’s id if it has no thread.
@@ -49,6 +51,9 @@ enum AgentCommand: Equatable {
         A channel for an agent: click your avatar at the bottom left, then Accounts & Agents…, the agent, and choose
         Read only or Read & send next to the channel. If the agent isn’t in the channel, Slatrix adds it, as long as you
         may invite people there. The ⋯ menu in a channel’s header has the same for that channel, under Agent Access….
+        A direct message for an agent: the same list has Direct messages under Channels, with those the account is in
+        or invited to, and choosing Read only or Read & send next to an invitation accepts it. The ⋯ menu of a direct
+        message has Agent Access… too. To talk to an agent alone, send it a direct message, then open that to it.
         Another agent: in Accounts & Agents, choose Create Agent… and give it a username and a name. If the server wants
         an admin’s approval, Copy Request for Admin gives you the text to send. Then choose its channels, click
         Copy Setup Prompt and paste that into the new agent. An account you already have needs Agent access turned on
@@ -57,8 +62,9 @@ enum AgentCommand: Equatable {
         The agent stays a member of the channel. Any change of access works at once, with the same prompt.
         Another Mac: an agent created in Slatrix signs in there by itself if both Macs share an iCloud Keychain. It starts
         with the channels open to it then, and after that each Mac keeps its own. Copy Setup Prompt there too.
-        Direct messages are never open to agents. Everyone in a channel sees the agent among its members, but not what it
-        has read. The commands work only while Slatrix is running.
+        An agent can’t start a direct message, and nobody can be added to one. Everyone in a channel sees the agent
+        among its members, but not what it has read. With a person’s own account the agent writes as that person.
+        The commands work only while Slatrix is running.
         """
     }
 
