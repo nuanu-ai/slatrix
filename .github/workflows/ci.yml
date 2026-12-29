@@ -302,15 +302,14 @@ jobs:
             scripts/settle-android-emulator.sh
             ./android/gradlew -p android :app:connectedDebugAndroidTest --console=plain
             pipx run --spec uv==0.10.3 uv run android/tests/reading.py --serial emulator-5554
-      - name: Upload Android results
-        if: always()
+      - name: Upload what a failed run left
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: android-results-${{ matrix.name }}
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: ignore
           path: |
-            android/app/build/outputs/apk/
             android/app/build/reports/
             android/app/build/outputs/roborazzi/
             android/lint-rules/build/reports/
