@@ -517,19 +517,20 @@ import Observation
             let access = access(for: service)
             let allowed = service.rooms.filter { access.permission(for: $0) != .off }
             // What may be an ID is never a name, so a channel can't take the messages meant for one closed to the agent.
-            // Nor does a person answer to #, whatever they call themselves.
+            // A direct message goes by its ID alone: its name is the other person's to choose, and could be a channel's.
             let matches = allowed.filter {
-                if target.hasPrefix("!") { return $0.id == target }
-                if $0.isDirect { return !target.hasPrefix("#") && target == $0.name }
-                return target == $0.name || target == "#" + $0.name
+                target.hasPrefix("!") || $0.isDirect ? $0.id == target : target == $0.name || target == "#" + $0.name
             }
             if matches.count > 1 {
                 throw MatrixServiceError.request("Several channels have that name. Use an id from rooms.")
             }
             guard let room = matches.first else {
                 guard !allowed.isEmpty else { throw noChannels }
+                let names = allowed.filter { !$0.isDirect }.map(\.name)
                 throw MatrixServiceError.request(
-                    "This account has no channel “\(target)”. It has \(list(allowed.map(\.name))). "
+                    "This account has no channel “\(target)”. "
+                        + (names.isEmpty ? "" : "It has \(list(names)). ")
+                        + (names.count < allowed.count ? "A direct message goes by its id from rooms. " : "")
                         + "Others can be opened to it in Slatrix, in Accounts & Agents.")
             }
             if write && access.permission(for: room) != .write {

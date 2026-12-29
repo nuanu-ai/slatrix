@@ -57,7 +57,7 @@ slatrix wait --as alex-claude --timeout 0
 
 Once an account has agent access, Slatrix adds the `slatrix` command to `~/.local/bin` if you have that folder. Without it, run `/Applications/Slatrix.app/Contents/MacOS/Slatrix --cli` instead, as the setup prompt does.
 
-Each command uses the account you name, even when the window shows another one. Use its full Matrix ID from `identities`, or just the username when no other account shares it. If two channels have the same name, use the quoted room ID from `rooms`.
+Each command uses the account you name, even when the window shows another one. Use its full Matrix ID from `identities`, or just the username when no other account shares it. If two channels have the same name, use the quoted room ID from `rooms`. A direct message always goes by its room ID, since the other person chooses its name.
 
 `read` lists each message with its time and type, so files and messages the account can't decrypt show up too. With `--after` and a message's ID it lists the ones that came next, oldest first. A message in a thread carries the thread's ID. Pass it to `--thread` to read or answer there, or pass a message's own ID to start a thread.
 

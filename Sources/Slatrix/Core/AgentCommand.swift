@@ -33,7 +33,8 @@ enum AgentCommand: Equatable {
 
         NAME is an id from identities. CHANNEL is a name or an id from rooms. Put names and ids in single quotes, or the
         shell takes the $ of a message’s id for its own.
-        rooms lists direct messages too, with kind dm and the other person’s id in user when there is just one.
+        rooms lists direct messages too, with kind dm and the other person’s id in user when there is just one. For a
+        direct message CHANNEL is its id, never a name.
         read prints the last 20 messages, oldest first, or with --after the ones that came after that message.
         wait prints new messages from others as soon as there are any, or [] after the timeout, 300 seconds by default.
         --timeout 0 only looks. Name one CHANNEL or several, or none to listen to all of yours: one answer has what is

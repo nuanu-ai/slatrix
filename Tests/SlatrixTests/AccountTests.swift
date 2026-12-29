@@ -565,7 +565,7 @@ struct AccountTests {
     }
 
     // capability: agents.direct
-    @Test("A direct message opens to an agent like a channel: listed with its person, and answered once it is let in")
+    @Test("A direct message opens to an agent like a channel: listed with its person, and answered by its ID alone")
     func directMessage() async throws {
         let scratch = try TemporaryDirectory()
         let accounts = agents(in: scratch)
@@ -573,7 +573,7 @@ struct AccountTests {
         let bot = try accounts.signIn(
             "@bot:example.org", client: FakeClient(rooms: [room]), in: scratch, access: AgentAccess(enabled: true))
         bot.rooms = [ChatRoom(id: room.id(), name: "Anna", isDirect: true, partnerID: "@anna:example.org")]
-        let send = ["send", "--as", "bot", "Anna", "hi"]
+        let send = ["send", "--as", "bot", room.id(), "hi"]
         await #expect(throws: (any Error).self) { try await accounts.execute(send) }
         try await accounts.setPermission(.write, for: bot, in: room.id())
         let listed = try await accounts.execute(["rooms", "--as", "bot"])
@@ -582,10 +582,13 @@ struct AccountTests {
                 ["id": room.id(), "name": "Anna", "access": "write", "kind": "dm", "user": "@anna:example.org"]
             ])
         _ = try await accounts.execute(send)
-        // A person named like a channel never gets what was meant for the channel, with the # in their name or not.
-        await #expect(throws: (any Error).self) { try await accounts.execute(["send", "--as", "bot", "#Anna", "x"]) }
-        bot.rooms[0].name = "#Anna"
-        await #expect(throws: (any Error).self) { try await accounts.execute(["send", "--as", "bot", "#Anna", "x"]) }
+        // A person chooses their own name, so it is no address: it could be a channel's.
+        for name in ["Anna", "#Anna"] {
+            do {
+                _ = try await accounts.execute(["send", "--as", "bot", name, "x"])
+                Issue.record("\(name) reached the direct message")
+            } catch { #expect(error.localizedDescription.contains("goes by its id")) }
+        }
         #expect(room.raw.all.count == 1)
     }
 
