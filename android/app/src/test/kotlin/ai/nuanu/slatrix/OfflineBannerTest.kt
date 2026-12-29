@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.onNodeWithContentDescription
 import kotlin.math.abs
 import android.app.Application
+import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -71,7 +73,8 @@ class OfflineBannerTest {
         assertTrue("Green again once it's back", near(colors.presenceActive, dot()))
     }
 
-    @Test fun waitingForTheServerSaysReconnectingAndOffersRetry() {
+    // capability: app.offline-banner
+    @Test fun waitingForTheServerSaysReconnectingAndOffersToTryNowOnlyOnceThatHasTakenLong() {
         val connection = MutableStateFlow(ConnectionState.Reconnecting)
         var retried = false
         val rooms = RoomListState(listOf(RoomSummary("!general:example.org", "general", false, "", UnreadBadge.None, "G", 0)),
@@ -82,10 +85,16 @@ class OfflineBannerTest {
         val reconnecting = hasText("Reconnecting…")
         compose.waitUntil(5_000) { compose.onAllNodes(reconnecting).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasText("You’re offline", substring = true)).assertDoesNotExist()
-        compose.onNodeWithText("Retry").performClick()
+        // While it reconnects there is nothing to press.
+        compose.onNode(hasClickAction() and hasAnySibling(reconnecting)).assertDoesNotExist()
+
+        connection.value = ConnectionState.Stalled
+        val stalled = hasText("Can’t connect. Still trying…")
+        compose.onNode(stalled).assertExists()
+        compose.onNodeWithText("Try now").performClick()
         assertTrue(retried)
         connection.value = ConnectionState.Connected
-        compose.waitUntil(5_000) { compose.onAllNodes(reconnecting).fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(stalled).fetchSemanticsNodes().isEmpty() }
     }
 
     // capability: auth.sign-in
