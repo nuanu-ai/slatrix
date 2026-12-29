@@ -517,10 +517,11 @@ import Observation
             let access = access(for: service)
             let allowed = service.rooms.filter { access.permission(for: $0) != .off }
             // What may be an ID is never a name, so a channel can't take the messages meant for one closed to the agent.
-            // Nor is a person a channel, whatever they call themselves.
+            // Nor does a person answer to #, whatever they call themselves.
             let matches = allowed.filter {
-                target.hasPrefix("!")
-                    ? $0.id == target : target == $0.name || !$0.isDirect && target == "#" + $0.name
+                if target.hasPrefix("!") { return $0.id == target }
+                if $0.isDirect { return !target.hasPrefix("#") && target == $0.name }
+                return target == $0.name || target == "#" + $0.name
             }
             if matches.count > 1 {
                 throw MatrixServiceError.request("Several channels have that name. Use an id from rooms.")
@@ -746,9 +747,12 @@ extension Accounts {
             guard let user = service.user?.id,
                 let target = conversationsToAdd(for: service).first(where: { $0.id == roomID })
             else { throw changed }
-            // What the account had here before it left is gone before it is back, not once the new choice is saved.
+            // What the account had here before it left gives way to the new choice before it is back, not after.
             var value = access(for: service)
-            if value.permissions.removeValue(forKey: roomID) != nil { try save(value, for: service) }
+            if value.permissions[roomID] != nil {
+                value.permissions[roomID] = permission
+                try save(value, for: service)
+            }
             if target.isDirect {
                 _ = try await service.acceptInvitation(roomID)
             } else {

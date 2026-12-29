@@ -582,7 +582,9 @@ struct AccountTests {
                 ["id": room.id(), "name": "Anna", "access": "write", "kind": "dm", "user": "@anna:example.org"]
             ])
         _ = try await accounts.execute(send)
-        // A person named like a channel never gets what was meant for the channel.
+        // A person named like a channel never gets what was meant for the channel, with the # in their name or not.
+        await #expect(throws: (any Error).self) { try await accounts.execute(["send", "--as", "bot", "#Anna", "x"]) }
+        bot.rooms[0].name = "#Anna"
         await #expect(throws: (any Error).self) { try await accounts.execute(["send", "--as", "bot", "#Anna", "x"]) }
         #expect(room.raw.all.count == 1)
     }
@@ -639,6 +641,9 @@ struct AccountTests {
         try await accounts.setPermission(.write, for: bot, in: room.id())
         #expect(room.joined)
         #expect(accounts.access(for: bot).permissions == [room.id(): .write])
+        // The list still shows the invitation for a moment, and a second choice then must not cost the first.
+        await #expect(throws: (any Error).self) { try await accounts.setPermission(.read, for: bot, in: room.id()) }
+        #expect(accounts.access(for: bot).permissions == [room.id(): .read])
         await #expect(throws: (any Error).self) {
             try await accounts.setPermission(.read, for: other, in: room.id())
         }
@@ -647,7 +652,7 @@ struct AccountTests {
     }
 
     // capability: agents.access
-    @Test("An agent that comes back to a conversation has nothing of its old access until the new choice is saved")
+    @Test("An agent that comes back to a conversation has the access just chosen from the start, never its old one")
     func comingBack() async throws {
         let root = try TemporaryDirectory()
         let accounts = agents(in: root)
@@ -663,7 +668,7 @@ struct AccountTests {
         try #require(await eventually { client.joinGate.isWaiting })
         // The room list can show it joined before the join itself answers.
         bot.rooms = [ChatRoom(id: channel.id(), name: "project")]
-        #expect(accounts.access(for: bot).permission(for: bot.rooms[0]) == .off)
+        #expect(accounts.access(for: bot).permission(for: bot.rooms[0]) == .read)
         client.joinGate.release()
         try await adding.value
         #expect(accounts.access(for: bot).permission(for: bot.rooms[0]) == .read)
