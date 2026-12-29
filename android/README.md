@@ -71,4 +71,5 @@ Render Home, DMs, You and a conversation with fictional data, without signing in
 ```
 
 The PNGs land in `app/build/outputs/roborazzi/`, in both themes and with
-larger text for some. Android CI attaches them with its test reports and APKs.
+larger text for some. When a check fails, Android CI attaches them with its
+reports for a week.
