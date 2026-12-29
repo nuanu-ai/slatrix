@@ -7,7 +7,7 @@ struct ConnectionHealthTests {
     struct Case: Decodable {
         let name: String
         let network: Bool?
-        let foreground, running, responded, interrupted, previouslyConnected: Bool
+        let foreground, running, responded, interrupted, previouslyConnected, stalled: Bool
         let state: ConnectionHealth
         let label: String
     }
@@ -18,7 +18,7 @@ struct ConnectionHealthTests {
             let state = ConnectionHealth.resolve(
                 network: row.network, foreground: row.foreground,
                 running: row.running, responded: row.responded, interrupted: row.interrupted,
-                previouslyConnected: row.previouslyConnected)
+                previouslyConnected: row.previouslyConnected, stalled: row.stalled)
             #expect(state == row.state, "\(row.name)")
             #expect(state.label == row.label, "\(row.name)")
         }
@@ -35,6 +35,24 @@ struct ConnectionHealthTests {
             MatrixConnectionFeedback(
                 state: .offline, isRetrying: false, canRetry: false, errorMessage: ConnectionHealth.offline.label))
         #expect(matrix.connectionSymbol == "wifi.slash")
+    }
+
+    // capability: app.offline-banner
+    @MainActor @Test("The notice offers to try now once connecting has taken long, and never while it is under way")
+    func tryNowAfterALongWait() {
+        let matrix = MatrixService.scratch()
+        matrix.applyConnection(
+            MatrixConnectionFeedback(
+                state: .connecting, isRetrying: false, canRetry: true,
+                errorMessage: ConnectionHealth.reconnecting.label))
+        #expect(!matrix.offersToTryNow)
+        matrix.applyConnection(
+            MatrixConnectionFeedback(
+                state: .connecting, isRetrying: true, canRetry: false, errorMessage: ConnectionHealth.stalled.label))
+        #expect(matrix.offersToTryNow && matrix.connectionLost)
+        matrix.applyConnection(
+            MatrixConnectionFeedback(state: .running, isRetrying: false, canRetry: false, errorMessage: nil))
+        #expect(!matrix.offersToTryNow)
     }
 
     // capability: app.own-presence

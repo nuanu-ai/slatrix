@@ -572,6 +572,29 @@ class LiveChannelScreenTest {
         compose.onNodeWithText("2 members").assertDoesNotExist()
     }
 
+    // capability: app.offline-banner
+    @Test fun aChannelsHeaderSaysItIsReconnectingInPlaceOfItsMemberLine() {
+        val connection = mutableStateOf(ConnectionState.Reconnecting)
+        compose.setContent {
+            SlatrixTheme {
+                CompositionLocalProvider(LocalConnection provides connection.value) {
+                    LiveChannelScreen(room.copy(memberCount = 3), ConversationState(loading = false, hasMore = false),
+                        ComposerState(loading = false), {}, {}, {}, {}, {}, {}, {}, {})
+                }
+            }
+        }
+        val members = hasText("3 members")
+        compose.waitUntil(5_000) { compose.onAllNodes(members).fetchSemanticsNodes().isEmpty() }
+        // The header reads as one button, so its lines are told apart inside it.
+        val name = compose.onNodeWithText("design", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val said = compose.onNodeWithText("Reconnecting…", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("Under the channel's name", said.left == name.left && said.top >= name.bottom)
+
+        compose.runOnIdle { connection.value = ConnectionState.Connected }
+        compose.waitUntil(5_000) { compose.onAllNodes(members).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Reconnecting…").assertDoesNotExist()
+    }
+
     @Test fun aPrivateChannelsIntroShowsItsLockRatherThanAHash() {
         compose.setContent {
             SlatrixTheme {

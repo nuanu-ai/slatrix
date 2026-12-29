@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.onNodeWithContentDescription
 import kotlin.math.abs
 import android.app.Application
+import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -71,53 +73,72 @@ class OfflineBannerTest {
         assertTrue("Green again once it's back", near(colors.presenceActive, dot()))
     }
 
-    @Test fun waitingForTheServerSaysReconnectingAndOffersRetry() {
+    private val rooms = RoomListState(listOf(RoomSummary("!general:example.org", "general", false, "", UnreadBadge.None, "G", 0)),
+        loading = false, spacesKnown = true)
+
+    /** Whether what says this stands on the header's line, beside your avatar. */
+    private fun inTheHeader(text: String): Boolean {
+        val you = compose.onNodeWithContentDescription("You").fetchSemanticsNode().boundsInRoot
+        val said = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
+        return said.top >= you.top && said.bottom <= you.bottom
+    }
+
+    // capability: app.offline-banner
+    @Test fun theHeaderSaysItIsReconnectingInPlaceOfItsTitleAndABannerOffersToTryNowOnlyOnceThatHasTakenLong() {
         val connection = MutableStateFlow(ConnectionState.Reconnecting)
         var retried = false
-        val rooms = RoomListState(listOf(RoomSummary("!general:example.org", "general", false, "", UnreadBadge.None, "G", 0)),
-            loading = false, spacesKnown = true)
         compose.setContent {
             SlatrixTheme { ProvideConnection(connection, { retried = true }) { LiveHomeScreen("@alex:example.org", rooms, {}, {}, {}) } }
         }
-        val reconnecting = hasText("Reconnecting…")
-        compose.waitUntil(5_000) { compose.onAllNodes(reconnecting).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNode(hasText("You’re offline", substring = true)).assertDoesNotExist()
-        compose.onNodeWithText("Retry").performClick()
+        val title = hasText("All conversations")
+        compose.waitUntil(5_000) { compose.onAllNodes(title).fetchSemanticsNodes().isEmpty() }
+        assertTrue(inTheHeader("Reconnecting…"))
+        // While it reconnects there is nothing to press.
+        compose.onNodeWithText("Try now").assertDoesNotExist()
+
+        connection.value = ConnectionState.Stalled
+        val stalled = hasText("Can’t connect. Still trying…")
+        compose.waitUntil(5_000) { compose.onAllNodes(stalled).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(title).assertExists()
+        compose.onNodeWithText("Try now").performClick()
         assertTrue(retried)
         connection.value = ConnectionState.Connected
-        compose.waitUntil(5_000) { compose.onAllNodes(reconnecting).fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(stalled).fetchSemanticsNodes().isEmpty() }
     }
 
     // capability: auth.sign-in
     @Test fun anExpiredSessionOffersToSignInAgainOverItsWorkspace() {
         var asked = false
         compose.setContent {
-            SlatrixTheme { ProvideConnection(MutableStateFlow(ConnectionState.Paused), onRetry = {}, onSignInAgain = { asked = true }) {
+            SlatrixTheme { ProvideConnection(MutableStateFlow(ConnectionState.Reconnecting), onRetry = {}, onSignInAgain = { asked = true }) {
                 LiveHomeScreen("@alex:example.org", RoomListState(loading = false), {}, {}, {}) } }
         }
         compose.onNodeWithText("Your session expired.").assertExists()
+        // It is the one thing said: the header doesn't say it is reconnecting over it.
+        compose.mainClock.advanceTimeBy(UiMetrics.ConnectionNoticeMillis + 100)
+        compose.onNodeWithText("Reconnecting…").assertDoesNotExist()
         compose.onNodeWithText("Sign in again").performClick()
         assertTrue(asked)
     }
 
     // capability: app.offline-banner
-    @Test fun theBannerShowsOnceADropLastsFloatsOverHomeAndLeavesWhenTheConnectionReturns() {
+    @Test fun theHeaderSaysOfflineOnceADropLastsNothingUnderItMovesAndItsTitleReturnsWithTheConnection() {
         val offline = MutableStateFlow(ConnectionState.Connected)
-        val rooms = RoomListState(listOf(RoomSummary("!general:example.org", "general", false, "", UnreadBadge.None, "G", 0)),
-            loading = false, spacesKnown = true)
         compose.setContent {
             SlatrixTheme { ProvideConnection(offline) { LiveHomeScreen("@alex:example.org", rooms, {}, {}, {}) } }
         }
         val before = compose.onNodeWithText("general").fetchSemanticsNode().boundsInRoot
-        val banner = hasText("You’re offline", substring = true)
+        val notice = hasText("You’re offline")
 
         offline.value = ConnectionState.Offline
         compose.waitForIdle()
-        compose.onNode(banner).assertDoesNotExist()
-        compose.waitUntil(5_000) { compose.onAllNodes(banner).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(notice).assertDoesNotExist()
+        compose.waitUntil(5_000) { compose.onAllNodes(notice).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(inTheHeader("You’re offline"))
         assertEquals("Nothing under it moves", before, compose.onNodeWithText("general").fetchSemanticsNode().boundsInRoot)
 
         offline.value = ConnectionState.Connected
-        compose.waitUntil(5_000) { compose.onAllNodes(banner).fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(notice).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("All conversations").assertExists()
     }
 }

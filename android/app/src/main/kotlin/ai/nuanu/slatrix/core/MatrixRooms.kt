@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -163,6 +164,8 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
     private val network: Flow<NetworkStatus> = emptyFlow(),
     private val presenceOf: suspend (String) -> String? = { serverPresence(client, it) },
     private val stalledSyncTimeoutMillis: Long = 20_000L, sendQuietMillis: Long = 120_000L,
+    private val silentSyncWait: suspend () -> Unit = { delay(90_000L) },
+    private val longWait: suspend () -> Unit = { delay(20_000L) },
     /** The messages the server had refused when the app last ran, and where to keep them for the next time. */
     refused: Set<String> = emptySet(), saveRefused: (Set<String>) -> Unit = {},
     /** Whether something waits to reach the send queues. */
@@ -192,6 +195,10 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
     private var isOffline = false
     private var syncRunning = false
     private var syncResponded = false
+    private var stalled = false
+    /** The wait under way before the notice says it can’t connect; 0 while there is none. */
+    private val longWaitNumber = MutableStateFlow(1L)
+    private var longWaits = 1L
     private var hasConnected = false
     private var networkAvailable: Boolean? = null
     private val sendQueues = RoomSendQueues(client, connection, foreground, sendQuietMillis, refused, saveRefused)
@@ -210,6 +217,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         try {
             coroutineScope {
                 launch { sync() }
+                launch { followLongWait() }
                 launch { refreshSpaces() }
                 launch { followPresence() }
                 add(client.rooms())
@@ -244,7 +252,12 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         return true
     }
 
-    fun retry() { retries.trySend(Unit); spaceRequests.trySend(SpaceRequest.Rebuild) }
+    /** Starts sync over at once, as Try now does, and has the notice say it is reconnecting again. */
+    fun retry() {
+        events.trySend(Event.TryNow)
+        retries.trySend(Unit)
+        spaceRequests.trySend(SpaceRequest.Rebuild)
+    }
 
     suspend fun close() { worker.cancelAndJoin() }
 
@@ -366,23 +379,50 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
             }
             is Event.Network -> if (event.generation == syncGeneration.get()) {
                 networkAvailable = event.available
-                if (!event.available || event.routeChanged) syncResponded = false
+                if (!event.available || event.routeChanged) { syncResponded = false; forgetLongWait() }
                 updateConnection()
             }
             is Event.Visibility -> if (event.generation == syncGeneration.get()) {
-                if (!event.visible) syncResponded = false
+                // Said here and not left to Paused: the app can be back in front before this is handled.
+                if (!event.visible) { syncResponded = false; forgetLongWait() }
+                updateConnection()
+            }
+            is Event.Unanswered -> if (event.generation == syncGeneration.get()) {
+                syncResponded = false
+                updateConnection()
+            }
+            Event.TryNow -> {
+                forgetLongWait()
+                updateConnection()
+            }
+            // A wait that ran out behind whatever started it over no longer counts.
+            is Event.WaitedLong -> if (event.wait == longWaitNumber.value) {
+                stalled = true
                 updateConnection()
             }
         }
     }
 
+    private fun forgetLongWait() {
+        stalled = false
+        longWaitNumber.value = 0L
+    }
+
     private fun updateConnection() {
         val next = ConnectionState.resolve(networkAvailable, foreground.value, syncRunning, syncResponded,
-            isOffline || error != null, hasConnected)
+            isOffline || error != null, hasConnected, stalled)
         val wasConnected = mutableConnection.value == ConnectionState.Connected
         if (mutableConnection.value != next) connectionLog.info(
             "event=connection state=$next network=$networkAvailable foreground=${foreground.value} running=$syncRunning responded=$syncResponded")
         mutableConnection.value = next
+        // Can’t connect is about how long the server has been silent, whatever was tried in between: only an answer,
+        // a lost or new network, the background or Try now starts that wait over.
+        when (next) {
+            ConnectionState.Connecting, ConnectionState.Reconnecting ->
+                if (longWaitNumber.value == 0L) longWaitNumber.value = ++longWaits
+            ConnectionState.Stalled -> Unit
+            else -> forgetLongWait()
+        }
         if (next == ConnectionState.Connected) {
             hasConnected = true
             // A network error pauses send queues; resume only after the server answers again.
@@ -597,11 +637,18 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         }
     }
 
+    private suspend fun followLongWait() = longWaitNumber.collectLatest { wait ->
+        if (wait == 0L) return@collectLatest
+        longWait()
+        events.trySend(Event.WaitedLong(wait))
+    }
+
     private suspend fun sync() {
         var failures = 0
         while (currentCoroutineContext().isActive) {
             val generation = syncGeneration.incrementAndGet()
             val ended = Channel<Unit>(Channel.CONFLATED)
+            val heard = MutableStateFlow(0L)
             val syncSettledAfterStart = AtomicBoolean(true)
             val failureStreak = AtomicInteger()
             var service: SyncService? = null
@@ -635,7 +682,7 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                         override fun onUpdate(state: RoomListServiceState) {
                             if (skipSnapshot) { skipSnapshot = false; return }
                             if (observer != responseGeneration.get()) return
-                            if (state.hasResponse) failureStreak.set(0)
+                            if (state.hasResponse) { failureStreak.set(0); heard.value++ }
                             events.trySend(Event.SyncResponse(state, generation, observer))
                         }
                     })
@@ -679,26 +726,38 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
                     }
                     // A silent proxy/VPN drop can blackhole a socket without any OS callback; recycle sync if Connecting/Reconnecting
                     // stalls, backing off past the SDK's 60s request timeout so legitimately slow initial syncs still complete.
+                    // Connected means the server keeps answering: a sync that waits for news is answered every half minute even
+                    // when there is none, so one that goes quiet for longer has stopped hearing the server and starts over too.
                     val watchdog = launch {
                         var stalls = 0
-                        combine(mutableConnection, attemptEpoch) { state, epoch -> state to epoch }.collectLatest { (state, _) ->
-                            if (state == ConnectionState.Connected || state == ConnectionState.Offline) {
-                                stalls = 0
-                                return@collectLatest
+                        suspend fun restart(silent: Boolean) = syncLock.withLock {
+                            if (!foreground.value || networkAvailableNow.get() == false ||
+                                silent != (mutableConnection.value == ConnectionState.Connected)) return@withLock
+                            if (!silent) stalls++
+                            connectionLog.info(if (silent) "event=sync_silent_restart" else "event=sync_stalled_restart attempt=$stalls")
+                            // What it says changes the connection, which would otherwise end this between the stop and the start.
+                            withContext(NonCancellable) {
+                                val retired = responseGeneration.incrementAndGet()
+                                events.trySend(Event.Unanswered(generation))
+                                stop(retired)
+                                startIfReady()
                             }
-                            if (state != ConnectionState.Connecting && state != ConnectionState.Reconnecting) return@collectLatest
-                            while (currentCoroutineContext().isActive) {
-                                val wait = minOf(stalledSyncTimeoutMillis shl minOf(stalls, 2), 65_000L)
-                                delay(wait)
-                                if (!foreground.value || networkAvailableNow.get() == false) return@collectLatest
-                                syncLock.withLock {
-                                    if (!foreground.value || networkAvailableNow.get() == false ||
-                                        mutableConnection.value == ConnectionState.Connected) return@withLock
-                                    stalls++
-                                    connectionLog.info("event=sync_stalled_restart attempt=$stalls")
-                                    val retired = responseGeneration.incrementAndGet()
-                                    stop(retired)
-                                    startIfReady()
+                        }
+                        // Connecting, reconnecting and saying it can't are one wait here, so the notice changing doesn't start it over.
+                        val settled = mutableConnection.map { state ->
+                            state.takeIf { it == ConnectionState.Connected || it == ConnectionState.Offline || it == ConnectionState.Paused }
+                        }.distinctUntilChanged()
+                        combine(settled, attemptEpoch, heard) { state, _, _ -> state }.collectLatest { state ->
+                            when (state) {
+                                ConnectionState.Offline, ConnectionState.Paused -> stalls = 0
+                                ConnectionState.Connected -> {
+                                    stalls = 0
+                                    silentSyncWait()
+                                    restart(silent = true)
+                                }
+                                else -> {
+                                    delay(minOf(stalledSyncTimeoutMillis shl minOf(stalls, 2), 65_000L))
+                                    restart(silent = false)
                                 }
                             }
                         }
@@ -797,6 +856,10 @@ class MatrixRooms(scope: CoroutineScope, internal val client: Client, private va
         data class SyncResponse(val state: RoomListServiceState, val generation: Long, val observer: Long) : Event
         data class Network(val available: Boolean, val generation: Long, val routeChanged: Boolean) : Event
         data class Visibility(val visible: Boolean, val generation: Long) : Event
+        /** The server has yet to answer this connection; [stalled] once a full wait has passed without it. */
+        data class Unanswered(val generation: Long) : Event
+        data object TryNow : Event
+        data class WaitedLong(val wait: Long) : Event
         data class Presence(val dots: Map<String, ai.nuanu.slatrix.core.Presence>) : Event
         data class Typing(val id: String, val typing: Boolean, val room: Followed) : Event
     }

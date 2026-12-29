@@ -1,15 +1,17 @@
 import Foundation
 
 enum ConnectionHealth: String, Codable {
-    case connecting, connected, offline, reconnecting, paused
+    case connecting, connected, offline, reconnecting, stalled, paused
 
+    /// `stalled`: a full wait has passed without an answer from the server.
     static func resolve(
         network: Bool?, foreground: Bool = true, running: Bool, responded: Bool,
-        interrupted: Bool, previouslyConnected: Bool
+        interrupted: Bool, previouslyConnected: Bool, stalled: Bool
     ) -> Self {
         if !foreground { return .paused }
         if network == false { return .offline }
         if running && responded { return .connected }
+        if stalled { return .stalled }
         if interrupted || previouslyConnected { return .reconnecting }
         return .connecting
     }
@@ -20,6 +22,7 @@ enum ConnectionHealth: String, Codable {
         case .connected: "Connected"
         case .offline: "You’re offline"
         case .reconnecting: "Reconnecting…"
+        case .stalled: "Can’t connect. Still trying…"
         case .paused: "Paused"
         }
     }

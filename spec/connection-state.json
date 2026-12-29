@@ -1,13 +1,18 @@
 {
   "cases": [
-    {"name":"launch before any response","network":null,"foreground":true,"running":false,"responded":false,"interrupted":false,"previouslyConnected":false,"state":"connecting","label":"Connecting…"},
-    {"name":"tasks started but server has not answered","network":true,"foreground":true,"running":true,"responded":false,"interrupted":false,"previouslyConnected":false,"state":"connecting","label":"Connecting…"},
-    {"name":"server answered","network":true,"foreground":true,"running":true,"responded":true,"interrupted":false,"previouslyConnected":false,"state":"connected","label":"Connected"},
-    {"name":"network not yet observed but server answered","network":null,"foreground":true,"running":true,"responded":true,"interrupted":false,"previouslyConnected":false,"state":"connected","label":"Connected"},
-    {"name":"network lost while tasks still report running","network":false,"foreground":true,"running":true,"responded":true,"interrupted":false,"previouslyConnected":true,"state":"offline","label":"You’re offline"},
-    {"name":"internet works but server cannot be reached","network":true,"foreground":true,"running":false,"responded":false,"interrupted":true,"previouslyConnected":false,"state":"reconnecting","label":"Reconnecting…"},
-    {"name":"network returned but sync has not answered","network":true,"foreground":true,"running":true,"responded":false,"interrupted":false,"previouslyConnected":true,"state":"reconnecting","label":"Reconnecting…"},
-    {"name":"old response cannot make a stopped sync connected","network":true,"foreground":true,"running":false,"responded":true,"interrupted":true,"previouslyConnected":true,"state":"reconnecting","label":"Reconnecting…"},
-    {"name":"hidden application has paused its live connection","network":true,"foreground":false,"running":true,"responded":true,"interrupted":false,"previouslyConnected":true,"state":"paused","label":"Paused"}
+    {"name":"launch before any response","network":null,"foreground":true,"running":false,"responded":false,"interrupted":false,"previouslyConnected":false,"stalled":false,"state":"connecting","label":"Connecting…"},
+    {"name":"tasks started but server has not answered","network":true,"foreground":true,"running":true,"responded":false,"interrupted":false,"previouslyConnected":false,"stalled":false,"state":"connecting","label":"Connecting…"},
+    {"name":"server answered","network":true,"foreground":true,"running":true,"responded":true,"interrupted":false,"previouslyConnected":false,"stalled":false,"state":"connected","label":"Connected"},
+    {"name":"network not yet observed but server answered","network":null,"foreground":true,"running":true,"responded":true,"interrupted":false,"previouslyConnected":false,"stalled":false,"state":"connected","label":"Connected"},
+    {"name":"network lost while tasks still report running","network":false,"foreground":true,"running":true,"responded":true,"interrupted":false,"previouslyConnected":true,"stalled":false,"state":"offline","label":"You’re offline"},
+    {"name":"internet works but server cannot be reached","network":true,"foreground":true,"running":false,"responded":false,"interrupted":true,"previouslyConnected":false,"stalled":false,"state":"reconnecting","label":"Reconnecting…"},
+    {"name":"network returned but sync has not answered","network":true,"foreground":true,"running":true,"responded":false,"interrupted":false,"previouslyConnected":true,"stalled":false,"state":"reconnecting","label":"Reconnecting…"},
+    {"name":"old response cannot make a stopped sync connected","network":true,"foreground":true,"running":false,"responded":true,"interrupted":true,"previouslyConnected":true,"stalled":false,"state":"reconnecting","label":"Reconnecting…"},
+    {"name":"hidden application has paused its live connection","network":true,"foreground":false,"running":true,"responded":true,"interrupted":false,"previouslyConnected":true,"stalled":false,"state":"paused","label":"Paused"},
+    {"name":"a full wait since reconnecting without an answer","network":true,"foreground":true,"running":true,"responded":false,"interrupted":false,"previouslyConnected":true,"stalled":true,"state":"stalled","label":"Can’t connect. Still trying…"},
+    {"name":"a full wait on first launch without an answer","network":true,"foreground":true,"running":true,"responded":false,"interrupted":false,"previouslyConnected":false,"stalled":true,"state":"stalled","label":"Can’t connect. Still trying…"},
+    {"name":"a full wait while the server cannot be reached","network":true,"foreground":true,"running":false,"responded":false,"interrupted":true,"previouslyConnected":true,"stalled":true,"state":"stalled","label":"Can’t connect. Still trying…"},
+    {"name":"a lost network outranks a long wait","network":false,"foreground":true,"running":true,"responded":false,"interrupted":false,"previouslyConnected":true,"stalled":true,"state":"offline","label":"You’re offline"},
+    {"name":"an answer ends a long wait","network":true,"foreground":true,"running":true,"responded":true,"interrupted":false,"previouslyConnected":true,"stalled":true,"state":"connected","label":"Connected"}
   ]
 }

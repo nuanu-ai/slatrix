@@ -3792,22 +3792,15 @@ private struct ToolbarGrid: Layout {
 private struct ConnectionBanner: View {
     let matrix: MatrixService
     let onRetry: () -> Void
-    @EnvironmentObject private var appearance: AppearanceStore
     @State private var shown = false
     var body: some View {
         let notice = matrix.connectionErrorMessage
         let text = ConnectionHealth.bannerText(notice: notice, queuedCount: matrix.queuedSendCount)
         ZStack {
             if shown, let text {
-                Banner(
-                    text: text,
-                    symbol: matrix.isRetryingConnection ? nil : matrix.connectionSymbol
-                ) {
-                    if matrix.isRetryingConnection {
-                        Text("Retrying…").foregroundStyle(appearance.colors.textSecondary)
-                    } else if matrix.canRetryConnection {
-                        Button("Retry", action: onRetry)
-                    }
+                // While it connects there is nothing to press; once that has taken long, trying now is.
+                Banner(text: text, symbol: matrix.connectionSymbol) {
+                    if matrix.offersToTryNow { Button("Try now", action: onRetry) }
                 }.transition(.opacity)
             }
         }

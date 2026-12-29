@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.*
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
@@ -53,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import ai.nuanu.slatrix.ui.designsystem.BackProgressCoordinator
 import ai.nuanu.slatrix.ui.designsystem.LocalBackProgress
+import ai.nuanu.slatrix.core.ConnectionState
 import ai.nuanu.slatrix.ui.designsystem.Motion
 import ai.nuanu.slatrix.ui.designsystem.isMotionReduced
 import ai.nuanu.slatrix.ui.designsystem.isSystemMotionReduced
@@ -533,6 +535,7 @@ private fun HomeSearchBar(space: String?, onClick: () -> Unit) {
 @Composable
 private fun HomeHeader(tab: HomeTab, userId: String, userAvatarUrl: String?, state: RoomListState, selectedSpaceId: String?, onSpace: (String?) -> Unit, onYou: () -> Unit) {
     var switching by remember { mutableStateOf(false) }
+    val status = connectionStatus()
     // The avatar's touch target overhangs its picture, so the end gutter is smaller and the picture lines up with the list.
     Row(Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = UiMetrics.HeaderRow)
         .padding(start = UiMetrics.GapLarge, end = UiMetrics.GapTiny), verticalAlignment = Alignment.CenterVertically) {
@@ -546,14 +549,12 @@ private fun HomeHeader(tab: HomeTab, userId: String, userAvatarUrl: String?, sta
                         val loading = space == null && selectedSpaceId != null
                         WorkspaceIcon(space, UiMetrics.HeaderAvatar, loading)
                         Spacer(Modifier.width(UiMetrics.GapMedium))
-                        HeaderTitle(space?.name ?: if (loading) "" else "All conversations", Modifier.weight(1f, fill = false))
-                        Spacer(Modifier.width(UiMetrics.GapSmall))
-                        Icon(SlackIcons.ChevronDown, null, Modifier.size(UiMetrics.Icon), tint = SlatrixTheme.colors.textSecondary)
+                        HeaderTitle(space?.name ?: if (loading) "" else "All conversations", status, switches = true)
                     }
                 }
-                HomeTab.Dms -> HeaderTitle("Direct messages")
-                HomeTab.Activity -> HeaderTitle("Activity")
-                HomeTab.Later -> HeaderTitle("Later")
+                HomeTab.Dms -> HeaderTitle("Direct messages", status)
+                HomeTab.Activity -> HeaderTitle("Activity", status)
+                HomeTab.Later -> HeaderTitle("Later", status)
             }
         }
         Box(Modifier.sizeIn(minWidth = UiMetrics.Touch, minHeight = UiMetrics.Touch)
@@ -602,9 +603,20 @@ private fun WorkspaceIcon(space: SpaceSummary?, size: Dp, loading: Boolean = fal
     }
 }
 
+/** The screen's title, with its chevron where it [switches] workspaces, or what the connection is doing while it is down. */
 @Composable
-private fun HeaderTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun HeaderTitle(text: String, status: ConnectionState?, switches: Boolean = false) {
+    val style = MaterialTheme.typography.titleLarge
+    Crossfade(status, animationSpec = Motion.gentle(), label = "title") { status ->
+        if (status != null) ConnectionStatus(status, style)
+        else Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text, Modifier.weight(1f, fill = false), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (switches) {
+                Spacer(Modifier.width(UiMetrics.GapSmall))
+                Icon(SlackIcons.ChevronDown, null, Modifier.size(UiMetrics.Icon), tint = SlatrixTheme.colors.textSecondary)
+            }
+        }
+    }
 }
 
 private enum class HomeSection(val label: String) {

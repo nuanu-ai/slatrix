@@ -12,7 +12,7 @@ class ConnectionStateTest {
             val row = value.asJsonObject
             val state = ConnectionState.resolve(row["network"].takeUnless { it.isJsonNull }?.asBoolean,
                 row["foreground"].asBoolean, row["running"].asBoolean, row["responded"].asBoolean,
-                row["interrupted"].asBoolean, row["previouslyConnected"].asBoolean)
+                row["interrupted"].asBoolean, row["previouslyConnected"].asBoolean, row["stalled"].asBoolean)
             assertEquals(row["name"].asString, row["state"].asString, state.name.lowercase())
             assertEquals(row["name"].asString, row["label"].asString, state.label)
         }
