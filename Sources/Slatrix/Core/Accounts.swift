@@ -493,7 +493,8 @@ import Observation
     /// After ten seconds the answer goes out anyway: the conversation is there, and asking again could start another.
     private func listed(_ id: String, in service: MatrixService) async {
         let deadline = ContinuousClock.now + .seconds(10)
-        while ContinuousClock.now < deadline,
+        // Whoever asked may be gone by now, and a cancelled wait would come straight back round.
+        while !Task.isCancelled, ContinuousClock.now < deadline,
             !service.rooms.contains(where: { $0.id == id && AgentAccess.isEligible($0) && $0.isDirect })
         {
             let (changes, changed) = AsyncStream.makeStream(of: Void.self)
@@ -585,8 +586,9 @@ import Observation
                     if let partner = room.partnerID { listed["user"] = partner }
                     return listed
                 })
-        case .direct(let name, let user):
+        case .direct(let name, let typed):
             let service = try account(name)
+            let user = try PeopleMapping.validatedID(typed)
             let session = service.notificationSessionID
             func allowed() -> Bool {
                 let value = access(for: service)
@@ -623,8 +625,10 @@ import Observation
                         + "It can be opened in Slatrix, in Accounts & Agents.")
             }
             await listed(id, in: service)
-            guard allowed(), access(for: service).permissions[id] == level else { throw changed }
-            return try json(["id": id, "kind": "dm", "user": user, "access": level.rawValue])
+            // What it may do there now: less than was saved where no one may write, nothing if a person closed it.
+            let now = service.rooms.first { $0.id == id }.map { access(for: service).permission(for: $0) } ?? level
+            guard allowed(), now != .off else { throw changed }
+            return try json(["id": id, "kind": "dm", "user": user, "access": now.rawValue])
         case .members(let name, let target):
             let service = try account(name)
             let session = service.notificationSessionID

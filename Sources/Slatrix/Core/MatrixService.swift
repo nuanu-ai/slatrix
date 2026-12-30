@@ -6044,12 +6044,20 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         return nil
     }
-    func createDM(userID: String) async throws -> String { try await startDM(userID: userID).id }
-    /// With whether this call made the conversation.
+    func createDM(userID: String) async throws -> String {
+        _ = try requireClient()
+        let token = sessionGeneration
+        let id = try await people.directRoom(userID: userID)
+        guard sessionGeneration == token else { throw CancellationError() }
+        requestRefresh()
+        return id
+    }
+    /// A new conversation with this person, for a caller that has looked and found none: nothing there is reused or
+    /// changed. Says whether this call made it, since one being started this moment comes back instead.
     func startDM(userID: String) async throws -> (id: String, created: Bool) {
         _ = try requireClient()
         let token = sessionGeneration
-        let room = try await people.startDirectRoom(userID: userID)
+        let room = try await people.startDirectRoom(userID: userID, reusing: false)
         guard sessionGeneration == token else { throw CancellationError() }
         requestRefresh()
         return room

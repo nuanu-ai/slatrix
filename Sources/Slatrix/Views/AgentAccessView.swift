@@ -61,16 +61,16 @@ struct AgentAccessView: View {
                         }
                     }
                 }
+                let searchable = listed.count >= 8
+                let query = searchable ? search : ""
                 if access.enabled || !listed.isEmpty {
                     let direct = listed.filter(\.isDirect)
-                    let searchable = listed.count >= 8
                     if searchable {
                         SearchField(
                             prompt: direct.isEmpty ? "Search channels" : "Search channels and people", text: $search)
                     }
                     let first = leading ?? Set(joined.map(\.id))
                     let duplicates = Set(Dictionary(grouping: listed, by: \.name).filter { $0.value.count > 1 }.keys)
-                    let query = searchable ? search : ""
                     let channels = matches(listed.filter { !$0.isDirect }, first: first, search: query)
                     let people = matches(direct, first: first, search: query)
                     // A search shows what it found, and says once when that is nothing.
@@ -91,7 +91,7 @@ struct AgentAccessView: View {
                         }
                     }
                 }
-                if !unavailable.isEmpty {
+                if !unavailable.isEmpty, query.isEmpty {
                     section("Saved access to unavailable channels") {
                         ForEach(unavailable.sorted(), id: \.self) { id in
                             HStack(spacing: m.sp8) {

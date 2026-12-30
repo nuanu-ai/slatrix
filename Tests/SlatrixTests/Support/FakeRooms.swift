@@ -146,9 +146,12 @@ final class FakeClient: Client, @unchecked Sendable {
     /// The rooms this account made, as it asked for them.
     private let creations = Recorder<CreateRoomParameters>()
     var created: [CreateRoomParameters] { creations.all }
+    let createGate = Gate()
     override func createRoom(request: CreateRoomParameters) async throws -> String {
         creations.append(request)
-        return "!made\(creations.all.count):example.org"
+        let made = "!made\(creations.all.count):example.org"
+        await createGate.wait()
+        return made
     }
     /// The direct messages the account says it is in, by how many times it has been asked before.
     var directRooms: (Int) -> [Room] = { _ in [] }

@@ -251,8 +251,10 @@ enum PeopleMapping {
         return plaintext.map { ($0, false) }
     }
 
-    /// With whether this call made the conversation: one that was already there is no new one.
-    func startDirectRoom(userID: String) async throws -> (id: String, created: Bool) {
+    /// With whether this call made the conversation: one that was already there is no new one. A caller that has
+    /// looked and may change nothing passes `reusing` false: then nothing there is looked up again or encrypted, and
+    /// the room is asked for with no wait in between.
+    func startDirectRoom(userID: String, reusing: Bool = true) async throws -> (id: String, created: Bool) {
         let id = try PeopleMapping.validatedID(userID)
         guard let client else { throw MatrixServiceError.signedOut }
         let ownID = try client.userId()
@@ -270,7 +272,7 @@ enum PeopleMapping {
                 if try client.getRoom(roomId: pending) == nil { return (pending, false) }
                 self.pendingDirectRooms[id] = nil
             }
-            if let found = try await self.existing(client, with: id, ownID: ownID, session: session) {
+            if reusing, let found = try await self.existing(client, with: id, ownID: ownID, session: session) {
                 if found.encrypted { return (found.room.id(), false) }
                 let plaintext = found.room
                 if plaintext.membership() == .joined,

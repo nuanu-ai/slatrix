@@ -85,14 +85,15 @@ struct AgentAccessHostedTests {
     }
 
     // capability: agents.access
-    @Test("A search that finds no one says so once, under no heading")
+    @Test("A search that finds nothing says so once, with no heading and nothing else under it")
     func searchFindsNothing() async throws {
         _ = NSApplication.shared
         VoiceOver.listen()
         defer { VoiceOver.done() }
         let people = (1...8).map { ChatRoom(id: "!\($0):example.org", name: "Person \($0)", isDirect: true) }
         let view = AgentAccessView(
-            name: "bot", rooms: people, access: AgentAccess(enabled: true), error: .constant(nil),
+            name: "bot", rooms: people,
+            access: AgentAccess(enabled: true, permissions: ["!gone:example.org": .read]), error: .constant(nil),
             setEnabled: { _ in }, setPermission: { _, _ in })
         let hosting = NSHostingView(
             rootView: view.environmentObject(AppearanceStore()).environment(\.metrics, Metrics(zoom: 1)))
@@ -103,16 +104,17 @@ struct AgentAccessHostedTests {
             window.contentView = nil
             window.close()
         }
-        try #require(await eventually { !accessible("Person 8", in: hosting).isEmpty })
-        #expect(reads("No channels", in: hosting) && reads("Direct messages", in: hosting))
+        let headings = ["Channels", "No channels", "Direct messages", "Saved access"]
+        try #require(await eventually { lines(reading: "Person 8", in: hosting) == 1 })
+        #expect(headings.map { lines(reading: $0, in: hosting) } == [1, 1, 1, 1])
         func fields(in view: NSView) -> [NSTextField] {
             [view as? NSTextField].compactMap { $0 } + view.subviews.flatMap(fields)
         }
         let field = try #require(fields(in: hosting).first { $0.isEditable })
         try #require(window.makeFirstResponder(field))
         window.firstResponder?.insertText("zzz")
-        try #require(await eventually { reads("No matches", in: hosting) })
-        #expect(!reads("No channels", in: hosting) && !reads("Direct messages", in: hosting))
+        try #require(await eventually { lines(reading: "No matches", in: hosting) == 1 })
+        #expect(headings.map { lines(reading: $0, in: hosting) } == [0, 0, 0, 0])
     }
 }
 

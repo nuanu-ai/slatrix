@@ -18,16 +18,14 @@ import AppKit
     return nil
 }
 
-/// Whether VoiceOver reads a line of text in `view` that says `text`. A line has no label: it is its own value.
-@MainActor func reads(_ text: String, in view: NSView) -> Bool {
+/// How many lines of text VoiceOver reads in `view` that say `text`. A line has no label: it is its own value.
+@MainActor func lines(reading text: String, in view: NSView) -> Int {
     view.layoutSubtreeIfNeeded()
-    func walk(_ element: AnyObject) -> Bool {
-        if (element.accessibilityRole?() ?? nil) == .staticText,
-            accessibilityText(element, #selector(NSAccessibilityProtocol.accessibilityValue))?.contains(text) == true
-        {
-            return true
-        }
-        return (element.accessibilityChildren?() ?? []).contains { walk($0 as AnyObject) }
+    func walk(_ element: AnyObject) -> Int {
+        let line =
+            (element.accessibilityRole?() ?? nil) == .staticText
+            && accessibilityText(element, #selector(NSAccessibilityProtocol.accessibilityValue))?.contains(text) == true
+        return (line ? 1 : 0) + (element.accessibilityChildren?() ?? []).map { walk($0 as AnyObject) }.reduce(0, +)
     }
     return walk(view)
 }
