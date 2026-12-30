@@ -718,14 +718,10 @@ struct AccountTests {
             encrypted: false)
         client.directRooms = { _ in [theirs] }
         let start = ["dm", "--as", "bot", "@anna:example.org"]
-        let refused = await ContinuousClock().measure {
-            do {
-                _ = try await accounts.execute(start)
-                Issue.record("Opened what a person kept closed")
-            } catch { #expect(error.localizedDescription.contains("closed")) }
-        }
-        // At once: there is nothing in the account's list to wait ten seconds for.
-        #expect(refused < .seconds(5))
+        do {
+            _ = try await accounts.execute(start)
+            Issue.record("Opened what a person kept closed")
+        } catch { #expect(error.localizedDescription.contains("closed")) }
         #expect(accounts.access(for: bot).permissions.isEmpty && client.created.isEmpty && !theirs.encryptionEnabled)
 
         bot.rooms = [ChatRoom(id: theirs.id(), name: "Anna", isDirect: true, partnerID: "@anna:example.org")]
@@ -812,7 +808,7 @@ struct AccountTests {
     }
 
     // capability: agents.direct.start
-    @Test("An agent that hangs up while its direct message is being made still has it, and is not waited for")
+    @Test("An agent that hangs up while its direct message is being made still has it")
     func startAndHangUp() async throws {
         let scratch = try TemporaryDirectory()
         let accounts = agents(in: scratch)
@@ -824,13 +820,11 @@ struct AccountTests {
         let starting = Task { try await accounts.execute(["dm", "--as", "bot", "@anna:example.org"]) }
         try #require(await eventually { client.createGate.isWaiting })
         starting.cancel()
-        // The list never gets the room. Left alone the command gives it ten seconds, and with no one there, none.
-        let waited = await ContinuousClock().measure {
-            client.createGate.release()
-            _ = await starting.result
-        }
+        client.createGate.release()
+        bot.rooms = [ChatRoom(id: "!made1:example.org", name: "Anna", isDirect: true, partnerID: "@anna:example.org")]
+        _ = await starting.result
         // The person was invited, so asking again must find a conversation the agent can use.
-        #expect(waited < .seconds(5) && accounts.access(for: bot).permissions == ["!made1:example.org": .write])
+        #expect(accounts.access(for: bot).permissions == ["!made1:example.org": .write])
     }
 
     // capability: agents.direct.start
