@@ -8,6 +8,8 @@ enum AgentCommand: Equatable {
     case wait(String, [String], thread: String?, after: String?, mentionsOnly: Bool, seconds: Int)
     case send(String, String, thread: String?, notice: Bool, String)
     case members(String, String)
+    /// With a person, by their ID.
+    case direct(String, String)
     case react(String, String, String, String)
     case upload(String, String, path: String, thread: String?, caption: String?)
     /// Into a folder, under the file's own name.
@@ -30,11 +32,15 @@ enum AgentCommand: Equatable {
         \(command) search --as NAME WORDS [CHANNEL…] [--limit 1…100]
         \(command) react --as NAME CHANNEL ID EMOJI
         \(command) members --as NAME CHANNEL
+        \(command) dm --as NAME USER
 
         NAME is an id from identities. CHANNEL is a name or an id from rooms. Put names and ids in single quotes, or the
         shell takes the $ of a message’s id for its own.
         rooms lists direct messages too, with kind dm and the other person’s id in user when there is just one. For a
         direct message CHANNEL is its id, never a name.
+        dm prints the id of your direct message with USER, a full id like @anna:example.org. If you have none it
+        starts one: the person gets an invitation, and reads what you send once they accept it. A person has to let
+        your account start direct messages first.
         read prints the last 20 messages, oldest first, or with --after the ones that came after that message.
         wait prints new messages from others as soon as there are any, or [] after the timeout, 300 seconds by default.
         --timeout 0 only looks. Name one CHANNEL or several, or none to listen to all of yours: one answer has what is
@@ -55,16 +61,18 @@ enum AgentCommand: Equatable {
         A direct message for an agent: the same list has Direct messages under Channels, with those the account is in
         or invited to, and choosing Read only or Read & send next to an invitation accepts it. The ⋯ menu of a direct
         message has Agent Access… too. To talk to an agent alone, send it a direct message, then open that to it.
+        An agent that writes first: on the agent’s page, turn on Start direct messages. It can then start one with
+        anyone, and those it starts are open to it.
         Another agent: in Accounts & Agents, choose Create Agent… and give it a username and a name. If the server wants
         an admin’s approval, Copy Request for Admin gives you the text to send. Then choose its channels, click
-        Copy Setup Prompt and paste that into the new agent. An account you already have needs Agent access turned on
-        instead. Each agent needs its own account and prompt: Slatrix can’t tell which agent runs a command.
+        Copy next to Setup prompt and paste that into the new agent. An account you already have needs Agent access
+        turned on instead. Each agent needs its own account and prompt: Slatrix can’t tell which agent runs a command.
         Taking access away: choose Off next to the channel, or turn off Agent access above the list to close them all.
         The agent stays a member of the channel. Any change of access works at once, with the same prompt.
         Another Mac: an agent created in Slatrix signs in there by itself if both Macs share an iCloud Keychain. It starts
-        with what is open to it then, and after that each Mac keeps its own. Copy Setup Prompt there too.
-        An agent can’t start a direct message, and Slatrix adds no agent to one. Everyone in a channel sees the agent
-        among its members, but not what it has read. With a person’s own account the agent writes as that person.
+        with what is open to it then, and after that each Mac keeps its own. Copy the setup prompt there too.
+        Slatrix adds no agent to a direct message. Everyone in a channel sees the agent among its members, but not
+        what it has read. With a person’s own account the agent writes as that person.
         The commands work only while Slatrix is running.
         """
     }
@@ -155,6 +163,7 @@ enum AgentCommand: Equatable {
         switch (args[0], args.count) {
         case ("rooms", 3): self = .rooms(name)
         case ("members", 4): self = .members(name, args[3])
+        case ("dm", 4) where args[3].hasPrefix("@"): self = .direct(name, args[3])
         case ("react", 6) where args[4].hasPrefix("$"): self = .react(name, args[3], args[4], args[5])
         case ("upload", 5...):
             guard let options = Self.options(args[5...], taking: ["--thread", "--caption"]) else { throw invalid }

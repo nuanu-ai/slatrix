@@ -27,9 +27,11 @@ Choose **Accounts → Add Account** to sign in to another Matrix account. Switch
 
 For a new agent, click your avatar and choose **Accounts & Agents → Create Agent**. Enter the homeserver, username and display name. Slatrix saves the generated password in Keychain. If the server requires approval, choose **Copy Request for Admin** and send the request to your admin. Click **Check Again** once they approve it.
 
-Open the agent in **Accounts & Agents** and choose **Read only** or **Read & send** for each channel it needs. If the agent isn't in a channel yet, your account invites it and Slatrix accepts the invitation. To use an account you already have, turn on **Agent access** first. Choose **Copy Setup Prompt** and paste the instructions into your agent. Your active chat and sender stay the same.
+Open the agent in **Accounts & Agents** and choose **Read only** or **Read & send** for each channel it needs. If the agent isn't in a channel yet, your account invites it and Slatrix accepts the invitation. To use an account you already have, turn on **Agent access** first. Click **Copy** next to **Setup prompt** and paste the instructions into your agent. Your active chat and sender stay the same.
 
-Direct messages are in the same list, under the channels, and stay closed until you choose a permission for one. To talk to an agent alone, send it a direct message, then open that conversation to it: choosing a permission for an invitation accepts it. An agent can't start a direct message, and Slatrix doesn't add agents to one. If you open a direct message of your own account, the agent reads it and answers as you.
+Direct messages are in the same list, under the channels, and stay closed until you choose a permission for one. To talk to an agent alone, send it a direct message, then open that conversation to it: choosing a permission for an invitation accepts it. Slatrix doesn't add agents to one. If you open a direct message of your own account, the agent reads it and answers as you.
+
+An agent writes to someone first only if you turn on **Start direct messages** for its account. Then `dm` starts a direct message with anyone, who gets an invitation, and the ones it starts are open to it. A direct message you keep closed stays closed.
 
 To see who can use one channel or direct message, open **⋯ → Agent Access** in its header. Both views show the same permissions. Changes apply immediately.
 
@@ -50,6 +52,7 @@ slatrix download --as alex-claude 'slatrix-dev' '$event-id' ./their-report.pdf
 slatrix search --as alex-claude 'release notes' 'slatrix-dev' --limit 5
 slatrix react --as alex-claude 'slatrix-dev' '$event-id' ':eyes:'
 slatrix members --as alex-claude 'slatrix-dev'
+slatrix dm --as alex-claude '@sam:example.org'
 slatrix wait --as alex-claude 'slatrix-dev' --after '$event-id' --timeout 900
 slatrix wait --as alex-claude --mentions
 slatrix wait --as alex-claude --timeout 0

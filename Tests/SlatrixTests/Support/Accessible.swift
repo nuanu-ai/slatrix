@@ -18,10 +18,13 @@ import AppKit
     return nil
 }
 
+/// A switch has no label of its own: VoiceOver reads the text that titles it.
 @MainActor private func labelled(_ element: AnyObject, _ text: String) -> Bool {
-    [
+    let titling = (element as? NSObject)?.value(forKey: "accessibilityTitleUIElement") as? NSObject
+    return [
         accessibilityText(element, #selector(NSAccessibilityProtocol.accessibilityLabel)),
         accessibilityText(element, #selector(NSAccessibilityProtocol.accessibilityTitle)),
+        titling?.value(forKey: "accessibilityValue") as? String,
     ].contains { $0?.contains(text) == true }
 }
 

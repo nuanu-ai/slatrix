@@ -488,6 +488,27 @@ import Observation
         places[store] = saved
     }
 
+    /// A conversation the account has just entered is in its list a moment later, and no command finds it before.
+    private func listed(_ id: String, in service: MatrixService) async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline,
+            !service.rooms.contains(where: { $0.id == id && AgentAccess.isEligible($0) })
+        {
+            let (changes, changed) = AsyncStream.makeStream(of: Void.self)
+            withObservationTracking {
+                _ = service.rooms
+            } onChange: {
+                changed.finish()
+            }
+            let late = Task {
+                try? await Task.sleep(until: deadline)
+                changed.finish()
+            }
+            for await _ in changes {}
+            late.cancel()
+        }
+    }
+
     func execute(_ arguments: [String], delivery: AgentDelivery = AgentDelivery()) async throws -> String {
         let command = try AgentCommand(arguments)
         func json(_ value: some Encodable) throws -> String {
@@ -562,6 +583,44 @@ import Observation
                     if let partner = room.partnerID { listed["user"] = partner }
                     return listed
                 })
+        case .direct(let name, let user):
+            let service = try account(name)
+            let session = service.notificationSessionID
+            func allowed() -> Bool {
+                service.notificationSessionID == session && access(for: service).startsDirect == true
+            }
+            guard allowed() else {
+                throw MatrixServiceError.request(
+                    "This account can’t start direct messages. "
+                        + "To change that, turn on Start direct messages for it in Slatrix, in Accounts & Agents.")
+            }
+            let before = service.rooms.filter(AgentAccess.isEligible)
+            var id = before.first { $0.isDirect && $0.partnerID == user }?.id
+            // Whoever wrote first is answered where they wrote, so two people never have two conversations.
+            if id == nil, let invitation = await service.directInvitation(from: user) {
+                _ = try await service.acceptInvitation(invitation)
+                id = invitation
+            }
+            let made: String
+            if let id { made = id } else { made = try await service.createDM(userID: user) }
+            guard allowed() else { throw changed }
+            if let existing = before.first(where: { $0.id == made }) {
+                // Starting a conversation is no way into one a person has kept closed, with all that was said in it.
+                guard access(for: service).permission(for: existing) != .off else {
+                    throw MatrixServiceError.request(
+                        "This account has a direct message with \(user) that is closed to it. "
+                            + "It can be opened in Slatrix, in Accounts & Agents.")
+                }
+            } else {
+                var value = access(for: service)
+                value.permissions[made] = .write
+                try save(value, for: service)
+                await listed(made, in: service)
+            }
+            // No name: a conversation just started has none yet, and rooms tells it once it has.
+            let level = service.rooms.first { $0.id == made && AgentAccess.isEligible($0) }
+                .map { access(for: service).permission(for: $0) }
+            return try json(["id": made, "kind": "dm", "user": user, "access": (level ?? .write).rawValue])
         case .members(let name, let target):
             let service = try account(name)
             let session = service.notificationSessionID

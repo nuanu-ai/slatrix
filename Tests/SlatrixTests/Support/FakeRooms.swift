@@ -143,6 +143,14 @@ final class FakeClient: Client, @unchecked Sendable {
         joins.append(roomIdOrAlias)
         return room
     }
+    /// The rooms this account made, as it asked for them.
+    private let creations = Recorder<CreateRoomParameters>()
+    var created: [CreateRoomParameters] { creations.all }
+    override func createRoom(request: CreateRoomParameters) async throws -> String {
+        creations.append(request)
+        return "!made\(creations.all.count):example.org"
+    }
+    override func getDmRooms(userId: String) throws -> [Room] { [] }
     override func spaceService() async -> SpaceService { spaces }
     override func addRecentEmoji(emoji: String) async throws {}
     /// Coming back to the app asks for your profile; the server doesn't answer.

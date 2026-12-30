@@ -39,7 +39,13 @@ struct AccountSettings<CurrentActions: View>: View {
                         AgentAccessView(
                             name: user.id, rooms: selected.rooms,
                             others: accounts.conversationsToAdd(for: selected), access: accounts.access(for: selected),
-                            changing: accounts.changing[store] ?? [:], error: $error
+                            changing: accounts.changing[store] ?? [:],
+                            setStartsDirect: { starts in
+                                guard selected.agentStoreID == store else { throw MatrixServiceError.signedOut }
+                                var next = accounts.access(for: selected)
+                                next.startsDirect = starts
+                                try accounts.save(next, for: selected)
+                            }, error: $error
                         ) { enabled in
                             guard selected.agentStoreID == store else { throw MatrixServiceError.signedOut }
                             var next = accounts.access(for: selected)

@@ -6035,6 +6035,15 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         requestRefresh()
     }
+    /// The direct message this person invited the account to and it hasn't answered, if there is one.
+    func directInvitation(from userID: String) async -> String? {
+        for room in rooms where room.membership == "invite" && room.isDirect && !room.isSpace {
+            if let invited = try? requireRoom(room.id), (try? await invited.inviter())?.userId == userID {
+                return room.id
+            }
+        }
+        return nil
+    }
     func createDM(userID: String) async throws -> String {
         _ = try requireClient()
         let token = sessionGeneration

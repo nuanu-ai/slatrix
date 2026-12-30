@@ -58,6 +58,31 @@ struct AgentAccessHostedTests {
         try #require(await eventually { !accessible("#dev", in: hosting).isEmpty })
         #expect(!accessible("Anna", in: hosting).isEmpty && accessible("#Anna", in: hosting).isEmpty)
     }
+
+    // capability: agents.direct.start
+    @Test("The switch that lets an agent start direct messages is on the page before the account has any")
+    func startingDirectMessages() async throws {
+        _ = NSApplication.shared
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let chosen = Recorder<Bool>()
+        let view = AgentAccessView(
+            name: "bot", rooms: [ChatRoom(id: "!dev:example.org", name: "dev")], access: AgentAccess(enabled: true),
+            setStartsDirect: { chosen.append($0) }, error: .constant(nil), setEnabled: { _ in },
+            setPermission: { _, _ in })
+        let hosting = NSHostingView(
+            rootView: view.environmentObject(AppearanceStore()).environment(\.metrics, Metrics(zoom: 1)))
+        let window = offscreenWindow(NSSize(width: 600, height: 600))
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        try #require(await eventually { !accessible("Start direct messages", in: hosting).isEmpty })
+        try #require(accessible("Start direct messages", in: hosting).first as? NSControl).performClick(nil)
+        #expect(await eventually { chosen.all == [true] })
+    }
 }
 
 @MainActor
