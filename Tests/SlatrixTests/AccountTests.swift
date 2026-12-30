@@ -718,10 +718,14 @@ struct AccountTests {
             encrypted: false)
         client.directRooms = { _ in [theirs] }
         let start = ["dm", "--as", "bot", "@anna:example.org"]
-        do {
-            _ = try await accounts.execute(start)
-            Issue.record("Opened what a person kept closed")
-        } catch { #expect(error.localizedDescription.contains("closed")) }
+        let refused = await ContinuousClock().measure {
+            do {
+                _ = try await accounts.execute(start)
+                Issue.record("Opened what a person kept closed")
+            } catch { #expect(error.localizedDescription.contains("closed")) }
+        }
+        // At once: there is nothing in the account's list to wait ten seconds for.
+        #expect(refused < .seconds(5))
         #expect(accounts.access(for: bot).permissions.isEmpty && client.created.isEmpty && !theirs.encryptionEnabled)
 
         bot.rooms = [ChatRoom(id: theirs.id(), name: "Anna", isDirect: true, partnerID: "@anna:example.org")]
