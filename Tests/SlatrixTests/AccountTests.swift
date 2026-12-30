@@ -681,18 +681,20 @@ struct AccountTests {
         try accounts.save(AgentAccess(enabled: true, startsDirect: true), for: bot)
         var answer: String?
         let starting = Task { answer = try await accounts.execute(start) }
-        try #require(await eventually { !accounts.access(for: bot).permissions.isEmpty })
-        let made = try #require(accounts.access(for: bot).permissions.first { $0.value == .write }?.key)
+        try #require(await eventually { client.created.count == 1 })
+        let made = "!made1:example.org"
         #expect(client.created.map(\.invite) == [["@anna:example.org"]] && client.created.first?.isDirect == true)
-        // The account's list has it a moment later, and knows it as a direct message later still. The answer waits
-        // for both: the next command looks in the list, and a reply in what looks like a channel is not heard.
+        // The account's list has it a moment later, and knows it as a direct message later still. The answer and
+        // the access wait for both: the next command looks in the list, a reply in what looks like a channel is not
+        // heard, and a channel answers to its name.
         let room = FakeOpenRoom(made, cached: [])
         client.roomList.append(room)
         bot.rooms = [invitation, ChatRoom(id: made, name: "Anna")]
         await drainMainActor()
-        #expect(answer == nil)
+        #expect(answer == nil && accounts.access(for: bot).permissions.isEmpty)
         bot.rooms = [invitation, ChatRoom(id: made, name: "Anna", isDirect: true, partnerID: "@anna:example.org")]
         try await starting.value
+        #expect(accounts.access(for: bot).permissions == [made: .write])
         #expect(
             try JSONDecoder().decode([String: String].self, from: Data(try #require(answer).utf8)) == [
                 "id": made, "access": "write", "kind": "dm", "user": "@anna:example.org",
@@ -733,9 +735,13 @@ struct AccountTests {
         bot.rooms[0].canPostMessages = false
         let limited = try JSONDecoder().decode([String: String].self, from: Data(await accounts.execute(start).utf8))
         #expect(limited["access"] == "read")
-        // Closed again by a person's choice of Off, which is kept.
-        try await accounts.setPermission(.off, for: bot, in: theirs.id())
-        await #expect(throws: MatrixServiceError.self) { _ = try await accounts.execute(start) }
+        // Closed again, with Off kept in what is saved.
+        try accounts.save(
+            AgentAccess(enabled: true, permissions: [theirs.id(): .off], startsDirect: true), for: bot)
+        do {
+            _ = try await accounts.execute(start)
+            Issue.record("Opened what a person closed")
+        } catch { #expect(error.localizedDescription.contains("closed")) }
         #expect(client.created.isEmpty && !theirs.encryptionEnabled)
     }
 
@@ -780,31 +786,29 @@ struct AccountTests {
         await #expect(throws: MatrixServiceError.self) { _ = try await start("@anna:example.org").value }
         #expect(client.created.isEmpty)
 
-        // While the room is being made: it is made, and closed to the agent.
+        // While the room is being made, or while the account's list catches up: it is made, and closed to the agent.
         client.directRooms = { _ in [] }
-        try accounts.save(allowed, for: bot)
-        client.createGate.arm()
-        let making = start("@anna:example.org")
-        try #require(await eventually { client.createGate.isWaiting })
-        try accounts.save(AgentAccess(enabled: true, startsDirect: false), for: bot)
-        client.createGate.release()
-        await #expect(throws: MatrixServiceError.self) { _ = try await making.value }
-        #expect(client.created.count == 1 && accounts.access(for: bot).permissions.isEmpty)
-
-        // While it waits for the account's list: the answer never goes out.
-        try accounts.save(allowed, for: bot)
-        let waiting = start("@boris:example.org")
-        try #require(await eventually { !accounts.access(for: bot).permissions.isEmpty })
-        let made = try #require(accounts.access(for: bot).permissions.keys.first)
-        var off = accounts.access(for: bot)
-        off.enabled = false
-        try accounts.save(off, for: bot)
-        bot.rooms = [ChatRoom(id: made, name: "Boris", isDirect: true, partnerID: "@boris:example.org")]
-        await #expect(throws: MatrixServiceError.self) { _ = try await waiting.value }
+        for (step, user) in ["@anna:example.org", "@boris:example.org"].enumerated() {
+            try accounts.save(allowed, for: bot)
+            if step == 0 { client.createGate.arm() }
+            let made = "!made\(step + 1):example.org"
+            let starting = start(user)
+            if step == 0 {
+                try #require(await eventually { client.createGate.isWaiting })
+            } else {
+                try #require(await eventually { client.created.count == 2 })
+                await drainMainActor()
+            }
+            try accounts.save(AgentAccess(enabled: true, startsDirect: false), for: bot)
+            client.createGate.release()
+            bot.rooms = [ChatRoom(id: made, name: "New", isDirect: true, partnerID: user)]
+            await #expect(throws: MatrixServiceError.self) { _ = try await starting.value }
+            #expect(client.created.count == step + 1 && accounts.access(for: bot).permissions.isEmpty)
+        }
     }
 
     // capability: agents.direct.start
-    @Test("An agent that hangs up while its new direct message is not listed yet is not waited for")
+    @Test("An agent that hangs up while its direct message is being made still has it, and is not waited for")
     func startAndHangUp() async throws {
         let scratch = try TemporaryDirectory()
         let accounts = agents(in: scratch)
@@ -812,14 +816,38 @@ struct AccountTests {
         let bot = try accounts.signIn(
             "@bot:example.org", client: client, in: scratch, access: AgentAccess(enabled: true, startsDirect: true))
         bot.people.attach(client)
+        client.createGate.arm()
         let starting = Task { try await accounts.execute(["dm", "--as", "bot", "@anna:example.org"]) }
-        try #require(await eventually { !accounts.access(for: bot).permissions.isEmpty })
+        try #require(await eventually { client.createGate.isWaiting })
+        starting.cancel()
         // The list never gets the room. Left alone the command gives it ten seconds, and with no one there, none.
         let waited = await ContinuousClock().measure {
-            starting.cancel()
+            client.createGate.release()
             _ = await starting.result
         }
-        #expect(waited < .seconds(5))
+        // The person was invited, so asking again must find a conversation the agent can use.
+        #expect(waited < .seconds(5) && accounts.access(for: bot).permissions == ["!made1:example.org": .write])
+    }
+
+    // capability: agents.direct.start
+    @Test("A direct message that turns up while one is being started is left as it is")
+    func startBesidePlain() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let client = FakeClient()
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: client, in: scratch, access: AgentAccess(enabled: true, startsDirect: true))
+        bot.people.attach(client)
+        let theirs = DirectRoom(
+            "!anna:example.org", members: [roomMember("@me:example.org"), roomMember("@anna:example.org")],
+            encrypted: false)
+        // Not there when the agent looks. A person's click would look again, find it and turn encryption on in it.
+        client.directRooms = { $0 == 0 ? [] : [theirs] }
+        let starting = Task { try await accounts.execute(["dm", "--as", "bot", "@anna:example.org"]) }
+        try #require(await eventually { client.created.count == 1 })
+        bot.rooms = [ChatRoom(id: "!made1:example.org", name: "Anna", isDirect: true, partnerID: "@anna:example.org")]
+        _ = try await starting.value
+        #expect(!theirs.encryptionEnabled && accounts.access(for: bot).permissions == ["!made1:example.org": .write])
     }
 
     // capability: agents.direct.start
