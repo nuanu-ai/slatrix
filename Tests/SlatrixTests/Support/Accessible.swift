@@ -18,6 +18,20 @@ import AppKit
     return nil
 }
 
+/// Whether VoiceOver reads a line of text in `view` that says `text`. A line has no label: it is its own value.
+@MainActor func reads(_ text: String, in view: NSView) -> Bool {
+    view.layoutSubtreeIfNeeded()
+    func walk(_ element: AnyObject) -> Bool {
+        if (element.accessibilityRole?() ?? nil) == .staticText,
+            accessibilityText(element, #selector(NSAccessibilityProtocol.accessibilityValue))?.contains(text) == true
+        {
+            return true
+        }
+        return (element.accessibilityChildren?() ?? []).contains { walk($0 as AnyObject) }
+    }
+    return walk(view)
+}
+
 /// A switch has no label of its own: VoiceOver reads the text that titles it.
 @MainActor private func labelled(_ element: AnyObject, _ text: String) -> Bool {
     let titling = (element as? NSObject)?.value(forKey: "accessibilityTitleUIElement") as? NSObject

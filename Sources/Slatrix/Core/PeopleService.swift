@@ -59,7 +59,7 @@ enum PeopleMapping {
     private var searchTask: Task<Void, Never>?
     private var profileTask: Task<Void, Never>?
     private var knownStatusSupport: Bool?
-    private var directTasks: [String: Task<String, Error>] = [:]
+    private var directTasks: [String: Task<(id: String, created: Bool), Error>] = [:]
     private var pendingDirectRooms: [String: String] = [:]
 
     func attach(_ client: Client?) {
@@ -222,46 +222,66 @@ enum PeopleMapping {
         }
     }
 
-    func directRoom(userID: String) async throws -> String {
+    func directRoom(userID: String) async throws -> String { try await startDirectRoom(userID: userID).id }
+
+    /// The conversation with just this person the account is in, an encrypted one first. Changes nothing.
+    func existingDirectRoom(userID: String) async throws -> String? {
+        let id = try PeopleMapping.validatedID(userID)
+        guard let client else { throw MatrixServiceError.signedOut }
+        return try await existing(client, with: id, ownID: client.userId(), session: generation)?.room.id()
+    }
+
+    private func existing(
+        _ client: Client, with id: String, ownID: String, session: UUID
+    ) async throws -> (room: Room, encrypted: Bool)? {
+        var plaintext: Room?
+        for room in try client.getDmRooms(userId: id).sorted(by: { $0.id() < $1.id() })
+        where room.membership() == .joined {
+            try checkSession(session)
+            let direct = await room.isDirect()
+            try checkSession(session)
+            guard direct else { continue }
+            guard try await exactMembers(room, ownID: ownID, targetID: id, session: session) else { continue }
+            let encrypted = await room.isEncrypted()
+            try checkSession(session)
+            guard room.membership() == .joined else { continue }
+            if encrypted { return (room, true) }
+            if plaintext == nil { plaintext = room }
+        }
+        return plaintext.map { ($0, false) }
+    }
+
+    /// With whether this call made the conversation: one that was already there is no new one.
+    func startDirectRoom(userID: String) async throws -> (id: String, created: Bool) {
         let id = try PeopleMapping.validatedID(userID)
         guard let client else { throw MatrixServiceError.signedOut }
         let ownID = try client.userId()
         guard id != ownID else { throw MatrixServiceError.request("You are already signed in as this person.") }
         let session = generation
         if let existing = directTasks[id] {
-            let roomID = try await existing.value
+            let room = try await existing.value
             try checkSession(session)
-            return roomID
+            return room
         }
-        let task = Task { @MainActor [weak self] () throws -> String in
+        let task = Task { @MainActor [weak self] () throws -> (id: String, created: Bool) in
             guard let self else { throw CancellationError() }
             try self.checkSession(session)
             if let pending = self.pendingDirectRooms[id] {
-                if try client.getRoom(roomId: pending) == nil { return pending }
+                if try client.getRoom(roomId: pending) == nil { return (pending, false) }
                 self.pendingDirectRooms[id] = nil
             }
-            var plaintext: Room?
-            for room in try client.getDmRooms(userId: id).sorted(by: { $0.id() < $1.id() })
-            where room.membership() == .joined {
-                try self.checkSession(session)
-                let direct = await room.isDirect()
-                try self.checkSession(session)
-                guard direct else { continue }
-                guard try await self.exactMembers(room, ownID: ownID, targetID: id, session: session) else { continue }
-                let encrypted = await room.isEncrypted()
-                try self.checkSession(session)
-                guard room.membership() == .joined else { continue }
-                if encrypted { return room.id() }
-                if plaintext == nil { plaintext = room }
-            }
-            if let plaintext, plaintext.membership() == .joined,
-                try await self.exactMembers(plaintext, ownID: ownID, targetID: id, session: session)
-            {
-                try self.checkSession(session)
-                try await plaintext.enableEncryption()
-                try self.checkSession(session)
-                guard plaintext.membership() == .joined else { throw MatrixServiceError.noRoom }
-                return plaintext.id()
+            if let found = try await self.existing(client, with: id, ownID: ownID, session: session) {
+                if found.encrypted { return (found.room.id(), false) }
+                let plaintext = found.room
+                if plaintext.membership() == .joined,
+                    try await self.exactMembers(plaintext, ownID: ownID, targetID: id, session: session)
+                {
+                    try self.checkSession(session)
+                    try await plaintext.enableEncryption()
+                    try self.checkSession(session)
+                    guard plaintext.membership() == .joined else { throw MatrixServiceError.noRoom }
+                    return (plaintext.id(), false)
+                }
             }
             try self.checkSession(session)
             let roomID = try await client.createRoom(
@@ -270,13 +290,13 @@ enum PeopleMapping {
                     invite: [id]))
             try self.checkSession(session)
             self.pendingDirectRooms[id] = roomID
-            return roomID
+            return (roomID, true)
         }
         directTasks[id] = task
         defer { if generation == session { directTasks[id] = nil } }
-        let roomID = try await task.value
+        let room = try await task.value
         try checkSession(session)
-        return roomID
+        return room
     }
 
     private func exactMembers(_ room: Room, ownID: String, targetID: String, session: UUID) async throws -> Bool {

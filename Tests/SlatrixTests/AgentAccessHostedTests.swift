@@ -83,6 +83,37 @@ struct AgentAccessHostedTests {
         try #require(accessible("Start direct messages", in: hosting).first as? NSControl).performClick(nil)
         #expect(await eventually { chosen.all == [true] })
     }
+
+    // capability: agents.access
+    @Test("A search that finds no one says so once, under no heading")
+    func searchFindsNothing() async throws {
+        _ = NSApplication.shared
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let people = (1...8).map { ChatRoom(id: "!\($0):example.org", name: "Person \($0)", isDirect: true) }
+        let view = AgentAccessView(
+            name: "bot", rooms: people, access: AgentAccess(enabled: true), error: .constant(nil),
+            setEnabled: { _ in }, setPermission: { _, _ in })
+        let hosting = NSHostingView(
+            rootView: view.environmentObject(AppearanceStore()).environment(\.metrics, Metrics(zoom: 1)))
+        let window = offscreenWindow(NSSize(width: 600, height: 900))
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        try #require(await eventually { !accessible("Person 8", in: hosting).isEmpty })
+        #expect(reads("No channels", in: hosting) && reads("Direct messages", in: hosting))
+        func fields(in view: NSView) -> [NSTextField] {
+            [view as? NSTextField].compactMap { $0 } + view.subviews.flatMap(fields)
+        }
+        let field = try #require(fields(in: hosting).first { $0.isEditable })
+        try #require(window.makeFirstResponder(field))
+        window.firstResponder?.insertText("zzz")
+        try #require(await eventually { reads("No matches", in: hosting) })
+        #expect(!reads("No channels", in: hosting) && !reads("Direct messages", in: hosting))
+    }
 }
 
 @MainActor

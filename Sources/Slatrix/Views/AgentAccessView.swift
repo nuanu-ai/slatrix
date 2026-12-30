@@ -72,16 +72,18 @@ struct AgentAccessView: View {
                     let duplicates = Set(Dictionary(grouping: listed, by: \.name).filter { $0.value.count > 1 }.keys)
                     let query = searchable ? search : ""
                     let channels = matches(listed.filter { !$0.isDirect }, first: first, search: query)
-                    section("Channels") {
-                        if direct.count == listed.count {
-                            Text("No channels").foregroundStyle(colors.textSecondary)
-                        } else if channels.isEmpty {
-                            Text("No matching channels").foregroundStyle(colors.textSecondary)
+                    let people = matches(direct, first: first, search: query)
+                    // A search shows what it found, and says once when that is nothing.
+                    if !query.isEmpty, channels.isEmpty, people.isEmpty {
+                        Text("No matches").foregroundStyle(colors.textSecondary)
+                    }
+                    if !channels.isEmpty || query.isEmpty {
+                        section("Channels") {
+                            if channels.isEmpty { Text("No channels").foregroundStyle(colors.textSecondary) }
+                            rows(channels, duplicates: duplicates)
                         }
-                        rows(channels, duplicates: duplicates)
                     }
                     // The heading is there before the first conversation, so there is a place to look for one.
-                    let people = matches(direct, first: first, search: query)
                     if !people.isEmpty || access.enabled && query.isEmpty {
                         section("Direct messages") {
                             if people.isEmpty { Text("No direct messages").foregroundStyle(colors.textSecondary) }

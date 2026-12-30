@@ -150,7 +150,13 @@ final class FakeClient: Client, @unchecked Sendable {
         creations.append(request)
         return "!made\(creations.all.count):example.org"
     }
-    override func getDmRooms(userId: String) throws -> [Room] { [] }
+    /// The direct messages the account says it is in, by how many times it has been asked before.
+    var directRooms: (Int) -> [Room] = { _ in [] }
+    private let directLookups = Recorder<Void>()
+    override func getDmRooms(userId: String) throws -> [Room] {
+        defer { directLookups.append(()) }
+        return directRooms(directLookups.all.count)
+    }
     override func spaceService() async -> SpaceService { spaces }
     override func addRecentEmoji(emoji: String) async throws {}
     /// Coming back to the app asks for your profile; the server doesn't answer.

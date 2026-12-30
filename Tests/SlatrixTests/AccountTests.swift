@@ -659,15 +659,23 @@ struct AccountTests {
     func startDirectMessage() async throws {
         let scratch = try TemporaryDirectory()
         let accounts = agents(in: scratch)
-        let client = FakeClient()
+        // Someone else's invitation is no reason to wait.
+        let others = FakeOpenRoom("!eve:example.org", cached: [])
+        (others.joined, others.invitedBy) = (false, "@eve:example.org")
+        let client = FakeClient(rooms: [others])
         let bot = try accounts.signIn(
             "@bot:example.org", client: client, in: scratch, access: AgentAccess(enabled: true))
         bot.people.attach(client)
+        let invitation = ChatRoom(id: others.id(), name: "Eve", isDirect: true, membership: "invite")
+        bot.rooms = [invitation]
         let start = ["dm", "--as", "bot", "@anna:example.org"]
-        do {
-            _ = try await accounts.execute(start)
-            Issue.record("Started with no person's word")
-        } catch { #expect(error.localizedDescription.contains("Start direct messages")) }
+        for off in [nil, false] {
+            try accounts.save(AgentAccess(enabled: true, startsDirect: off), for: bot)
+            do {
+                _ = try await accounts.execute(start)
+                Issue.record("Started with no person's word")
+            } catch { #expect(error.localizedDescription.contains("Start direct messages")) }
+        }
         #expect(client.created.isEmpty)
 
         try accounts.save(AgentAccess(enabled: true, startsDirect: true), for: bot)
@@ -676,22 +684,25 @@ struct AccountTests {
         try #require(await eventually { !accounts.access(for: bot).permissions.isEmpty })
         let made = try #require(accounts.access(for: bot).permissions.first { $0.value == .write }?.key)
         #expect(client.created.map(\.invite) == [["@anna:example.org"]] && client.created.first?.isDirect == true)
-        // The account's list has it a moment later. The answer waits for that, since the next command looks there.
-        #expect(answer == nil)
+        // The account's list has it a moment later, and knows it as a direct message later still. The answer waits
+        // for both: the next command looks in the list, and a reply in what looks like a channel is not heard.
         let room = FakeOpenRoom(made, cached: [])
         client.roomList.append(room)
-        bot.rooms = [ChatRoom(id: made, name: "Anna")]
+        bot.rooms = [invitation, ChatRoom(id: made, name: "Anna")]
+        await drainMainActor()
+        #expect(answer == nil)
+        bot.rooms = [invitation, ChatRoom(id: made, name: "Anna", isDirect: true, partnerID: "@anna:example.org")]
         try await starting.value
         #expect(
             try JSONDecoder().decode([String: String].self, from: Data(try #require(answer).utf8)) == [
                 "id": made, "access": "write", "kind": "dm", "user": "@anna:example.org",
             ])
         _ = try await accounts.execute(["send", "--as", "bot", made, "hi"])
-        #expect(room.raw.all.count == 1)
+        #expect(room.raw.all.count == 1 && !others.joined)
     }
 
     // capability: agents.direct.start
-    @Test("Starting a direct message that exists gives it back if it is open, and never opens one a person kept closed")
+    @Test("Starting a direct message that exists gives it back if it is open, and leaves a closed one as it was")
     func startExistingDirectMessage() async throws {
         let scratch = try TemporaryDirectory()
         let accounts = agents(in: scratch)
@@ -699,46 +710,90 @@ struct AccountTests {
         let bot = try accounts.signIn(
             "@bot:example.org", client: client, in: scratch, access: AgentAccess(enabled: true, startsDirect: true))
         bot.people.attach(client)
-        let room = ChatRoom(id: "!anna:example.org", name: "Anna", isDirect: true, partnerID: "@anna:example.org")
-        bot.rooms = [room]
+        // The account is in it, but its list hasn't filled in yet: a conversation missing there is no new one.
+        let theirs = DirectRoom(
+            "!anna:example.org", members: [roomMember("@me:example.org"), roomMember("@anna:example.org")],
+            encrypted: false)
+        client.directRooms = { _ in [theirs] }
         let start = ["dm", "--as", "bot", "@anna:example.org"]
         do {
             _ = try await accounts.execute(start)
             Issue.record("Opened what a person kept closed")
-        } catch { #expect(error.localizedDescription.contains("Accounts & Agents")) }
-        #expect(accounts.access(for: bot).permissions.isEmpty)
+        } catch { #expect(error.localizedDescription.contains("closed")) }
+        #expect(accounts.access(for: bot).permissions.isEmpty && client.created.isEmpty && !theirs.encryptionEnabled)
 
-        try await accounts.setPermission(.read, for: bot, in: room.id)
+        bot.rooms = [ChatRoom(id: theirs.id(), name: "Anna", isDirect: true, partnerID: "@anna:example.org")]
+        try await accounts.setPermission(.read, for: bot, in: theirs.id())
         #expect(
             try JSONDecoder().decode([String: String].self, from: Data(await accounts.execute(start).utf8)) == [
-                "id": room.id, "access": "read", "kind": "dm", "user": "@anna:example.org",
+                "id": theirs.id(), "access": "read", "kind": "dm", "user": "@anna:example.org",
             ])
-        #expect(client.created.isEmpty)
+        // Closed again by a person's choice of Off, which is kept.
+        try await accounts.setPermission(.off, for: bot, in: theirs.id())
+        await #expect(throws: MatrixServiceError.self) { _ = try await accounts.execute(start) }
+        #expect(client.created.isEmpty && !theirs.encryptionEnabled)
     }
 
     // capability: agents.direct.start
-    @Test("Starting a direct message with someone who invited the account to one accepts that, and makes no second")
+    @Test("A direct message that turns up while one is being started is no new one, and stays closed")
+    func startBesideAnother() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let client = FakeClient()
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: client, in: scratch, access: AgentAccess(enabled: true, startsDirect: true))
+        bot.people.attach(client)
+        let theirs = DirectRoom(
+            "!anna:example.org", members: [roomMember("@me:example.org"), roomMember("@anna:example.org")],
+            encrypted: true)
+        // Not there at the first look, there by the time the room would be made.
+        client.directRooms = { $0 == 0 ? [] : [theirs] }
+        do {
+            _ = try await accounts.execute(["dm", "--as", "bot", "@anna:example.org"])
+            Issue.record("Opened what a person kept closed")
+        } catch { #expect(error.localizedDescription.contains("closed")) }
+        #expect(accounts.access(for: bot).permissions.isEmpty && client.created.isEmpty)
+    }
+
+    // capability: agents.direct.start
+    @Test("Access taken away while an agent is starting a direct message stops it before anyone is invited")
+    func startWhileTakenAway() async throws {
+        let scratch = try TemporaryDirectory()
+        let accounts = agents(in: scratch)
+        let client = FakeClient()
+        let bot = try accounts.signIn(
+            "@bot:example.org", client: client, in: scratch, access: AgentAccess(enabled: true, startsDirect: true))
+        bot.people.attach(client)
+        // The account is asked on the main actor, where a person's click lands too.
+        client.directRooms = { _ in
+            MainActor.assumeIsolated {
+                try? accounts.save(AgentAccess(enabled: false, startsDirect: true), for: bot)
+            }
+            return []
+        }
+        await #expect(throws: MatrixServiceError.self) {
+            _ = try await accounts.execute(["dm", "--as", "bot", "@anna:example.org"])
+        }
+        #expect(client.created.isEmpty && accounts.access(for: bot).permissions.isEmpty)
+    }
+
+    // capability: agents.direct.start
+    @Test("An agent joins nothing by itself: with an invitation from the person, it is told where a person accepts it")
     func startInvitedDirectMessage() async throws {
         let scratch = try TemporaryDirectory()
         let accounts = agents(in: scratch)
         let theirs = FakeOpenRoom("!anna:example.org", cached: [])
-        let others = FakeOpenRoom("!eve:example.org", cached: [])
         (theirs.joined, theirs.invitedBy) = (false, "@anna:example.org")
-        (others.joined, others.invitedBy) = (false, "@eve:example.org")
-        let client = FakeClient(rooms: [others, theirs])
+        let client = FakeClient(rooms: [theirs])
         let bot = try accounts.signIn(
             "@bot:example.org", client: client, in: scratch, access: AgentAccess(enabled: true, startsDirect: true))
         bot.people.attach(client)
-        bot.rooms = [others, theirs].map {
-            ChatRoom(id: $0.id(), name: "Bot", isDirect: true, membership: "invite")
-        }
-        let starting = Task { try await accounts.execute(["dm", "--as", "bot", "@anna:example.org"]) }
-        try #require(await eventually { theirs.joined })
-        bot.rooms[1].membership = "join"
-        #expect(
-            try JSONDecoder().decode([String: String].self, from: Data(await starting.value.utf8))["id"] == theirs.id())
-        #expect(accounts.access(for: bot).permissions == [theirs.id(): .write])
-        #expect(client.created.isEmpty && !others.joined)
+        bot.rooms = [ChatRoom(id: theirs.id(), name: "Anna", isDirect: true, membership: "invite")]
+        do {
+            _ = try await accounts.execute(["dm", "--as", "bot", "@anna:example.org"])
+            Issue.record("Started a second conversation beside the invitation")
+        } catch { #expect(error.localizedDescription.contains("invited this account")) }
+        #expect(!theirs.joined && client.created.isEmpty && accounts.access(for: bot).permissions.isEmpty)
     }
 
     // capability: agents.access

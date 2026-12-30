@@ -6044,12 +6044,22 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         return nil
     }
-    func createDM(userID: String) async throws -> String {
+    func createDM(userID: String) async throws -> String { try await startDM(userID: userID).id }
+    /// With whether this call made the conversation.
+    func startDM(userID: String) async throws -> (id: String, created: Bool) {
         _ = try requireClient()
         let token = sessionGeneration
-        let id = try await people.directRoom(userID: userID)
+        let room = try await people.startDirectRoom(userID: userID)
         guard sessionGeneration == token else { throw CancellationError() }
         requestRefresh()
+        return room
+    }
+    /// The conversation with just this person the account is in. The account is asked, since its list fills in later.
+    func existingDM(userID: String) async throws -> String? {
+        _ = try requireClient()
+        let token = sessionGeneration
+        let id = try await people.existingDirectRoom(userID: userID)
+        guard sessionGeneration == token else { throw CancellationError() }
         return id
     }
 
