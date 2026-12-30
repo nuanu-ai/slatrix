@@ -6035,12 +6035,39 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         }
         requestRefresh()
     }
+    /// The direct message this person invited the account to and it hasn't answered, if there is one.
+    func directInvitation(from userID: String) async -> String? {
+        for room in rooms where room.membership == "invite" && room.isDirect && !room.isSpace {
+            if let invited = try? requireRoom(room.id), (try? await invited.inviter())?.userId == userID {
+                return room.id
+            }
+        }
+        return nil
+    }
     func createDM(userID: String) async throws -> String {
         _ = try requireClient()
         let token = sessionGeneration
         let id = try await people.directRoom(userID: userID)
         guard sessionGeneration == token else { throw CancellationError() }
         requestRefresh()
+        return id
+    }
+    /// A new conversation with this person, for a caller that has looked and found none: nothing there is reused or
+    /// changed. Says whether this call made it, since one being started this moment comes back instead.
+    func startDM(userID: String) async throws -> (id: String, created: Bool) {
+        _ = try requireClient()
+        let token = sessionGeneration
+        let room = try await people.startDirectRoom(userID: userID, reusing: false)
+        guard sessionGeneration == token else { throw CancellationError() }
+        requestRefresh()
+        return room
+    }
+    /// The conversation with just this person the account is in. The account is asked, since its list fills in later.
+    func existingDM(userID: String) async throws -> String? {
+        _ = try requireClient()
+        let token = sessionGeneration
+        let id = try await people.existingDirectRoom(userID: userID)
+        guard sessionGeneration == token else { throw CancellationError() }
         return id
     }
 

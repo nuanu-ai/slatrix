@@ -18,10 +18,29 @@ import AppKit
     return nil
 }
 
+/// How many lines of text VoiceOver reads in `view` that say `text`. A line has no label: it is its own value.
+@MainActor func lines(reading text: String, in view: NSView) -> Int {
+    view.layoutSubtreeIfNeeded()
+    func walk(_ element: AnyObject) -> Int {
+        let line =
+            (element.accessibilityRole?() ?? nil) == .staticText
+            && accessibilityText(element, #selector(NSAccessibilityProtocol.accessibilityValue))?.contains(text) == true
+        return (line ? 1 : 0) + (element.accessibilityChildren?() ?? []).map { walk($0 as AnyObject) }.reduce(0, +)
+    }
+    return walk(view)
+}
+
+/// A switch has no label of its own: VoiceOver reads the text that titles it.
 @MainActor private func labelled(_ element: AnyObject, _ text: String) -> Bool {
-    [
+    // Asked only of what answers: a table's row, for one, knows no such thing and raises an exception.
+    let titled = #selector(NSAccessibilityProtocol.accessibilityTitleUIElement)
+    let titling = (element as? NSObject).flatMap {
+        $0.responds(to: titled) ? $0.perform(titled)?.takeUnretainedValue() : nil
+    }
+    return [
         accessibilityText(element, #selector(NSAccessibilityProtocol.accessibilityLabel)),
         accessibilityText(element, #selector(NSAccessibilityProtocol.accessibilityTitle)),
+        titling.flatMap { accessibilityText($0, #selector(NSAccessibilityProtocol.accessibilityValue)) },
     ].contains { $0?.contains(text) == true }
 }
 

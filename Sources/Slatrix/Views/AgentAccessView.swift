@@ -8,6 +8,7 @@ struct AgentAccessView: View {
     let access: AgentAccess
     /// Permissions still being set, by channel.
     var changing: [String: AgentPermission] = [:]
+    var setStartsDirect: (Bool) throws -> Void = { _ in }
     @Binding var error: String?
     let setEnabled: (Bool) throws -> Void
     let setPermission: (AgentPermission, String) async throws -> Void
@@ -23,60 +24,83 @@ struct AgentAccessView: View {
         let granted = Set(access.permissions.filter { $0.value != .off }.keys)
         let listed = (joined + others).filter { access.enabled || granted.contains($0.id) }
         let unavailable = granted.subtracting(listed.map(\.id))
-        VStack(alignment: .leading, spacing: m.sp16) {
+        // The agent as a whole comes first, then where it is: every conversation, each with its own choice.
+        VStack(alignment: .leading, spacing: m.sp24) {
             Divider().overlay(colors.border)
             if let prompt {
-                HStack {
-                    Text("Setup prompt copied").font(m.font(.body, .semibold))
-                    Spacer()
-                    Button("Done") { self.prompt = nil }.buttonStyle(.textLink)
+                VStack(alignment: .leading, spacing: m.sp16) {
+                    HStack {
+                        Text("Setup prompt copied").font(m.font(.body, .semibold))
+                        Spacer()
+                        Button("Done") { self.prompt = nil }.buttonStyle(.textLink)
+                    }
+                    Text("Paste this into your agent. Keep Slatrix open.")
+                    Text(prompt).textSelection(.enabled).font(m.font(.caption)).foregroundStyle(colors.textSecondary)
                 }
-                Text("Paste this into your agent. Keep Slatrix open.")
-                Text(prompt).textSelection(.enabled).font(m.font(.caption)).foregroundStyle(colors.textSecondary)
             } else {
-                Toggle(isOn: Binding(get: { access.enabled }, set: toggle)) {
-                    Text("Agent access").frame(maxWidth: .infinity, alignment: .leading)
-                }.font(m.font(.body, .semibold)).toggleStyle(.switch)
-                    .controlSize(m.zoom > 1.2 ? .large : .regular)
-                if access.enabled || !listed.isEmpty {
-                    let direct = listed.filter(\.isDirect)
-                    HStack(spacing: m.sp12) {
-                        Text("Channels").font(m.font(.body, .semibold))
-                        Spacer(minLength: 0)
-                        if access.enabled {
-                            Button("Copy Setup Prompt", action: copyPrompt).buttonStyle(.primary).fixedSize()
-                                .disabled(access.channelCounts(in: joined).allowed == 0)
+                VStack(alignment: .leading, spacing: m.sp12) {
+                    let size: ControlSize = m.zoom > 1.2 ? .large : .regular
+                    Toggle(isOn: Binding(get: { access.enabled }, set: { set($0, with: setEnabled) })) {
+                        Text("Agent access").frame(maxWidth: .infinity, alignment: .leading)
+                    }.font(m.font(.body, .semibold)).toggleStyle(.switch).controlSize(size)
+                    if access.enabled {
+                        Toggle(
+                            isOn: Binding(
+                                get: { access.startsDirect == true }, set: { set($0, with: setStartsDirect) })
+                        ) {
+                            Text("Start direct messages").frame(maxWidth: .infinity, alignment: .leading)
+                        }.toggleStyle(.switch).controlSize(size)
+                        HStack(spacing: m.sp12) {
+                            Text("Setup prompt")
+                            Spacer(minLength: 0)
+                            // An agent that may start direct messages has something to do with no channel yet.
+                            Button("Copy", action: copyPrompt).buttonStyle(.secondary).fixedSize()
+                                .accessibilityLabel("Copy Setup Prompt")
+                                .disabled(
+                                    access.channelCounts(in: joined).allowed == 0 && access.startsDirect != true)
                         }
                     }
-                    if direct.count == listed.count { Text("No channels").foregroundStyle(colors.textSecondary) }
-                    let searchable = listed.count >= 8
+                }
+                let searchable = listed.count >= 8
+                let query = searchable ? search : ""
+                if access.enabled || !listed.isEmpty {
+                    let direct = listed.filter(\.isDirect)
                     if searchable {
                         SearchField(
                             prompt: direct.isEmpty ? "Search channels" : "Search channels and people", text: $search)
                     }
                     let first = leading ?? Set(joined.map(\.id))
                     let duplicates = Set(Dictionary(grouping: listed, by: \.name).filter { $0.value.count > 1 }.keys)
-                    let query = searchable ? search : ""
                     let channels = matches(listed.filter { !$0.isDirect }, first: first, search: query)
-                    if channels.isEmpty, direct.count < listed.count {
-                        Text("No matching channels").foregroundStyle(colors.textSecondary)
-                    }
-                    rows(channels, duplicates: duplicates)
                     let people = matches(direct, first: first, search: query)
-                    if !people.isEmpty {
-                        Text("Direct messages").font(m.font(.body, .semibold))
-                        rows(people, duplicates: duplicates)
+                    // A search shows what it found, and says once when that is nothing.
+                    if !query.isEmpty, channels.isEmpty, people.isEmpty {
+                        Text("No matches").foregroundStyle(colors.textSecondary)
+                    }
+                    if !channels.isEmpty || query.isEmpty {
+                        section("Channels") {
+                            if channels.isEmpty { Text("No channels").foregroundStyle(colors.textSecondary) }
+                            rows(channels, duplicates: duplicates)
+                        }
+                    }
+                    // The heading is there before the first conversation, so there is a place to look for one.
+                    if !people.isEmpty || access.enabled && query.isEmpty {
+                        section("Direct messages") {
+                            if people.isEmpty { Text("No direct messages").foregroundStyle(colors.textSecondary) }
+                            rows(people, duplicates: duplicates)
+                        }
                     }
                 }
-                if !unavailable.isEmpty {
-                    Text("Saved access to unavailable channels").font(m.font(.body, .semibold))
-                    ForEach(unavailable.sorted(), id: \.self) { id in
-                        HStack(spacing: m.sp8) {
-                            Text(id).lineLimit(1).truncationMode(.middle).help(id)
-                            Spacer(minLength: 0)
-                            Text(access.permissions[id]?.title ?? "").foregroundStyle(colors.textSecondary)
-                            Button("Remove") { change(.off, in: id) }
-                                .buttonStyle(.textLink).accessibilityLabel("Remove access to \(id)")
+                if !unavailable.isEmpty, query.isEmpty {
+                    section("Saved access to unavailable channels") {
+                        ForEach(unavailable.sorted(), id: \.self) { id in
+                            HStack(spacing: m.sp8) {
+                                Text(id).lineLimit(1).truncationMode(.middle).help(id)
+                                Spacer(minLength: 0)
+                                Text(access.permissions[id]?.title ?? "").foregroundStyle(colors.textSecondary)
+                                Button("Remove") { change(.off, in: id) }
+                                    .buttonStyle(.textLink).accessibilityLabel("Remove access to \(id)")
+                            }
                         }
                     }
                 }
@@ -85,6 +109,14 @@ struct AgentAccessView: View {
         .font(m.font(.body))
         .onAppear { leading = Set(joined.map(\.id)) }
         .onChange(of: access) { _, _ in prompt = nil }
+    }
+
+    /// A heading stands close to what it names and apart from what came before.
+    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: m.sp8) {
+            Text(title).font(m.font(.body, .semibold))
+            content()
+        }
     }
 
     private func copyPrompt() {
@@ -151,9 +183,9 @@ struct AgentAccessView: View {
         }
     }
 
-    private func toggle(_ enabled: Bool) {
+    private func set(_ on: Bool, with change: (Bool) throws -> Void) {
         error = nil
-        do { try setEnabled(enabled) } catch { self.error = MatrixService.safeError(error) }
+        do { try change(on) } catch { self.error = MatrixService.safeError(error) }
     }
 }
 

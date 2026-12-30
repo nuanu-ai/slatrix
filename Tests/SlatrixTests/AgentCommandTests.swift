@@ -127,6 +127,16 @@ struct AgentCommandTests {
         }
     }
 
+    // capability: agents.direct.start
+    @Test("Starting a direct message takes the person's ID and nothing more")
+    func direct() throws {
+        let direct = ["dm", "--as", "bot", "@anna:example.org"]
+        #expect(try AgentCommand(direct) == .direct("bot", "@anna:example.org"))
+        for bad in [Array(direct.dropLast()), direct + ["hi"], ["dm", "--as", "bot", "Anna"]] {
+            #expect(throws: (any Error).self) { try AgentCommand(bad) }
+        }
+    }
+
     @Test("slatrix appears among the person's commands, and only a broken link of its own is ever replaced")
     func link() throws {
         let folder = try TemporaryDirectory()

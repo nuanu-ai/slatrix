@@ -79,7 +79,7 @@ final class AgentSocket {
                     // JSON may start with spaces, so each one only tells the client to wait on, and fails once it is
                     // gone. Anything quick should fail after the client's 20 seconds of silence.
                     let pulse =
-                        ["wait", "upload", "download", "search"].contains(args.first)
+                        ["wait", "upload", "download", "search", "dm"].contains(args.first)
                         ? Task {
                             while (try? await Task.sleep(for: .seconds(5))) != nil,
                                 Darwin.write(stream.fileDescriptor, " ", 1) == 1

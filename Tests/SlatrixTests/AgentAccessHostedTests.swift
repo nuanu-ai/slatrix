@@ -58,6 +58,64 @@ struct AgentAccessHostedTests {
         try #require(await eventually { !accessible("#dev", in: hosting).isEmpty })
         #expect(!accessible("Anna", in: hosting).isEmpty && accessible("#Anna", in: hosting).isEmpty)
     }
+
+    // capability: agents.direct.start
+    @Test("The switch that lets an agent start direct messages is on the page before the account has any")
+    func startingDirectMessages() async throws {
+        _ = NSApplication.shared
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let chosen = Recorder<Bool>()
+        let view = AgentAccessView(
+            name: "bot", rooms: [ChatRoom(id: "!dev:example.org", name: "dev")], access: AgentAccess(enabled: true),
+            setStartsDirect: { chosen.append($0) }, error: .constant(nil), setEnabled: { _ in },
+            setPermission: { _, _ in })
+        let hosting = NSHostingView(
+            rootView: view.environmentObject(AppearanceStore()).environment(\.metrics, Metrics(zoom: 1)))
+        let window = offscreenWindow(NSSize(width: 600, height: 600))
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        try #require(await eventually { !accessible("Start direct messages", in: hosting).isEmpty })
+        try #require(accessible("Start direct messages", in: hosting).first as? NSControl).performClick(nil)
+        #expect(await eventually { chosen.all == [true] })
+    }
+
+    // capability: agents.access
+    @Test("A search that finds nothing says so once, with no heading and nothing else under it")
+    func searchFindsNothing() async throws {
+        _ = NSApplication.shared
+        VoiceOver.listen()
+        defer { VoiceOver.done() }
+        let people = (1...8).map { ChatRoom(id: "!\($0):example.org", name: "Person \($0)", isDirect: true) }
+        let view = AgentAccessView(
+            name: "bot", rooms: people,
+            access: AgentAccess(enabled: true, permissions: ["!gone:example.org": .read]), error: .constant(nil),
+            setEnabled: { _ in }, setPermission: { _, _ in })
+        let hosting = NSHostingView(
+            rootView: view.environmentObject(AppearanceStore()).environment(\.metrics, Metrics(zoom: 1)))
+        let window = offscreenWindow(NSSize(width: 600, height: 900))
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        let headings = ["Channels", "No channels", "Direct messages", "Saved access"]
+        try #require(await eventually { lines(reading: "Person 8", in: hosting) == 1 })
+        #expect(headings.map { lines(reading: $0, in: hosting) } == [1, 1, 1, 1])
+        func fields(in view: NSView) -> [NSTextField] {
+            [view as? NSTextField].compactMap { $0 } + view.subviews.flatMap(fields)
+        }
+        let field = try #require(fields(in: hosting).first { $0.isEditable })
+        try #require(window.makeFirstResponder(field))
+        window.firstResponder?.insertText("zzz")
+        try #require(await eventually { lines(reading: "No matches", in: hosting) == 1 })
+        #expect(headings.map { lines(reading: $0, in: hosting) } == [0, 0, 0, 0])
+    }
 }
 
 @MainActor

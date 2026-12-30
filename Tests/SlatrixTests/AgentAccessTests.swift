@@ -67,4 +67,13 @@ struct AgentAccessTests {
         #expect(disabled.permission(for: publicRead) == .off)
         #expect(disabled.permission(for: privateWrite) == .off)
     }
+
+    // capability: agents.direct.start
+    @Test("Access saved before agents could start direct messages opens as it was, with starting them off")
+    func savedBefore() throws {
+        let saved = #"{"alias":"","enabled":true,"permissions":{"!dev:example.org":"write"}}"#
+        let access = try JSONDecoder().decode(AgentAccess.self, from: Data(saved.utf8))
+        #expect(access == AgentAccess(enabled: true, permissions: ["!dev:example.org": .write]))
+        #expect(access.startsDirect != true)
+    }
 }

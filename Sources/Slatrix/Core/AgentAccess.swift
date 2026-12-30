@@ -9,6 +9,8 @@ struct AgentAccess: Codable, Equatable {
     var alias = ""
     var enabled = false
     var permissions: [String: AgentPermission] = [:]
+    /// Whether an agent may start a direct message with anyone. Access saved before there was such a choice has none.
+    var startsDirect: Bool?
 
     func permission(for room: ChatRoom) -> AgentPermission {
         guard enabled, Self.isEligible(room) else { return .off }
