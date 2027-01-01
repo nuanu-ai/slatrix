@@ -1,6 +1,7 @@
 package ai.nuanu.slatrix
 
 import android.app.Application
+import android.os.SystemClock
 import ai.nuanu.slatrix.core.AccountRuntime
 import ai.nuanu.slatrix.core.AccountState
 import ai.nuanu.slatrix.core.CarriedDrafts
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
+import kotlin.time.Duration.Companion.milliseconds
 import org.matrix.rustcomponents.sdk.Client
 
 class AccountViewModel(application: Application) : AndroidViewModel(application) {
@@ -50,6 +52,13 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
     private val scope = viewModelScope + MatrixMain
 
     init {
+        scope.launch {
+            var hidden = SystemClock.elapsedRealtime()
+            runtime.foreground.collect { shows ->
+                val now = SystemClock.elapsedRealtime()
+                if (shows) listOf(workspace, threads).forEach { it.value?.returned((now - hidden).milliseconds) } else hidden = now
+            }
+        }
         scope.launch {
             var client: Client? = null
             var hold: CompletableJob? = null

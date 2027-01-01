@@ -657,7 +657,9 @@ internal fun LiveConversation(open: OpenChannel, owner: MatrixWorkspace?, main: 
             onOpenReplies = { root, replies -> onOpenThread(root, row(root), replies, false) }, replying = open.replying,
             // Slack opens the thread ready to type after Reply in thread.
             onReplyInThread = { root -> onOpenThread(root, row(root), null, true) },
+            onPresent = { conversation?.present(it) },
             onWatching = { watching ->
+                conversation?.watching(watching)
                 val here = open.room.id to open.threadRoot
                 if (watching) PushNotifications.watched = here
                 // A thread over its channel may already have taken over.

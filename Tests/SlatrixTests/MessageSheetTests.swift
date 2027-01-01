@@ -20,29 +20,24 @@ struct MessageSheetTests {
             timestamp: Self.now.addingTimeInterval(-minutesAgo * 60))
     }
 
+    struct Spec: Decodable {
+        struct Case: Decodable, Sendable, CustomTestStringConvertible {
+            let name: String
+            let body: String
+            let html: String?
+            let long: Bool
+            var testDescription: String { name }
+        }
+        let cases: [Case]
+    }
+
     // capability: conversation.sheets
     @Test(
-        "Eight lines make a sheet, or four under a title; blank lines don't count",
-        arguments: [
-            ("One line", nil, false),
-            ("Anna\nBoris\nClara\nDan", nil, false),
-            ("1\n2\n3\n4\n5\n6\n7", nil, false),
-            ("1\n2\n3\n4\n5\n6\n7\n8", nil, true),
-            ("1\n\n2\n\n3\n\n4", nil, false),
-            ("1\r\n\r\n2\r\n\r\n3\r\n\r\n4\r\n\r\n5", nil, false),
-            (String(repeating: "a", count: 700), nil, false),
-            (String(repeating: "a", count: 701), nil, true),
-            ("", report, true),
-            ("", "<p><b>Release check</b></p><ul><li>Built</li><li>Tested</li></ul><p>Ship it.</p>", true),
-            ("", "<p><b>Release:</b> ready</p><ul><li>Built</li><li>Tested</li></ul><p>Ship it.</p>", false),
-            ("", "<ul><li>Build is green</li><li>Tests passed</li><li>Docs</li><li>Done</li></ul>", false),
-            ("", "<pre><code>a = 1\n\nb = 2\nc = 3</code></pre>", false),
-            ("", "<pre><code>1\n2\n3\n\n5\n6\n7\n8</code></pre>", true),
-            ("", "<h3>Two lines</h3><p>only</p>", false),
-        ] as [(String, String?, Bool)])
-    func longText(body: String, html: String?, long: Bool) {
-        let runs = MessageBodyRenderer.shared.render(body: html == nil ? body : "report", formattedBody: html).runs
-        #expect(MessageSheet.isLong(runs) == long)
+        "Which text is long matches the shared cases",
+        arguments: try SharedSpec.decode("spec/message-sheets.json", as: Spec.self).cases)
+    func longText(_ example: Spec.Case) {
+        let runs = MessageBodyRenderer.shared.render(body: example.body, formattedBody: example.html).runs
+        #expect(MessageSheet.isLong(runs) == example.long)
     }
 
     private func sheets(

@@ -61,6 +61,13 @@ object UiMetrics {
     /** A bubble's inset around its text, a little tighter than a card's, as a messenger's is. */
     val BubbleInset = 10.dp
     val BubbleInsetVertical = 6.dp
+    /** The same around the text of a long message, which lies on a sheet from side to side, up to a width that still reads well. */
+    val SheetInset = 12.dp
+    val SheetInsetVertical = 10.dp
+    val SheetNameGap = 6.dp
+    val SheetMaxWidth = 600.dp
+    /** How far a new one stands off the wallpaper. */
+    val SheetLift = 4.dp
     /** Vertical rhythm between bubbles: grouped text, grouped after a file/media attachment, and a new sender. */
     val BubbleGroupedGap = 3.dp
     val BubbleAfterAttachmentGap = 6.dp

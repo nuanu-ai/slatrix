@@ -1,6 +1,7 @@
 package ai.nuanu.slatrix.ui.account
 
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import ai.nuanu.slatrix.ui.designsystem.SlackIcons
@@ -131,13 +132,13 @@ internal fun Reactions(reactions: List<MessageReaction>, settled: MutableSet<Str
 
 /** The bar at the foot of a thread's root bubble, as wide as the bubble: who replied last, how many replies and when; a tap opens the thread. */
 @Composable
-internal fun ThreadReplies(thread: MessageThread, shape: Shape, onOpen: () -> Unit) {
+internal fun ThreadReplies(thread: MessageThread, shape: Shape, inset: Dp, onOpen: () -> Unit) {
     val colors = SlatrixTheme.colors
     Column {
         HorizontalDivider(color = colors.bubbleRule)
         Row(Modifier.semantics { if (thread.unread) stateDescription = "Unread replies" }
             .clip(shape).clickable(onClickLabel = "View thread", onClick = onOpen)
-            .padding(horizontal = UiMetrics.BubbleInset, vertical = UiMetrics.GapSmall),
+            .padding(horizontal = inset, vertical = UiMetrics.GapSmall),
             horizontalArrangement = Arrangement.spacedBy(UiMetrics.GapSmall), verticalAlignment = Alignment.CenterVertically) {
             thread.lastReplier?.let {
                 LiveAvatar(it, UiMetrics.Facepile, thread.lastReplierAvatarUrl)

@@ -67,7 +67,7 @@ class AccountRuntime private constructor(application: Application) {
     val activity = mutableActivity.asStateFlow()
 
     // A push wakes the process without the UI; sync and push registration wait until the app is visible.
-    private val foreground = ProcessLifecycleOwner.get().lifecycle.currentStateFlow
+    val foreground = ProcessLifecycleOwner.get().lifecycle.currentStateFlow
         .map { it.isAtLeast(Lifecycle.State.STARTED) }.stateIn(scope, SharingStarted.Eagerly, false)
 
     /** An expired session rests like a hidden app: the server turns down its sync and whatever it sends. */

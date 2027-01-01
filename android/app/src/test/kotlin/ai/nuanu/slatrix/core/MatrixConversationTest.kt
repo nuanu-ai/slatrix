@@ -29,6 +29,8 @@ import org.junit.Test
 import ai.nuanu.slatrix.TestMediaSource
 import org.matrix.rustcomponents.sdk.*
 import uniffi.matrix_sdk_ui.TimelineEventFocusThreadMode
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 class MatrixConversationTest {
     /** The test's own clock, so no wait depends on how busy the machine is. */
@@ -1945,6 +1947,274 @@ class MatrixConversationTest {
         conversation.close()
     }
 
+    private val report = (1..8).joinToString("\n")
+    private fun soon() = (System.currentTimeMillis() + 60_000).toULong()
+
+    // capability: conversation.sheets
+    @Test fun aLongMessageLiesOnASheetAfterTheNewLineOnlyAndWarmWhereItNamesTheReader() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", report), readMarker(), conversationItem("b", "\$b", report),
+            conversationItem("c", "\$c", "$report @me:example.org"), conversationItem("d", "\$d", "@room a look?"),
+            conversationItem("e", "\$e", "@sam:example.org a look?"), conversationItem("mine", "\$mine", report, sender = "@me:example.org", editable = true)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        val rows = conversation.state.first { !it.loading }.rows.messages
+        assertEquals(listOf(MessageSurface.Bubble, MessageSurface.NewSheet, MessageSurface.WarmSheet, MessageSurface.WarmBubble,
+            MessageSurface.Bubble, MessageSurface.Bubble), rows.map { it.surface })
+        assertEquals("A sheet carries its sender, and so does the bubble after it", listOf(false, false, false, false, true, false), rows.map { it.grouped })
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun whatComesWhileAConversationIsOpenIsNewThoughWhereItWasReadToIsUnknown() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", report)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        conversation.state.first { !it.loading }
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("late", "\$late", report)),
+            TimelineDiff.PushBack(conversationItem("b", "\$b", report, timestamp = soon()))))
+        val rows = conversation.state.first { it.rows.messages.size == 3 }.rows.messages
+        assertEquals(listOf(MessageSurface.Bubble, MessageSurface.Bubble, MessageSurface.NewSheet), rows.map { it.surface })
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun whatComesInFrontOfTheReaderHasNoSheetAndGetsNoneLater() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", "Earlier")))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        conversation.state.first { !it.loading }
+        suspend fun comes(id: String, body: String): List<MessageSurface> {
+            val count = conversation.state.value.rows.messages.size
+            timeline.emit(listOf(TimelineDiff.PushBack(conversationItem(id, "\$$id", body, timestamp = soon()))))
+            return conversation.state.first { it.rows.messages.size > count }.rows.messages.map { it.surface }
+        }
+        conversation.present(true)
+        conversation.watching(true)
+        comes("b", report)
+        assertEquals(List(3) { MessageSurface.Bubble }, comes("c", "@room a look?"))
+        conversation.watching(false)
+        assertEquals("Further up, the reader has yet to see it", List(3) { MessageSurface.Bubble } + MessageSurface.NewSheet, comes("d", report))
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun whatWasSentAWhileAgoIsNewThoughTheReaderWatchesItCome() = runTest {
+        var now = 1_800_000_000_000L
+        val timeline = ConversationTimeline(listOf(readMarker(), conversationItem("a", "\$a", report, timestamp = (now - 60_000).toULong())))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work, clock = { now })
+        conversation.state.first { !it.loading }
+        conversation.present(true)
+        conversation.watching(true)
+        // The phone has had no network for an hour.
+        now += 3_600_000
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("b", "\$b", report, timestamp = (now - 1_800_000).toULong()))))
+        assertEquals("And nothing already there changes", listOf(MessageSurface.NewSheet, MessageSurface.NewSheet),
+            conversation.state.first { it.rows.messages.size == 2 }.rows.messages.map { it.surface })
+        conversation.watching(false)
+        conversation.present(false)
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("c", "\$c", report, timestamp = now.toULong()))))
+        assertEquals("Seen since, both are read", listOf(MessageSurface.Bubble, MessageSurface.Bubble, MessageSurface.NewSheet),
+            conversation.state.first { it.rows.messages.size == 3 }.rows.messages.map { it.surface })
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun whatCameWhileTheAppWasHiddenIsNewAndAfterAWhileWhatWasReadIsNot() = runTest {
+        for ((away, first) in listOf(20.seconds to MessageSurface.NewSheet, 10.minutes to MessageSurface.Bubble)) {
+            var now = 1_800_000_000_000L
+            val timeline = ConversationTimeline(listOf(readMarker(), conversationItem("a", "\$a", report, timestamp = (now - 60_000).toULong())))
+            val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work, clock = { now })
+            conversation.state.first { !it.loading }
+            conversation.present(true)
+            conversation.watching(true)
+            timeline.emit(listOf(TimelineDiff.Remove(0u), TimelineDiff.PushBack(readMarker())))
+            conversation.state.first { it.firstUnread == null }
+            now += 1_000
+            conversation.watching(false)
+            conversation.present(false)
+            now += away.inWholeMilliseconds
+            conversation.returned(away)
+            conversation.present(true)
+            conversation.watching(true)
+            assertEquals("$away", first, conversation.state.first { state -> state.rows.messages.all { it.surface == first } }.rows.messages.single().surface)
+            // Sync brings it once the app shows, in front of the reader.
+            timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("b", "\$b", report, timestamp = (now - 5_000).toULong()))))
+            assertEquals("$away", listOf(first, MessageSurface.NewSheet), conversation.state.first { it.rows.messages.size == 2 }.rows.messages.map { it.surface })
+            now += 5_000
+            timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("c", "\$c", report, timestamp = now.toULong()))))
+            assertEquals("$away", listOf(first, MessageSurface.NewSheet, MessageSurface.Bubble),
+                conversation.state.first { it.rows.messages.size == 3 }.rows.messages.map { it.surface })
+            conversation.close()
+        }
+    }
+
+    // capability: conversation.sheets
+    @Test fun whatCameToAThreadWhileTheAppWasHiddenIsNewThoughThreadsHaveNoReadMarker() = runTest {
+        var now = 1_800_000_000_000L
+        fun reply(id: String, sent: Long) = conversationItem(id, "\$$id", report, timestamp = sent.toULong())
+        val timeline = ConversationTimeline(listOf(reply("root", now - 120_000), reply("a", now - 60_000)))
+        val thread = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", work = work, clock = { now })
+        thread.state.first { !it.loading }
+        thread.watching(true)
+        now += 600_000
+        thread.returned(10.minutes)
+        timeline.emit(listOf(TimelineDiff.PushBack(reply("b", now - 300_000))))
+        assertEquals(listOf(MessageSurface.Bubble, MessageSurface.Bubble, MessageSurface.NewSheet),
+            thread.state.first { it.rows.messages.size == 3 }.rows.messages.map { it.surface })
+        thread.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun whatComesOnceTheReaderHasSeenTheNewestAndLeftTakesTheSheetsFromWhatTheySaw() = runTest {
+        val timeline = ConversationTimeline(listOf(readMarker(), conversationItem("a", "\$a", report)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        assertEquals(listOf(MessageSurface.NewSheet), conversation.state.first { !it.loading }.rows.messages.map { it.surface })
+        suspend fun comes(id: String, body: String, own: Boolean = false): List<MessageSurface> {
+            val count = conversation.state.value.rows.messages.size
+            timeline.emit(listOf(TimelineDiff.PushBack(conversationItem(id, "\$$id", body, sender = if (own) "@me:example.org" else "@mira:example.org", editable = own, timestamp = soon()))))
+            return conversation.state.first { it.rows.messages.size > count }.rows.messages.map { it.surface }
+        }
+        conversation.present(true)
+        conversation.present(false)
+        val sheets = listOf(MessageSurface.NewSheet, MessageSurface.NewSheet)
+        assertEquals("They left before they reached the end", sheets, comes("b", report))
+        conversation.present(true)
+        conversation.watching(true)
+        conversation.watching(false)
+        conversation.present(false)
+        val read = listOf(MessageSurface.Bubble, MessageSurface.Bubble)
+        assertEquals(read + MessageSurface.NewSheet, comes("c", report))
+        assertEquals(read + sheets, comes("d", report))
+        conversation.present(true)
+        conversation.watching(true)
+        conversation.watching(false)
+        assertEquals("In front of a reader who is further up, nothing already there changes", read + sheets + MessageSurface.NewSheet, comes("e", report))
+        conversation.present(false)
+        assertEquals("Your own, from another device, is no news", read + sheets + MessageSurface.NewSheet + MessageSurface.Bubble, comes("mine", "Thanks", own = true))
+        assertEquals("What came further down than they went is still to be seen", read + sheets + MessageSurface.NewSheet + read, comes("f", "@sam:example.org a look?"))
+        conversation.present(true)
+        conversation.watching(true)
+        conversation.watching(false)
+        conversation.present(false)
+        assertEquals(List(8) { MessageSurface.Bubble }, comes("g", "Short"))
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun whatAMessageLiesOnHoldsForTheVisitWhateverIsReadEditedOrArrives() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", report), readMarker(), conversationItem("b", "\$b", report),
+            conversationItem("c", "\$c", "Short")))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        val opened = conversation.state.first { !it.loading }.rows.messages.map { it.surface }
+        assertTrue(conversation.markRead("\$c"))
+        timeline.emit(listOf(TimelineDiff.Remove(1u), TimelineDiff.PushBack(readMarker()), TimelineDiff.Set(1u, conversationItem("b", "\$b", "Cut")),
+            TimelineDiff.Set(2u, conversationItem("c", "\$c", report)), TimelineDiff.PushBack(conversationItem("d", "\$d", "Later", timestamp = soon()))))
+        val rows = conversation.state.first { it.rows.messages.size == 4 }.rows.messages
+        assertEquals(listOf("Cut", report), rows.subList(1, 3).map { it.body })
+        assertEquals(opened, rows.take(3).map { it.surface })
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun aReadMarkerThatComesLateTurnsNothingOnScreenIntoASheet() = runTest {
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", report), conversationItem("b", "\$b", report)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        conversation.state.first { !it.loading }
+        timeline.emit(listOf(TimelineDiff.Insert(1u, readMarker()), TimelineDiff.PushBack(conversationItem("c", "\$c", report))))
+        assertEquals("Only what comes after it", listOf(MessageSurface.Bubble, MessageSurface.Bubble, MessageSurface.NewSheet),
+            conversation.state.first { it.firstUnread != null }.rows.messages.map { it.surface })
+        // Read on another device, which moves the marker.
+        timeline.emit(listOf(TimelineDiff.Remove(1u), TimelineDiff.PushBack(readMarker())))
+        assertEquals(MessageSurface.NewSheet, conversation.state.first { it.firstUnread == null }.rows.messages.last().surface)
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun aMessageIsLaidOnceItsWordsAreThereAndIsBackOnItsSheetWithThem() = runTest {
+        fun file(caption: String?) = conversationItem("file", "\$file", "", content = TimelineItemContent.MsgLike(MsgLikeContent(MsgLikeKind.Message(MessageContent(
+            MessageType.File(FileMessageContent("report.pdf", caption, null, TestMediaSource("mxc://example.org/report"), null)), "report.pdf", false, null)), null, null, null)))
+        val locked = conversationItem("locked", "\$locked", "", content = TimelineItemContent.MsgLike(MsgLikeContent(
+            MsgLikeKind.UnableToDecrypt(EncryptedMessage.Unknown), null, null, null)))
+        val timeline = ConversationTimeline(listOf(readMarker(), file(report), locked))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        assertEquals(listOf(MessageSurface.NewSheet, MessageSurface.Bubble), conversation.state.first { !it.loading }.rows.messages.map { it.surface })
+        timeline.emit(listOf(TimelineDiff.Set(1u, file(null)), TimelineDiff.Set(2u, conversationItem("locked", "\$locked", report))))
+        assertEquals(listOf(MessageSurface.Bubble, MessageSurface.NewSheet), conversation.state.first { it.rows.messages.last().body == report }.rows.messages.map { it.surface })
+        timeline.emit(listOf(TimelineDiff.Set(1u, file(report))))
+        assertEquals(MessageSurface.NewSheet, conversation.state.first { it.rows.messages.first().caption != null }.rows.messages.first().surface)
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun leavingAConversationChangesNothingUntilItIsGoneAndWhatWasNewIsReadOnTheNextVisit() = runTest {
+        val timeline = ConversationTimeline(listOf(readMarker(), conversationItem("a", "\$a", report)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), work = work)
+        conversation.state.first { !it.loading }
+        assertTrue(conversation.markRead("\$a"))
+        timeline.emit(listOf(TimelineDiff.Remove(0u), TimelineDiff.PushBack(readMarker())))
+        conversation.clearVisit()
+        runCurrent()
+        assertEquals("While it slides away", MessageSurface.NewSheet, conversation.state.value.rows.messages.single().surface)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals("Before it shows again", MessageSurface.Bubble, conversation.state.value.rows.messages.single().surface)
+        conversation.revisit()
+        timeline.emit(listOf(TimelineDiff.PushBack(conversationItem("b", "\$b", report, timestamp = soon()))))
+        assertEquals(listOf(MessageSurface.Bubble, MessageSurface.NewSheet), conversation.state.first { it.rows.messages.size == 2 }.rows.messages.map { it.surface })
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun whatAMessageLiesOnHoldsFromTheRowsShownWhileItsConversationLoads() = runTest {
+        fun shown(id: String, body: String, laid: MessageSurface) = ConversationMessage("kept-$id", "\$$id", "@mira:example.org", "Mira Chen", body, null,
+            1_700_000_000_000L, MessageKind.Text, MessageSendState.Sent, false, "MC", 0, laid = laid)
+        val kept = listOf(shown("a", "Short", MessageSurface.Bubble), shown("b", report, MessageSurface.NewSheet), shown("c", report, MessageSurface.Bubble))
+        val timeline = ConversationTimeline(listOf(conversationItem("a", "\$a", report), conversationItem("b", "\$b", report), readMarker(), conversationItem("c", "\$c", report)))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), cachedRows = kept, work = work)
+        assertEquals(kept.map { it.laid }, conversation.state.value.rows.messages.map { it.surface })
+        val rows = conversation.state.first { !it.preview }.rows.messages
+        assertEquals("What was shown before its place was known gets its sheet as the conversation opens there", listOf(MessageSurface.Bubble, MessageSurface.NewSheet, MessageSurface.NewSheet), rows.map { it.surface })
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun aConversationLoadedAheadLaysItsMessagesAnewUntilItIsOpened() = runTest {
+        val timeline = ConversationTimeline(listOf(readMarker(), conversationItem("a", "\$a", "Short")))
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), ahead = true, work = work)
+        conversation.state.first { !it.loading }
+        timeline.emit(listOf(TimelineDiff.Set(1u, conversationItem("a", "\$a", report))))
+        assertEquals(MessageSurface.NewSheet, conversation.state.first { it.rows.messages.single().body == report }.rows.messages.single().surface)
+        // Read on another device.
+        timeline.emit(listOf(TimelineDiff.Remove(0u), TimelineDiff.PushBack(readMarker())))
+        assertEquals(MessageSurface.Bubble, conversation.state.first { it.firstUnread == null }.rows.messages.single().surface)
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun goingToTheNewestMessagesLaysThemNewThoughTheNewLineIsFarAbove() = runTest {
+        val live = ConversationTimeline(listOf(conversationItem("z", "\$z", report, timestamp = 1_700_000_900_000u)))
+        val around = ConversationTimeline(listOf(conversationItem("old", "\$old", "Earlier"), readMarker(),
+            conversationItem("next", "\$next", "Unread", timestamp = 1_700_000_100_000u)))
+        val conversation = MatrixConversation(backgroundScope, JumpRoom(live, around), at = "\$old", resume = true, work = work)
+        conversation.state.first { !it.loading }
+        assertTrue(conversation.markRead("\$next", seen = false))
+        conversation.showNewest()
+        assertEquals(MessageSurface.NewSheet, conversation.state.first { !it.focused }.rows.messages.single().surface)
+        conversation.close()
+    }
+
+    // capability: conversation.sheets
+    @Test fun aThreadLaysItsRootAsReadFromItsFirstFrameThoughTheChannelShowsItNew() = runTest {
+        val root = ConversationMessage("channel-row", "\$root", "@mira:example.org", "Mira Chen", report, null, 1_700_000_000_000L,
+            MessageKind.Text, MessageSendState.Sent, false, "MC", 0, laid = MessageSurface.NewSheet)
+        assertEquals(MessageSurface.Bubble, opening(root).rows.messages.single().surface)
+        val timeline = ConversationTimeline(emptyList())
+        val conversation = MatrixConversation(backgroundScope, ConversationRoom(timeline), threadRoot = "\$root", root = root, work = work)
+        assertEquals(MessageSurface.Bubble, conversation.state.value.rows.messages.single().surface)
+        // The thread keeps its root as first sent, before the edit that made it long.
+        timeline.emit(listOf(TimelineDiff.Reset(listOf(conversationItem("root", "\$root", "Plan?"),
+            conversationItem("reply", "\$reply", report, timestamp = soon())))))
+        assertEquals(listOf(MessageSurface.Bubble, MessageSurface.NewSheet), conversation.state.first { it.rows.size == 2 }.rows.messages.map { it.surface })
+        conversation.close()
+    }
+
     // capability: conversation.jump-to-message
     @Test fun aSecondJumpToTheSameMessageLandsAgain() = runTest {
         val conversation = MatrixConversation(backgroundScope,
@@ -2867,7 +3137,7 @@ internal fun conversationItem(
     }
 }
 
-private fun readMarker() = object : TimelineItem(NoHandle) {
+internal fun readMarker() = object : TimelineItem(NoHandle) {
     override fun uniqueId(): TimelineUniqueId = TimelineUniqueId("read-marker")
     override fun asEvent(): EventTimelineItem? = null
     override fun asVirtual(): VirtualTimelineItem = VirtualTimelineItem.ReadMarker

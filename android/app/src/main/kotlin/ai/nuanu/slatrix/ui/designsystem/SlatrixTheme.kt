@@ -1,6 +1,7 @@
 package ai.nuanu.slatrix.ui.designsystem
 
 import ai.nuanu.slatrix.core.AndroidTheme
+import ai.nuanu.slatrix.core.MessageSurface
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +21,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -29,7 +31,7 @@ import androidx.core.view.WindowCompat
 
 class AppColors internal constructor(private val roles: Map<String, Color>, private val dark: Boolean,
     /** Inside your own bubble links are underlined, since they share the text's color. */
-    val underlineLinks: Boolean = false) {
+    val underlineLinks: Boolean = false, private val highContrast: Boolean = false) {
     val textPrimary = roles.getValue("textPrimary")
     val textBody = roles.getValue("textBody")
     val textSecondary = roles.getValue("textSecondary")
@@ -66,7 +68,9 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
     /** The chat wallpaper: a calm cool gray under faint doodles of the app's own icons. */
     val wallpaper = roles.getValue("wallpaper")
     val wallpaperDoodle = roles.getValue("wallpaperDoodle")
-    /** Others' bubbles on the wallpaper, borderless ([bubbleEdge] is transparent); your own are [accentFill] under [onAccent]. */
+    /** The line inside the edge of a message that is new and names the reader. */
+    val warmEdge = roles.getValue("warmEdge")
+    /** Others' bubbles on the wallpaper, borderless ([bubbleEdge] shows only on what is [warm][MessageSurface.warm] or, in dark, a new sheet); your own are [accentFill] under [onAccent]. */
     val bubbleIn = roles.getValue("bubbleIn")
     val bubbleEdge = roles.getValue("bubbleEdge")
     val bubbleOutMeta = roles.getValue("bubbleOutMeta")
@@ -132,6 +136,11 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
 
     /** A person's color, from the shared avatar colors; in dark it is lightened so their name reads on a dark bubble. */
     fun person(colorIndex: Int): Color = DesignTokens.avatarColors[colorIndex].let { if (dark) lerp(it, Color.White, PersonLift) else it }
+        .legible(bubbleIn)
+
+    /** It, or as little nearer [textPrimary] as reads on [fill]. */
+    private fun Color.legible(fill: Color): Color =
+        (0..10).firstNotNullOfOrNull { step -> lerp(this, textPrimary, step / 10f).takeIf { contrastRatio(it, fill) >= 4.5f } } ?: textPrimary
 
     /** What a person's or workspace's initials stand on: a light tint of their color, or a deep one in dark. */
     fun avatarFill(colorIndex: Int): Color = tint(colorIndex, if (dark) 0.42f else 0.22f, if (dark) 0.36f else 0.92f)
@@ -173,7 +182,40 @@ class AppColors internal constructor(private val roles: Map<String, Color>, priv
         ), dark, underlineLinks = true)
     }
 
+    /** The roles on what someone else's message lies on, which is their [bubbleIn]. */
+    internal fun on(surface: MessageSurface): AppColors = surfaces[surface] ?: this
+
+    private val surfaces by lazy {
+        (MessageSurface.entries - MessageSurface.Bubble).associateWith { surface ->
+            val fill = when {
+                surface.warm -> mentionYouFill.copy(alpha = if (dark) WarmOnDarkAlpha else WarmAlpha).compositeOver(bubbleIn)
+                highContrast -> bubbleIn
+                else -> if (dark) Color.White.copy(alpha = NewSheetLift).compositeOver(bubbleIn) else bubbleIn
+            }
+            // The time and other quiet words also read under a highlight.
+            val lit = bubbleHighlight.compositeOver(fill)
+            AppColors(roles + mapOf(
+                "bubbleIn" to fill,
+                "textSecondary" to textSecondary.legible(lit), "textTertiary" to textTertiary.legible(lit),
+                "accent" to accent.legible(fill), "destructive" to destructive.legible(fill), "warning" to warning.legible(fill),
+                // Over a warm fill the words of someone else's mention would be too faint.
+                "mentionFill" to mentionFill.compositeOver(bubbleIn),
+                // Amber on amber says nothing.
+                "mentionYouFill" to if (surface.warm) Color.Transparent else mentionYouFill,
+                "bubbleEdge" to when {
+                    surface.warm -> warmEdge
+                    dark && surface == MessageSurface.NewSheet -> if (highContrast) glassEdge else Color.White.copy(alpha = NewSheetEdge)
+                    else -> Color.Transparent
+                },
+            ), dark, highContrast = highContrast)
+        }
+    }
+
     private companion object {
+        const val NewSheetLift = 0.04f
+        const val NewSheetEdge = 0.07f
+        const val WarmAlpha = 0.17f
+        const val WarmOnDarkAlpha = 0.13f
         const val PersonLift = 0.45f
         const val BubbleRuleAlpha = 0.14f
         const val HighlightOnFillAlpha = 0.07f
@@ -205,6 +247,11 @@ fun OnAccentFill(content: @Composable () -> Unit) {
         MaterialTheme(colorScheme = scheme, content = content)
     }
 }
+
+/** Draws [content] on what someone else's message lies on. */
+@Composable
+fun OnSurface(surface: MessageSurface, content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalColors provides LocalColors.current.on(surface), content = content)
 
 private val LocalColors = staticCompositionLocalOf { AppColors(DesignTokens.colors(false), false) }
 private val LocalChatWallpaper = compositionLocalOf { true }
@@ -381,7 +428,7 @@ fun SlatrixTheme(
         val dynamic = if (theme == AndroidTheme.MaterialYou) {
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         } else null
-        AppColors(themeRoles(theme, dark, increaseContrast, dynamic), dark)
+        AppColors(themeRoles(theme, dark, increaseContrast, dynamic), dark, highContrast = increaseContrast)
     }
     val scheme = remember(colors, dark) {
         val base = if (dark) darkColorScheme() else lightColorScheme()
