@@ -6392,9 +6392,10 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
         switch feedback.state {
         case .running:
             status = .ready
-            savedMessages.resume()
-            watchPresence()
+            // Every sync's answer comes through here; only the first one after a gap means the connection is back.
             if returned {
+                savedMessages.resume()
+                watchPresence()
                 reconnectCount &+= 1
                 if errorMessage == Self.connectionErrorText { errorMessage = nil }
                 // A thread page, room open, subscription or initial profile that failed while down retries now.
@@ -6409,6 +6410,8 @@ private final class SearchPaginationObserver: SearchServicePaginationStateListen
                 if let liveRoom = projectedLiveRoomID, liveRoom == selectedRoomID, focusedEventID == nil {
                     reconcileLiveTimelineSendQueue(roomID: liveRoom)
                 }
+            } else {
+                savedMessages.retry()
             }
         case .failed: status = .error
         case .idle, .connecting, .offline, .stopped: status = .syncing
