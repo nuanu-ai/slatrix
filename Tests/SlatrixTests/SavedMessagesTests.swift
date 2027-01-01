@@ -376,6 +376,65 @@ struct SavedMessagesServiceTests {
         #expect(await eventually { client.server.map(savedIDs) == ["$two", "$three", "$one"] })
     }
 
+    @Test("A sync's answer while connected reads nothing from the account; only the connection coming back does")
+    func answersWhileConnected() async {
+        let client = LaterClient(server: #"{"saved":[\#(one)],"removed":[]}"#)
+        let matrix = MatrixService.scratch()
+        let running = MatrixConnectionFeedback(state: .running, isRetrying: false, canRetry: false, errorMessage: nil)
+        matrix.savedMessages.attach(client, accountID: owner)
+        matrix.applyConnection(running)
+        #expect(await eventually { matrix.savedMessages.list.saved.map(\.eventID) == ["$one"] })
+        await drainMainActor()
+        let readBefore = client.reads.all.count
+
+        matrix.applyConnection(running)
+        matrix.applyConnection(running)
+        // Read after the answers, so what it brings shows only once any read they began has reached the server.
+        client.land(#"{"saved":[\#(three),\#(one)],"removed":[]}"#)
+        matrix.applyConnection(
+            MatrixConnectionFeedback(state: .connecting, isRetrying: false, canRetry: false, errorMessage: nil))
+        matrix.applyConnection(running)
+        #expect(await eventually { matrix.savedMessages.list.saved.map(\.eventID) == ["$three", "$one"] })
+        #expect(client.reads.all.count == readBefore + 1)
+    }
+
+    @Test("An account that couldn't be read while connected is read with a later answer")
+    func failedReadWhileConnected() async {
+        let client = LaterClient(server: #"{"saved":[\#(one)],"removed":[]}"#)
+        client.failsReads = true
+        let matrix = MatrixService.scratch()
+        let running = MatrixConnectionFeedback(state: .running, isRetrying: false, canRetry: false, errorMessage: nil)
+        matrix.savedMessages.attach(client, accountID: owner)
+        matrix.applyConnection(running)
+        #expect(await eventually { !client.reads.all.isEmpty })
+
+        client.failsReads = false
+        #expect(
+            await eventually {
+                matrix.applyConnection(running)
+                return matrix.savedMessages.list.saved.map(\.eventID) == ["$one"]
+            })
+    }
+
+    @Test("An answer while the account is still being read sends no second read after it")
+    func answerDuringRead() async {
+        let client = LaterClient(server: #"{"saved":[\#(one)],"removed":[]}"#)
+        let matrix = MatrixService.scratch()
+        let running = MatrixConnectionFeedback(state: .running, isRetrying: false, canRetry: false, errorMessage: nil)
+        matrix.applyConnection(running)
+        client.answers.arm()
+        matrix.savedMessages.attach(client, accountID: owner)
+        #expect(await eventually { client.answers.isWaiting })
+        let out = client.reads.all.count
+
+        matrix.applyConnection(running)
+        matrix.applyConnection(running)
+        await drainMainActor()
+        client.answers.release()
+        #expect(await eventually { matrix.savedMessages.list.saved.map(\.eventID) == ["$one"] })
+        #expect(client.reads.all.count == out)
+    }
+
     @Test("Signing in again never writes the device's old list over what the account holds")
     func signInAgain() async {
         let removedLater = #"{"room_id":"!design:example.org","event_id":"$one","ts":1761955500000}"#

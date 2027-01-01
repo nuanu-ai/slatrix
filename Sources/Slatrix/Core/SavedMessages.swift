@@ -251,6 +251,8 @@ private final class AccountDataObserver: RawAccountDataListener {
     @ObservationIgnored private var published: SavedMessages?
     /// Lists heard from the account, so a write knows whether one landed while it was out.
     @ObservationIgnored private var heardCount = 0
+    /// A read of the account is out, so `retry` doesn't send another after it.
+    @ObservationIgnored private var reading = false
 
     /// The signed-in account's client, or nil on sign-out. The list stays with its account until another account, or
     /// the preview, takes over, so the last save to the device's vault still has it.
@@ -261,6 +263,7 @@ private final class AccountDataObserver: RawAccountDataListener {
         changes?.finish()
         changes = nil
         published = nil
+        reading = false
         session = UUID()
         self.client = client
         if let accountID { switchAccount(to: accountID) }
@@ -328,13 +331,21 @@ private final class AccountDataObserver: RawAccountDataListener {
         read()
     }
 
+    /// A sync answered over a connection that was already up: an account that couldn't be read is read now.
+    func retry() {
+        if published == nil, !reading { read() }
+    }
+
     private func read() {
         guard let client else { return }
         let session = session
+        reading = true
         Task { [weak self] in
-            guard let remote = await Self.fetch(client) else { return }
+            let remote = await Self.fetch(client)
+            guard let self, self.session == session else { return }
+            self.reading = false
             // A sync that answered meanwhile is at least as new.
-            guard let self, self.session == session, self.published == nil else { return }
+            guard let remote, self.published == nil else { return }
             self.receive(remote)
         }
     }

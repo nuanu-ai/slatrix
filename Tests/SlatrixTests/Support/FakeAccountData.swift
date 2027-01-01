@@ -15,6 +15,8 @@ final class LaterClient: Client, @unchecked Sendable {
     let types = Recorder<String>()
     /// Holds a write's reply after it lands, until the test releases it.
     let replies = Gate()
+    /// Holds a read's answer, until the test releases it.
+    let answers = Gate()
     init(server: String? = nil) {
         content = server
         super.init(noHandle: .init())
@@ -37,6 +39,7 @@ final class LaterClient: Client, @unchecked Sendable {
         types.append(eventType)
         let fails = failsReads
         reads.append(fails)
+        await answers.wait()
         if fails { throw ClientError.Generic(msg: "fixture can't reach the server", details: nil) }
         return lock.withLock { content }
     }
